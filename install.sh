@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://github.com/{{repo}}/releases/latest/download/install.sh | sh
 #
-# What it does, asking before anything that needs your password:
+# What it does (the only thing you may be asked is your password, by sudo):
 #   1. installs what Afterhours needs and doesn't find (tmux, git, curl) with your package manager;
 #   2. installs Claude Code if it isn't there;
 #   3. downloads Afterhours for this machine and checks it against the release's checksums;
@@ -55,7 +55,12 @@ esac
 say "Afterhours: line up Claude Code tasks from Telegram; they run on this computer while you're away."
 
 # --- 1. tmux, git, curl -----------------------------------------------------------------------
-sudo_cmd() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+sudo_cmd() {
+  if [ "$(id -u)" = 0 ]; then "$@"
+  elif have sudo; then sudo "$@"
+  else fail "Installing $* needs root, and sudo isn't here. As root, run the same install command (your package manager's), then run this again."
+  fi
+}
 install_packages() {
   if [ "$os" = darwin ]; then
     if ! have brew; then
@@ -70,19 +75,28 @@ then run this again."
   elif have pacman; then sudo_cmd pacman -S --needed --noconfirm "$@"
   elif have zypper; then sudo_cmd zypper install -y "$@"
   elif have apk; then sudo_cmd apk add "$@"
+  elif have xbps-install; then sudo_cmd xbps-install -Sy "$@"
+  elif have brew; then brew install "$@"
   else fail "Install $* with your package manager, then run this again."
   fi
+}
+package_manager() {
+  for pm in brew apt-get dnf yum pacman zypper apk xbps-install; do
+    if have "$pm"; then
+      echo "$pm"
+      return
+    fi
+  done
+  echo "your package manager"
 }
 missing=""
 for tool in tmux git curl; do have "$tool" || missing="$missing $tool"; done
 if [ -n "$missing" ]; then
-  step "1. Tools Afterhours uses:$missing"
-  if yes_to "Install$missing now?"; then
-    # shellcheck disable=SC2086 # the list is meant to split into words
-    install_packages $missing
-  else
-    fail "Afterhours needs$missing. Install what is missing, then run this again."
-  fi
+  step "1. Installing what Afterhours uses:$missing"
+  if [ "$os" = linux ] && [ "$(id -u)" != 0 ] && have sudo; then say "With $(package_manager) and sudo: it may ask for your password."; else say "With $(package_manager)."; fi
+  # shellcheck disable=SC2086 # the list is meant to split into words
+  install_packages $missing
+  for tool in $missing; do have "$tool" || fail "$tool didn't install. Install it yourself, then run this again."; done
 fi
 
 # --- 2. Claude Code ---------------------------------------------------------------------------

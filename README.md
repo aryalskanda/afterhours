@@ -105,7 +105,7 @@ Works on Ubuntu 22.04+, Debian 12+, Fedora, Arch, Amazon Linux 2023 and the like
 
 ### What the installer does
 
-1. Installs `tmux`, `git` and `curl` with your system's package manager if they're missing (Homebrew on a Mac; it asks first). On Windows it needs only Git for Windows (with `winget`): tasks run in Windows' own terminals instead of tmux.
+1. Installs `tmux`, `git` and `curl` with your system's package manager if they're missing, without asking (Homebrew on a Mac; `apt`, `dnf`, `yum`, `pacman`, `zypper`, `apk` or `xbps` on Linux, with `sudo`, which may ask for your password). `cq setup` and `cq install` do the same for `tmux`, so there's nothing to install first. On Windows it needs only Git for Windows (with `winget`): tasks run in Windows' own terminals instead of tmux.
 2. Installs Claude Code with Anthropic's own installer if it isn't there.
 3. Downloads Afterhours, checks it against the release's checksums, and puts `cq` on your PATH.
 4. Starts it in the background, so it runs whenever you're signed in (a LaunchAgent on a Mac, a systemd service on Linux, a startup app on Windows).
