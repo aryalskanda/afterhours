@@ -50,7 +50,7 @@ import { hasFullDiskAccess, KeepAwake, openInVsCode, reopenInVsCode } from '../p
 import { powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
 import { reachable, wifiSystem } from '../platform/network'
 import { NetworkWatch } from './network'
-import { isMac, isWindows, osLabel } from '../platform/os'
+import { installHint, isMac, isWindows, osLabel } from '../platform/os'
 import { systemProcs } from './procs'
 import { Tmux, TMUX_CONF, type TmuxDriver } from './tmux'
 import { WinTerm } from './winterm'
@@ -115,7 +115,7 @@ export async function runDaemon(): Promise<void> {
   const tmuxPath = isWindows ? 'conpty' : findExecutable('tmux', config.tmuxPath)
   if (!claudePath || !tmuxPath) {
     const what = !claudePath ? (isWindows ? 'claude.exe' : 'claude') : 'tmux'
-    log(`can't start: ${what} not found (set ${claudePath ? 'tmuxPath' : 'claudePath'} in ${paths.config})`)
+    log(`can't start: ${what} not found (set ${claudePath ? 'tmuxPath' : 'claudePath'} in ${paths.config}${claudePath ? `, or install it: ${installHint('tmux')}` : ''})`)
     process.exit(1)
   }
   const terminals: TmuxDriver = isWindows ? new WinTerm(selfCommand(), cleanEnv()) : new Tmux(tmuxPath, TMUX_SOCKET, paths.tmuxConf, cleanEnv())

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { checksumFor, releaseAsset } from '../src/cli/install'
 import { keepAwakeCommand } from '../src/platform/desktop'
-import { installHint, isMac } from '../src/platform/os'
+import { installCommand, installHint, isMac } from '../src/platform/os'
 import { launchdPlist, noServiceHelp, serviceEnvFile, systemdUnit } from '../src/platform/service'
 import { cleanEnv, CQ_HOME } from '../src/shared/config'
 
@@ -106,5 +106,40 @@ describe('desktop bits', () => {
   test('install hints name a package manager', () => {
     expect(installHint('tmux')).toMatch(/tmux/)
     if (isMac) expect(installHint('tmux')).toBe('brew install tmux')
+  })
+})
+
+describe('installCommand', () => {
+  const only = (...bins: string[]) => (bin: string) => (bins.includes(bin) ? `/usr/bin/${bin}` : null)
+
+  test('what installs a package without asking, for each package manager', () => {
+    const user = { root: false, mac: false, windows: false }
+    expect(installCommand('tmux', { ...user, which: only('apt-get', 'sudo') })).toEqual([
+      ['sudo', 'apt-get', 'update', '-qq'],
+      ['sudo', 'apt-get', 'install', '-y', 'tmux'],
+    ])
+    expect(installCommand('tmux', { ...user, which: only('dnf', 'sudo') })).toEqual([['sudo', 'dnf', 'install', '-y', 'tmux']])
+    expect(installCommand('tmux', { ...user, which: only('yum', 'sudo') })).toEqual([['sudo', 'yum', 'install', '-y', 'tmux']])
+    expect(installCommand('tmux', { ...user, which: only('pacman', 'sudo') })).toEqual([['sudo', 'pacman', '-S', '--needed', '--noconfirm', 'tmux']])
+    expect(installCommand('tmux', { ...user, which: only('zypper', 'sudo') })).toEqual([['sudo', 'zypper', 'install', '-y', 'tmux']])
+    expect(installCommand('tmux', { ...user, which: only('apk', 'sudo') })).toEqual([['sudo', 'apk', 'add', 'tmux']])
+    expect(installCommand('tmux', { ...user, which: only('xbps-install', 'sudo') })).toEqual([['sudo', 'xbps-install', '-Sy', 'tmux']])
+    // Homebrew on Linux when it's the only one (no sudo).
+    expect(installCommand('tmux', { ...user, which: only('brew') })).toEqual([['brew', 'install', 'tmux']])
+  })
+
+  test('as root there is no sudo; without root and without sudo there is nothing to run', () => {
+    expect(installCommand('tmux', { root: true, mac: false, windows: false, which: only('apt-get') })).toEqual([
+      ['apt-get', 'update', '-qq'],
+      ['apt-get', 'install', '-y', 'tmux'],
+    ])
+    expect(installCommand('tmux', { root: false, mac: false, windows: false, which: only('apt-get') })).toBeNull()
+  })
+
+  test('a Mac needs Homebrew; Windows and an unknown system get nothing', () => {
+    expect(installCommand('tmux', { mac: true, windows: false, which: only('brew') })).toEqual([['brew', 'install', 'tmux']])
+    expect(installCommand('tmux', { mac: true, windows: false, which: only() })).toBeNull()
+    expect(installCommand('tmux', { windows: true, which: only('apt-get', 'sudo') })).toBeNull()
+    expect(installCommand('tmux', { root: true, mac: false, windows: false, which: only() })).toBeNull()
   })
 })

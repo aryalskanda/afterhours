@@ -62,6 +62,34 @@ export function osLabel(): string {
 /** winget's id for the packages Afterhours asks for on Windows. */
 const WINGET_IDS: Record<string, string> = { git: 'Git.Git', gh: 'GitHub.cli' }
 
+/**
+ * The command that installs `pkg` without asking anything (apart from sudo's password), as argv
+ * steps run in turn: `[['sudo','apt-get','update','-qq'], ['sudo','apt-get','install','-y','tmux']]`.
+ * Null where there's no package manager it knows (or on Windows, which has no tmux).
+ */
+export function installCommand(pkg: string, o: { which?: (bin: string) => string | null; root?: boolean; mac?: boolean; windows?: boolean } = {}): string[][] | null {
+  const which = o.which ?? ((bin: string) => Bun.which(bin))
+  if (o.windows ?? isWindows) return null
+  const root = o.root ?? process.getuid?.() === 0
+  // As root there's no sudo to run; otherwise it must be there.
+  const sudo = root ? [] : which('sudo') ? ['sudo'] : null
+  if (o.mac ?? isMac) return which('brew') ? [['brew', 'install', pkg]] : null
+  const withSudo = (cmd: string[]): string[] | null => (sudo ? [...sudo, ...cmd] : null)
+  const make = (...cmds: string[][]): string[][] | null => {
+    const out = cmds.map(withSudo)
+    return out.every(Boolean) ? (out as string[][]) : null
+  }
+  if (which('apt-get')) return make(['apt-get', 'update', '-qq'], ['apt-get', 'install', '-y', pkg])
+  if (which('dnf')) return make(['dnf', 'install', '-y', pkg])
+  if (which('yum')) return make(['yum', 'install', '-y', pkg])
+  if (which('pacman')) return make(['pacman', '-S', '--needed', '--noconfirm', pkg])
+  if (which('zypper')) return make(['zypper', 'install', '-y', pkg])
+  if (which('apk')) return make(['apk', 'add', pkg])
+  if (which('xbps-install')) return make(['xbps-install', '-Sy', pkg])
+  if (which('brew')) return [['brew', 'install', pkg]]
+  return null
+}
+
 /** How to install a package here, e.g. "brew install tmux", "sudo apt install tmux" or "winget install --id Git.Git -e". */
 export function installHint(pkg: string): string {
   if (isMac) return `brew install ${pkg}`
