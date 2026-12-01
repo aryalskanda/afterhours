@@ -61,8 +61,6 @@ export interface Draft extends Choices {
   /** That conversation is open in another Claude window: close it there when the job starts. */
   takeover: boolean
   followJob: number | null
-  /** End with a live link (a claude.ai artifact). */
-  wantLink: boolean
   /** Starts: not before this time (ms). */
   notBefore: number | null
   /** Starts: again every day at this time, in minutes after midnight. */
@@ -108,7 +106,6 @@ const COLUMNS: Record<keyof Draft, string> = {
   sessionId: 'session_id',
   takeover: 'takeover',
   followJob: 'follow_job',
-  wantLink: 'want_link',
   notBefore: 'not_before',
   repeatDaily: 'repeat_daily',
   atReset: 'at_reset',
@@ -124,7 +121,7 @@ const COLUMNS: Record<keyof Draft, string> = {
   jobId: 'job_id',
   createdAt: 'created_at',
 }
-const BOOLEANS = new Set<keyof Draft>(['plan', 'review', 'newChat', 'isolate', 'takeover', 'wantLink', 'atReset', 'front'])
+const BOOLEANS = new Set<keyof Draft>(['plan', 'review', 'newChat', 'isolate', 'takeover', 'atReset', 'front'])
 
 function toDraft(row: Row): Draft {
   const d = {} as Record<string, unknown>

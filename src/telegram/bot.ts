@@ -1242,8 +1242,6 @@ export class TelegramBridge {
       case 'i':
         await show({ isolate: !d.isolate, view: 'chat' })
         return d.isolate ? 'It runs on its own git branch.' : 'It runs in your checkout.'
-      case 'l':
-        return void (await show({ wantLink: !d.wantLink, view: 'more' }))
       case 'p':
         this.setPending({ kind: 'prompt', draftId: d.id })
         await this.ask(chat, `Send the new prompt${d.editJob ? ` for #${d.editJob}` : ''}.`, 'The new prompt')
@@ -1325,8 +1323,6 @@ export class TelegramBridge {
       model: d.model,
       workModel: d.plan ? d.workModel : null,
       workEffort: d.plan ? d.workEffort : null,
-      // An answer changes nothing, so there's nothing to show on a page.
-      wantLink: d.wantLink && d.execMode !== 'plan',
       effort: d.effort,
       sessionPolicy: d.sessionId ? 'session' : d.newChat ? 'new' : 'continue',
       sessionId: d.sessionId ?? undefined,
@@ -1376,7 +1372,6 @@ export class TelegramBridge {
       workModel: d.plan && d.workModel && d.workModel !== d.model ? d.workModel : null,
       effort: d.effort,
       workEffort: d.plan && d.workEffort && d.workEffort !== d.effort ? d.workEffort : null,
-      wantLink: d.wantLink && d.execMode !== 'plan',
       notBefore: start.notBefore,
       afterJob: d.afterJob,
       repeatDaily: d.repeatDaily,
@@ -1911,11 +1906,6 @@ export class TelegramBridge {
         reply = await this.o.runner.stop(id)
         await this.afterJobTap(chat, message, null)
         return reply
-      case 'link': {
-        const asked = this.o.runner.requestLink(id, 'telegram')
-        if (asked.ok && message) await this.settle(chat, message, asked.text)
-        return asked.text
-      }
       case 'fin': {
         const done = this.o.runner.finishNow(id, 'Telegram')
         if (done.ok) await this.afterJobTap(chat, message, done.text)
@@ -2033,7 +2023,7 @@ export class TelegramBridge {
         )
         await this.showDraft(
           chat,
-          this.state.updateDraft(d.id, { editJob: id, wantLink: job.wantLink, notBefore: job.repeatDaily !== null ? null : job.notBefore, repeatDaily: job.repeatDaily, afterJob: job.afterJob, maxMinutes: job.maxMinutes }),
+          this.state.updateDraft(d.id, { editJob: id, notBefore: job.repeatDaily !== null ? null : job.notBefore, repeatDaily: job.repeatDaily, afterJob: job.afterJob, maxMinutes: job.maxMinutes }),
         )
         return `Changing #${id}.`
       }

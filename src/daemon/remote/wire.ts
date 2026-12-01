@@ -51,10 +51,6 @@ export function jobInfo(job: Job, o: { brief?: boolean } = {}): JobInfo {
     stackedOn: job.stackedOn,
     workModel: job.workModel,
     workEffort: job.workEffort,
-    wantLink: job.wantLink,
-    links: job.links,
-    linkNote: job.linkNote,
-    linkFor: job.linkFor,
   }
 }
 

@@ -167,13 +167,9 @@ const COLUMNS = {
   stackedOn: 'stacked_on',
   workModel: 'work_model',
   workEffort: 'work_effort',
-  wantLink: 'want_link',
-  links: 'links',
-  linkNote: 'link_note',
-  linkFor: 'link_for',
 } as const satisfies Record<keyof Job, string>
 
-const BOOLEAN_FIELDS = new Set<keyof Job>(['plan', 'review', 'fork', 'isolate', 'planApproved', 'onHold', 'wantLink'])
+const BOOLEAN_FIELDS = new Set<keyof Job>(['plan', 'review', 'fork', 'isolate', 'planApproved', 'onHold'])
 
 /** Columns added after the first release, for databases created before them. */
 const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
@@ -200,6 +196,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ['jobs', 'on_hold', 'INTEGER NOT NULL DEFAULT 0'],
   ['jobs', 'work_model', 'TEXT'],
   ['jobs', 'work_effort', 'TEXT'],
+  // Live links (removed): the columns stay so older state files keep their shape; nothing reads them.
   ['jobs', 'want_link', 'INTEGER NOT NULL DEFAULT 0'],
   ['jobs', 'links', 'TEXT'],
   ['jobs', 'link_note', 'TEXT'],
@@ -212,7 +209,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ['jobs', 'stall_reason', 'TEXT'],
   ['jobs', 'stacked_on', 'INTEGER'],
 ]
-const JSON_FIELDS = new Set<keyof Job>(['launchSpec', 'usage', 'planVersions', 'attachments', 'links', 'waitingFor'])
+const JSON_FIELDS = new Set<keyof Job>(['launchSpec', 'usage', 'planVersions', 'attachments', 'waitingFor'])
 
 type Row = Record<string, string | number | null>
 type SqlValue = string | number | null
@@ -279,8 +276,8 @@ export class Store {
         `INSERT INTO jobs (position, status, project_dir, prompt, plan, review, exec_mode, model, effort,
                            session_policy, session_id, takeover_at, isolate, source, created_at,
                            not_before, after_job, repeat_daily, max_minutes, attachments, job_group, work_model,
-                           work_effort, want_link, link_for)
-         VALUES (?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+                           work_effort)
+         VALUES (?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
       .get(
         position,
@@ -307,8 +304,6 @@ export class Store {
         spec.plan && spec.workModel && spec.workModel !== spec.model ? spec.workModel : null,
         // Only with a plan, and only when it's another effort.
         spec.plan && spec.workEffort && spec.workEffort !== spec.effort ? spec.workEffort : null,
-        spec.wantLink ? 1 : 0,
-        spec.linkFor ?? null,
       )
     if (!row) throw new Error('failed to insert job')
     return toJob(row)

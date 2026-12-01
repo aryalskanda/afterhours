@@ -58,8 +58,6 @@ export interface QueueOptions {
   model?: string
   /** `opus>sonnet`: plan with opus, work with sonnet. */
   workModel?: string
-  /** `link`: end with a live link (a claude.ai artifact). */
-  wantLink?: boolean
   effort?: Effort
   /** `max>medium`: plan with max, work with medium. */
   workEffort?: Effort
@@ -136,10 +134,6 @@ export function applyOption(token: string, config: Config, out: QueueOptions): b
   }
   if (t === 'branch') {
     out.isolate = true
-    return true
-  }
-  if (t === 'link') {
-    out.wantLink = true
     return true
   }
   if (t === 'here') {
@@ -225,7 +219,6 @@ export function buildSpec(text: string, ctx: CommandContext): JobSpec | string {
     model: options.model ?? d.model,
     workModel: options.workModel ?? (options.model === undefined ? d.workModel : undefined) ?? null,
     workEffort: options.workEffort ?? (options.effort === undefined ? (d.workEffort ?? null) : null),
-    wantLink: options.wantLink,
     effort: options.effort ?? d.effort,
     sessionPolicy: options.policy ?? 'continue',
     sessionId,
@@ -249,7 +242,6 @@ pause · go · stop · skip · kill [#] (ends it now, and what it started) · rm
   with several running, name the task: stop #14 · say #14 <text> · peek #14
 parallel [1-3] (how many tasks may run at once: another starts beside the running ones only in another folder, on its own branch, or when it only answers)
 hold <#> (keeps its place, doesn't start) · release <#> · clear (empties the queue)
-link [#] (a live link: a claude.ai page showing the result) · q … link: <prompt> (ends with one)
 say <text> · keys <keys> (e.g. keys 1, keys Enter) · fork · take
 sleep (this computer, now) · sleep done (once the queue is) · sleep cancel
 awake 2h (stays awake that long, tasks or not; 30m to 24h) · awake stop
@@ -591,12 +583,6 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
     case 'skip': {
       const w = which(ctx, rest, 'skip')
       return typeof w === 'string' ? w : ctx.runner.skip(undefined, w.id)
-    }
-    case 'link': {
-      // link: a live link for the running task (at its end); link 14: for that one.
-      const id = rest ? Number(rest.replace(/^#/, '')) : (ctx.store.running().at(-1)?.id ?? ctx.store.recentFinished(1)[0]?.id)
-      if (id === undefined || !Number.isInteger(id)) return 'Usage: link [#id]'
-      return ctx.runner.requestLink(id, ctx.source).text
     }
     case 'kill': {
       // kill: the running task; kill 14: that one (a queued one comes off the queue).
