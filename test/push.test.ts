@@ -51,6 +51,11 @@ describe('what is pushed', () => {
     expect(plan.map(m => m.categoryId)).toEqual(['plan', 'plan'])
     const failed = pushesFor(targets, { machine, notice: { type: 'held', job, reason: 'stuck' }, text: '⏸️ #14 is held: stuck', now: at })
     expect(failed.map(m => m.body)).toEqual(['#14 is held: stuck', '#14 stopped and needs a look.'])
+    const picked = pushesFor(targets, { machine, notice: { type: 'prompt_default', job, title: 'Use your browser?', picked: 'No' }, text: '⌨️ #14: nobody answered “Use your browser?”, so it picked “No” and carried on.', now: at })
+    expect(picked.map(m => [m.body, m.channelId, m.ttl])).toEqual([
+      ['#14: nobody answered “Use your browser?”, so it picked “No” and carried on.', 'updates', 86_400],
+      ['#14 carried on without your answer.', 'updates', 86_400],
+    ])
     const setup = pushesFor(targets, { machine, notice: { type: 'setup_warning', message: 'Full Disk Access is off' }, text: '⚠️ Full Disk Access is off', now: at })
     expect(setup.map(m => m.body)).toEqual(['Full Disk Access is off', 'The machine needs a look.'])
   })

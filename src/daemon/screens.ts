@@ -133,8 +133,8 @@ const MAX_BODY = 12
 const REFUSES = /^(?:no\b|don['’]t|not now|skip|keep|cancel|later|never)/i
 /** Picking it ends Claude. */
 const EXITS = /\b(?:exit|quit)\b/i
-/** The menu gives something away. */
-const GRANTS = /\btrust|\bpermissions?\b|\ballow|\baccess\b|\bgrant|\bcredential|\bapi key\b|\bpassword|\bbypass|\bdanger|\bauthori[sz]|\bapprove|\baccept\b|\bdelete|\bpurchase|\bpay\b/i
+/** The menu gives something away, or lets something run. */
+const GRANTS = /\bdo you want to\b|\bask again\b|\bcommands?\b|\bexecut|\bmcp server|\btrust|\bpermissions?\b|\ballow|\baccess\b|\bgrant|\bcredential|\bapi key\b|\bpassword|\bbypass|\bdanger|\bauthori[sz]|\bapprove|\baccept\b|\bdelete|\bpurchase|\bpay\b/i
 
 /** Where a line's text starts, and the text, past the pointer, a tick and a number. */
 function optionText(line: string): { indent: number; text: string; pointed: boolean; numbered: boolean } {

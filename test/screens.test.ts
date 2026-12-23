@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { planFromScreen } from '../src/daemon/runner'
 import { addDirDialog, choosePlanOption, exitSelected, feedbackOption, matchOption, menuDialog, planDialog, themeDialog, trustDialog } from '../src/daemon/screens'
-import { ADD_DIR_SCREEN, ADD_DIR_SCREEN_357, API_KEY_SCREEN, CHROME_SCREEN, CONTINUE_SCREEN, NUMBERED_SCREEN, PLAN_SCREEN, THEME_SCREEN, TRUST_SCREEN, TRUST_SCREEN_YES } from './fixtures'
+import { ADD_DIR_SCREEN, ADD_DIR_SCREEN_357, API_KEY_SCREEN, CHROME_SCREEN, CONTINUE_SCREEN, NUMBERED_SCREEN, PERMISSION_SCREEN, PLAN_SCREEN, THEME_SCREEN, TRUST_SCREEN, TRUST_SCREEN_YES } from './fixtures'
 
 describe('trust dialog', () => {
   test('detected with focus on "No, exit"', () => {
@@ -124,6 +124,10 @@ describe('any menu', () => {
     expect(menuDialog(ADD_DIR_SCREEN)).toMatchObject({ options: [{ label: 'No, exit' }, { label: 'Yes, add it' }], fallback: null })
     expect(menuDialog(TRUST_SCREEN)!.fallback).toBeNull()
     expect(menuDialog(TRUST_SCREEN_YES)!.fallback).toBeNull()
+    // "Yes" to running a command is never given for you.
+    expect(menuDialog(PERMISSION_SCREEN)).toMatchObject({ title: 'Bash command', options: [{ label: 'Yes', focused: true }, { label: 'No', focused: false }], fallback: null })
+    expect(menuDialog(PERMISSION_SCREEN)!.body).toContain('rm -rf build')
+    expect(menuDialog(NUMBERED_SCREEN)!.fallback).toBeNull() // starts an MCP server
     // Highlighted, but it gives access: yours to decide. A refusal is fine.
     const access = CHROME_SCREEN.replace('Claude in Chrome extension detected', 'Allow access to your browser?')
     expect(menuDialog(access)!.fallback).toBe('No, keep browser tools off')

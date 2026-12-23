@@ -102,3 +102,16 @@ export const API_KEY_SCREEN = `${'─'.repeat(60)}
   ❯ 2. No (recommended)
 
   Enter to confirm · Esc to cancel`
+
+/** Claude's own permission prompt, "Yes" highlighted (seen when its hook didn't answer). */
+export const PERMISSION_SCREEN = `${'─'.repeat(60)}
+ Bash command
+
+   rm -rf build
+   Remove the build folder
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ Esc to cancel · Tab to amend`
