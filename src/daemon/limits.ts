@@ -1,4 +1,5 @@
 import type { LimitState, LimitWindow } from '../shared/types'
+import { labelFromId, modelNames } from './models'
 
 /** Accepts epoch seconds, epoch ms, or a date string. */
 export function toMs(value: unknown): number | null {
@@ -247,11 +248,15 @@ export function formatClock(ms: number, now: number, timeZone?: string): string 
 }
 
 export function windowLabel(window: string | undefined): string {
-  if (window?.startsWith('model:')) return `${modelLabel(window.slice(6))} limit`
+  // A family's limit ("fable"): every Fable model shares it, so no version.
+  if (window?.startsWith('model:')) return `${labelFromId(window.slice(6))} limit`
   return window === 'seven_day' ? 'weekly limit' : '5-hour limit'
 }
 
-/** "fable" → "Fable"; other names as they are. */
+/**
+ * A model as people read it: the name Claude Code gives it ("opus" → "Opus 5.5",
+ * "claude-opus-5-6" → "Opus 5.6"), else one worked out from what it's called.
+ */
 export function modelLabel(model: string): string {
-  return /^[a-z]+$/.test(model) ? model[0]!.toUpperCase() + model.slice(1) : model
+  return modelNames()[model] ?? labelFromId(model)
 }

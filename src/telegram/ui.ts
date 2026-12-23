@@ -6,6 +6,7 @@ import { chatState, type Chat } from '../daemon/chats'
 import type { FolderEntry, SearchHit } from '../daemon/folders'
 import { duration } from '../daemon/format'
 import { formatClock, modelLabel, windowLabel } from '../daemon/limits'
+import { labelFromId } from '../daemon/models'
 import { clockLabel, countsLine, limitsLine } from '../daemon/digest'
 import type { Digest } from '@afterhours/protocol'
 import type { Playbook } from '../daemon/playbooks'
@@ -149,7 +150,7 @@ export function effortLabel(e: Effort | string): string {
   return ({ low: 'Low', medium: 'Medium', high: 'High', xhigh: 'X-high', max: 'Max' } as Record<string, string>)[e] ?? e
 }
 
-/** "opus" → "Opus"; a full model id stays as it is. */
+/** "opus" → "Opus 5.5", "claude-opus-5-6" → "Opus 5.6": the names Claude Code gives them. */
 export { modelLabel }
 
 const modelEffort = (model: string, effort: Effort): string => `${modelLabel(model)} · ${effortLabel(effort)}`
@@ -1159,7 +1160,8 @@ export function statusView(s: StatusInfo, ctx: NoticeContext): View {
   const blocked = s.limits.blockedUntil && s.limits.blockedUntil > ctx.now ? `New tasks wait for the limit reset at ${esc(formatClock(s.limits.blockedUntil, ctx.now))}.` : ''
   const atLimit = Object.entries(s.limits.models ?? {})
     .filter(([, at]) => at > ctx.now)
-    .map(([model, at]) => `${esc(modelLabel(model))}: at its limit until ${esc(formatClock(at, ctx.now))}; tasks use another model meanwhile.`)
+    // Kept by family ("fable"): every version of it shares the limit.
+    .map(([model, at]) => `${esc(labelFromId(model))}: at its limit until ${esc(formatClock(at, ctx.now))}; tasks use another model meanwhile.`)
   const limits = [limitLine('5-hour', s.limits.fiveHour, ctx.now), limitLine('Weekly', s.limits.sevenDay, ctx.now), ...atLimit, blocked].filter(Boolean)
   // Readings only come while a task runs: an old one says when it's from.
   const read = s.limits.updatedAt
@@ -1298,7 +1300,7 @@ export function settingsView(o: {
       `Tasks at once: <b>${o.parallel}</b>${o.parallel > 1 ? '. The next starts beside the running ones only in another folder, on its own branch, or when it only answers.' : '.'}`,
       `Other chats: <b>${o.watch ? 'watched' : 'not watched'}</b>${o.watch ? `. I tell you when one in VS Code or a terminal hits a usage limit${o.autoContinue ? ', and continue it at the reset' : ''}.` : '.'}`,
       `Folders: ${o.folders} under ${o.roots.map(r => esc(basename(r))).join(', ')} · ${built}.`,
-      `Models: ${esc(o.models.join(', '))} <i>(from Claude Code; add more in ~/${BRAND.homeDir}/config.json)</i>`,
+      `Models: ${esc(o.models.map(modelLabel).join(', '))} <i>(from Claude Code, so a new one shows up on its own; add more in ~/${BRAND.homeDir}/config.json)</i>`,
       '<i>New tasks start with the choices you used last.</i>',
     ].join('\n'),
     keyboard: [

@@ -3,25 +3,44 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyOption, type QueueOptions } from '../src/daemon/commands'
-import { detectModels, modelsFromInitialize, offeredModels, setDetectedModels } from '../src/daemon/models'
+import { modelLabel, windowLabel } from '../src/daemon/limits'
+import { detectModels, labelFromId, modelsForApps, modelsFromInitialize, offeredModels, setDetectedModels } from '../src/daemon/models'
 import { DEFAULT_CONFIG } from '../src/shared/config'
 
 const reply = (models: unknown) => JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'models', response: { commands: [], models } } })
+// Trimmed from Claude Code 2.1.353's own answer.
 const CLAUDE = [
-  { value: 'default', displayName: 'Default (recommended)' },
-  { value: 'opus', displayName: 'Opus 5.5' },
-  { value: 'sonnet', displayName: 'Sonnet 5.5' },
-  { value: 'fable', displayName: 'Fable 5.2' },
-  { value: 'haiku', displayName: 'Haiku 5.5' },
-  { value: 'claude-fable-5-1', displayName: 'Fable 5.1' },
-  { value: 'claude-opus-4-8', displayName: 'Opus 4.8' },
+  { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)' },
+  { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5' },
+  { value: 'claude-opus-5-6', resolvedModel: 'claude-opus-5-6', displayName: 'Opus 5.6' },
+  { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5' },
+  { value: 'claude-sonnet-5-6', resolvedModel: 'claude-sonnet-5-6', displayName: 'Sonnet 5.6' },
+  { value: 'fable', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2' },
+  { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5' },
+  { value: 'claude-fable-5-1', displayName: 'Fable 5.1', overflow: true },
+  { value: 'claude-opus-4-8', displayName: 'Opus 4.8', overflow: true },
+]
+const CURRENT = [
+  { value: 'opus', name: 'Opus 5.5' },
+  { value: 'claude-opus-5-6', name: 'Opus 5.6' },
+  { value: 'sonnet', name: 'Sonnet 5.5' },
+  { value: 'claude-sonnet-5-6', name: 'Sonnet 5.6' },
+  { value: 'fable', name: 'Fable 5.2' },
+  { value: 'haiku', name: 'Haiku 5.5' },
 ]
 
 afterEach(() => setDetectedModels(null))
 
 describe('what Claude Code says it offers', () => {
-  test('the short names, in its order, without "default" or the pinned versions', () => {
-    expect(modelsFromInitialize(reply(CLAUDE))).toEqual(['opus', 'sonnet', 'fable', 'haiku'])
+  test('every current model, versions included, by its name and in its order; not "default" or the older ones', () => {
+    expect(modelsFromInitialize(reply(CLAUDE))).toEqual(CURRENT)
+  })
+
+  test('a model with no name gets one worked out from what it is called', () => {
+    expect(modelsFromInitialize(reply([{ value: 'claude-saga-6-1' }, { value: 'saga' }]))).toEqual([
+      { value: 'claude-saga-6-1', name: 'Saga 6.1' },
+      { value: 'saga', name: 'Saga' },
+    ])
   })
 
   test('anything else is no answer', () => {
@@ -57,6 +76,42 @@ describe('what is offered', () => {
     expect(applyOption('opus>saga', DEFAULT_CONFIG, out)).toBe(true)
     expect(out.workModel).toBe('saga')
   })
+
+  test('a version is an option word, alone and in a pair', () => {
+    setDetectedModels(CURRENT)
+    const out: QueueOptions = {}
+    expect(applyOption('claude-opus-5-6', DEFAULT_CONFIG, out)).toBe(true)
+    expect(out.model).toBe('claude-opus-5-6')
+    expect(applyOption('opus>claude-sonnet-5-6', DEFAULT_CONFIG, out)).toBe(true)
+    expect(out).toMatchObject({ model: 'opus', workModel: 'claude-sonnet-5-6', plan: true })
+  })
+})
+
+describe('what a model is called', () => {
+  test("Claude Code's own names, once it has said them", () => {
+    setDetectedModels(CURRENT)
+    expect(modelLabel('opus')).toBe('Opus 5.5')
+    expect(modelLabel('claude-opus-5-6')).toBe('Opus 5.6')
+    expect(modelsForApps({ models: ['claude-opus-4-8'], defaults: { ...DEFAULT_CONFIG.defaults, model: 'sonnet' } })).toEqual({
+      models: ['opus', 'claude-opus-5-6', 'sonnet', 'claude-sonnet-5-6', 'fable', 'haiku', 'claude-opus-4-8'],
+      modelNames: { opus: 'Opus 5.5', 'claude-opus-5-6': 'Opus 5.6', sonnet: 'Sonnet 5.5', 'claude-sonnet-5-6': 'Sonnet 5.6', fable: 'Fable 5.2', haiku: 'Haiku 5.5', 'claude-opus-4-8': 'Opus 4.8' },
+    })
+  })
+
+  test('otherwise worked out from the id', () => {
+    expect(modelLabel('opus')).toBe('Opus')
+    expect(labelFromId('claude-opus-5-6')).toBe('Opus 5.6')
+    expect(labelFromId('claude-opus-5')).toBe('Opus 5')
+    expect(labelFromId('claude-opus-4-8[1m]')).toBe('Opus 4.8 (1M)')
+    expect(labelFromId('claude-haiku-4-5-20251001')).toBe('Haiku 4.5')
+    expect(labelFromId('opusplan')).toBe('Opusplan')
+    expect(labelFromId('something-else')).toBe('something-else')
+  })
+
+  test("a model's own limit is the family's, so it has no version", () => {
+    setDetectedModels(CURRENT)
+    expect(windowLabel('model:fable')).toBe('Fable limit')
+  })
 })
 
 describe.skipIf(process.platform === 'win32')('asking Claude Code', () => {
@@ -70,7 +125,7 @@ describe.skipIf(process.platform === 'win32')('asking Claude Code', () => {
   test('it answers the initialize request, and is stopped', async () => {
     const claude = script(`read line\ncase "$line" in *initialize*) echo '{"type":"system","subtype":"hook"}'; echo '${reply(CLAUDE)}';; esac\nsleep 30`)
     const started = Date.now()
-    expect(await detectModels(claude)).toEqual(['opus', 'sonnet', 'fable', 'haiku'])
+    expect(await detectModels(claude)).toEqual(CURRENT)
     expect(Date.now() - started).toBeLessThan(5000)
   })
 

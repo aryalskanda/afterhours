@@ -39,7 +39,7 @@ import { claudeInfo } from '../claude-info'
 import { claudeVersion, health } from '../health'
 import type { Playbooks, PlaybookStep } from '../playbooks'
 import { taskLogLines } from '../tasklog'
-import { offeredModels } from '../models'
+import { modelsForApps } from '../models'
 import { fileContent, isSecretPath, listFolder, readFileInside, searchFiles } from '../files'
 import { oneLine } from '../format'
 import { slashCommands } from '../slash'
@@ -450,7 +450,7 @@ export class Router {
         workEffort: config.defaults.workEffort ?? null,
         isolate: config.isolate,
       },
-      models: offeredModels(config),
+      ...modelsForApps(config),
       digestAt: config.digest.at,
       features: this.d.mac ? [...FEATURES, 'mac'] : FEATURES,
       ...(config.remote.relay ? { relay: config.remote.relay } : {}),
