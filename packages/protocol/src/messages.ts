@@ -214,6 +214,16 @@ const Question = z.object({
   multiSelect: z.boolean().optional(),
 })
 
+/** A menu in Claude's terminal (not a question Claude asks): the request's one question has its options. */
+const TerminalPrompt = z.object({
+  title: z.string(),
+  /** What the menu says above its options; empty where the machine keeps its screen to itself. */
+  lines: z.array(z.string()),
+  /** What's picked if nobody answers in time; null: the task pauses until someone does. */
+  fallback: z.string().nullable(),
+})
+export type TerminalPrompt = z.infer<typeof TerminalPrompt>
+
 const LimitWindow = z.object({ usedPct: z.number().nullable(), resetsAt: z.number().nullable() })
 export const LimitsInfo = z.object({
   fiveHour: LimitWindow.optional(),
@@ -239,6 +249,8 @@ export const ApprovalInfo = z.object({
   detail: z.string().optional(),
   /** Questions: all of them, with their options. */
   questions: z.array(Question).optional(),
+  /** Questions: it's a menu in Claude's terminal. */
+  prompt: TerminalPrompt.optional(),
   /** Plan reviews: the plan. */
   plan: z.string().nullable().optional(),
   /** Plan reviews: the version Claude showed before this one, when it revised it. */
@@ -342,7 +354,9 @@ export const Notice = z.discriminatedUnion('type', [
     suggestions: z.array(z.string()).optional(),
     allowedBefore: z.number().int().optional(),
   }),
-  z.object({ type: z.literal('question'), job: JobInfo, code: z.string(), questions: z.array(Question), minutes: z.number() }),
+  z.object({ type: z.literal('question'), job: JobInfo, code: z.string(), questions: z.array(Question), minutes: z.number(), prompt: TerminalPrompt.optional() }),
+  /** Nobody answered a menu in Claude's terminal: the option it had highlighted was picked. */
+  z.object({ type: z.literal('prompt_default'), job: JobInfo, title: z.string(), picked: z.string() }),
   z.object({ type: z.literal('trust'), job: JobInfo, code: z.string() }),
   z.object({ type: z.literal('limit'), job: JobInfo, at: z.number().nullable(), window: z.string().optional() }),
   z.object({ type: z.literal('resumed'), job: JobInfo, how: z.enum(['claude', 'afterhours', 'you']) }),

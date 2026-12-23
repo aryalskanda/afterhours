@@ -1,5 +1,5 @@
 import { BRAND } from '../shared/brand'
-import type { Job } from '../shared/types'
+import type { Approval, Job } from '../shared/types'
 import { duration, excerpt, jobLine, oneLine, projectLabel } from './format'
 import { formatClock, modelLabel, windowLabel } from './limits'
 import type { Conversation } from './sessions'
@@ -16,6 +16,15 @@ export interface Question {
   header?: string
   options?: QuestionOption[]
   multiSelect?: boolean
+}
+
+/** A menu in Claude's terminal, asked as a question (its options are the question's). */
+export interface TerminalPrompt {
+  title: string
+  /** What it says between the title and the options. */
+  lines: string[]
+  /** What's picked if nobody answers; null: the task pauses until you do. */
+  fallback: string | null
 }
 
 // One wording for answers, shared with the apps.
@@ -37,7 +46,9 @@ export type Notice =
       /** How many times this same request was allowed before. */
       allowedBefore?: number
     }
-  | { type: 'question'; job: Job; code: string; questions: Question[]; minutes: number }
+  | { type: 'question'; job: Job; code: string; questions: Question[]; minutes: number; /** A menu in Claude's terminal rather than Claude's own question. */ prompt?: TerminalPrompt }
+  /** Nobody answered a menu in Claude's terminal: the option it had highlighted was picked. */
+  | { type: 'prompt_default'; job: Job; title: string; picked: string }
   | { type: 'trust'; job: Job; code: string }
   | { type: 'limit'; job: Job; at: number | null; window?: string }
   /** Running again after a usage limit; `how` = who restarted it. */
@@ -80,6 +91,7 @@ export type Notice =
 const IMPORTANT = new Set<Notice['type']>([
   'digest',
   'stalled',
+  'prompt_default',
   'plan_review',
   'permission',
   'question',
@@ -175,10 +187,19 @@ export function formatNotice(n: Notice, aliases: Record<string, string>, now: nu
         `Reply y ${n.code} or n ${n.code} (denied automatically in ${n.minutes}m)`
       )
     case 'question':
+      if (n.prompt) {
+        return (
+          `⌨️ #${n.job.id}: Claude's terminal needs an answer:\n${n.prompt.title}\n` +
+          (n.questions[0]?.options ?? []).map((o, i) => `${i + 1}. ${o.label}`).join('\n') +
+          `\nReply a ${n.code} <number> (${promptWait(n.prompt, n.minutes)})`
+        )
+      }
       return (
         `❓ #${n.job.id} asks:\n${formatQuestions(n.questions)}\n` +
         `Reply a ${n.code} <answer>, e.g. a ${n.code} 1a (Claude decides itself in ${n.minutes}m)`
       )
+    case 'prompt_default':
+      return `⌨️ #${n.job.id}: nobody answered “${n.title}”, so it picked “${n.picked}” and carried on.`
     case 'trust':
       return (
         `🔐 #${n.job.id} is the first Claude Code run in ${n.job.projectDir}.\n` +
@@ -252,4 +273,14 @@ export function formatNotice(n: Notice, aliases: Record<string, string>, now: nu
     case 'stalled':
       return `⚠️ #${n.job.id} stalled: ${n.reason}${n.lines.length ? `\n${n.lines.slice(-6).join('\n')}` : ''}\nReply go to retry, kill ${n.job.id} to end it.`
   }
+}
+
+/** What happens to a menu in Claude's terminal that nobody answers. */
+export function promptWait(p: Pick<TerminalPrompt, 'fallback'>, minutes: number): string {
+  return p.fallback ? `with no answer in ${minutes}m, it picks “${p.fallback}”` : `with no answer in ${minutes}m, the task pauses until you do`
+}
+
+/** The terminal menu a request is about; null for Claude's own questions and everything else. */
+export function promptOf(a: Approval): (TerminalPrompt & { key: string }) | null {
+  return a.kind === 'question' ? ((a.payload as { prompt?: TerminalPrompt & { key: string } } | null)?.prompt ?? null) : null
 }

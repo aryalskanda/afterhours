@@ -671,7 +671,14 @@ export class Store {
   }
 
   expirePendingApprovals(now: number): void {
-    this.db.query<Row, [number]>(`UPDATE approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending'`).run(now)
+    // A menu in the terminal of a task that's still going is still there after a restart, and answered with
+    // keys rather than by a waiting hook: its request stays, so nobody is asked twice.
+    this.db
+      .query<Row, [number]>(
+        `UPDATE approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending'
+         AND NOT (kind = 'question' AND json_extract(payload, '$.prompt') IS NOT NULL AND job_id IN (SELECT id FROM jobs WHERE status IN ('running', 'held')))`,
+      )
+      .run(now)
   }
 
   // --- key/value state --------------------------------------------------------------

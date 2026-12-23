@@ -436,7 +436,7 @@ export class Router {
       approvals: this.d.store.pendingApprovals().map(a => {
         const p = (a.payload ?? {}) as { tool?: string; input?: unknown }
         const allowedBefore = a.kind === 'permission' && p.tool ? this.d.store.countAllowed(p.tool, permissionDetail(p.tool, p.input), permissionDetail) : undefined
-        return approvalInfo(a, { job: this.d.store.getJob(a.jobId), timeouts: config.timeouts, allowedBefore })
+        return approvalInfo(a, { job: this.d.store.getJob(a.jobId), timeouts: config.timeouts, allowedBefore, screens: policyInfo(config, role).allowScreens })
       }),
       limits: limitsInfo(this.d.runner.limits()),
       policy: policyInfo(config, role),
