@@ -190,6 +190,7 @@ The keys under the text box:
 | Message | Buttons |
 | --- | --- |
 | Claude wants permission | **Allow**, **Deny**, and Claude Code's own "stop asking" rules as numbers to tap (allow this and never ask again for that command, say). Denied automatically after 15 minutes. |
+| Claude's terminal shows a menu | What it says, and a button per option ("use my browser?", "add this folder?", "press Enter to continue"). Your tap is picked in the terminal with the arrows and Enter. After 15 minutes the highlighted option is picked and you're told; one that would trust a folder, give access or end Claude is never picked for you: the task pauses, and the buttons still work. **Screen & keys** opens the terminal itself. |
 | Claude asks a question | One question at a time, every option numbered and written out in full. Tap its number; where several apply, tick them and tap **Done**; or **Type an answer**. **Back** goes to the previous question. After 15 minutes Claude decides itself. |
 | A plan for review | The whole plan, formatted, then **Approve**, **Ask for changes**, **Approve, then accept edits**, **Approve, then no prompts** |
 | A task hit a usage limit | **Screen**, **Continue now** (try before the reset, e.g. after buying extra usage), **Kill** |
@@ -276,7 +277,7 @@ A task that can't start yet keeps its place; a later one that can goes first. Th
 
 A task that stops moving says so in Telegram, with **Retry**, **Kill** and **View log**, and the last lines its terminal printed (Claude's errors show there):
 
-- **Didn't start:** Claude Code hasn't taken the prompt 90 seconds after it was started (a screen it's waiting on, an MCP server that won't start). The task is paused.
+- **Didn't start:** Claude Code hasn't taken the prompt 90 seconds after it was started (an MCP server that won't start, or a screen that isn't a menu: those come to you as buttons). The task is paused.
 - **No events:** nothing has happened for 10 minutes while it works, and it isn't waiting on you, a usage limit or its background commands. It keeps going (a long install is quiet too), and the mark clears as soon as it moves.
 
 **Retry** continues a paused task, or starts a stalled one again in the same conversation, told to continue. **View log** shows what Afterhours wrote about the task and its terminal's last lines. A stalled task also shows in the Today digest, under waiting on you.
@@ -404,7 +405,7 @@ The words before the first colon count as options only if every one of them is a
 | `hold <#>` · `release <#>` · `clear` | Keep one in its place without starting it · let it start · take every task off the queue |
 | `link [#]` | A live link for a task: at its end, or now for one that has ended |
 | `say <text>` · `keys <keys>` | Type into the running session · press keys in it (`keys 1`, `keys esc`, `keys down enter`) |
-| `y [code]` · `n [code] [note]` · `a [code] <answer>` | Answer a permission, plan review or folder-trust request · answer a question |
+| `y [code]` · `n [code] [note]` · `a [code] <answer>` | Answer a permission, plan review or folder-trust request · answer a question, or pick an option of a menu in Claude's terminal (`a <code> 2`) |
 | `take` · `fork` | For a task that's waiting on a conversation open elsewhere: close it there and continue it · continue in a copy |
 | `projects` · `alias <name> <path>` · `unalias <name>` · `trust <name\|path>` | Projects |
 | `default <options>` · `notify all\|important\|off` | Defaults · how much the bot messages you |
@@ -446,7 +447,7 @@ Next to it: `state.db` (queue and history), the folder map (in `state.db`), `log
 
 - **The real Claude Code.** Each task runs the unmodified `claude` command in a private tmux session (`tmux -L afterhours`); on Windows, in a pseudo console in Afterhours's own terminal host ([more](docs/windows.md#how-it-runs-on-windows)). It starts with `--model`, `--effort` and `--permission-mode`, and follow-ups use `--resume`. Claude Code signs in as it always does on your computer; Afterhours never sees your credentials.
 - **Hooks for everything else.** Afterhours passes per-session settings with `--settings`, so your own `~/.claude/settings.json` is never touched. These settings add hooks that report to Afterhours on `127.0.0.1`: the end of a turn, usage-limit stops, permission requests and Claude's questions. They also add a status line that carries your limit windows.
-- **Two dialogs answered with keystrokes.** Claude Code doesn't let hooks approve a plan or trust a folder, so Afterhours reads those dialogs and presses the option for the task. It accepts the folder-trust dialog only for folders you've approved: the first time a task runs in a new folder, your phone asks you. A [compatibility check](scripts/compat.ts) runs all of this against the newest Claude Code release before each Afterhours release.
+- **Menus answered with keystrokes.** Claude Code doesn't let hooks approve a plan or trust a folder, so Afterhours reads those dialogs and presses the option for the task. Any other menu it stops at is read the same way and sent to you; the arrows move one step at a time, and Enter is pressed only once your option is the one highlighted. It accepts the folder-trust dialog only for folders you've approved: the first time a task runs in a new folder, your phone asks you. A [compatibility check](scripts/compat.ts) runs all of this against the newest Claude Code release before each Afterhours release.
 - **Your other chats.** To list chats and spot usage-limit stops, Afterhours reads Claude Code's own records: running sessions in `~/.claude/sessions` and transcripts in `~/.claude/projects`. To continue an open chat after a limit, it posts one message into that session's inbox, Claude Code's own messaging between sessions on this computer. Taking a chat over sends that window's Claude process a normal quit signal (SIGTERM), then resumes the conversation with `--resume`.
 - **Your phone.** Afterhours polls the Telegram Bot API from your computer. Only the Telegram account you paired can use the bot.
 

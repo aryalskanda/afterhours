@@ -94,3 +94,149 @@ export function feedbackOption(options: MenuOption[]): MenuOption | undefined {
 export function autoContinueArmed(screen: string): boolean {
   return /continuing automatically/i.test(screen)
 }
+
+// --- any other menu --------------------------------------------------------------------------------
+
+export interface PromptOption {
+  label: string
+  description?: string
+  focused: boolean
+}
+
+/** A menu (or "Press Enter to continue") Claude Code shows and waits at. */
+export interface PromptDialog {
+  /** Its first line: "Claude in Chrome extension detected". */
+  title: string
+  /** The lines between the title and the options. */
+  body: string[]
+  options: PromptOption[]
+  /** The same menu has the same key, whichever option is highlighted. */
+  key: string
+  /**
+   * What may be picked for you when you don't answer: the highlighted option, or null when that
+   * would grant something (trust, access, a permission) or end Claude.
+   */
+  fallback: string | null
+}
+
+/** The last line of a menu: which keys answer it. */
+const MENU_FOOTER = /\b(?:enter|return)\b[^·|]{0,12}\bto (?:confirm|select|continue|submit|approve|choose|accept)\b|\besc(?:ape)? to (?:cancel|exit|close|skip|go back|reject|dismiss)\b/i
+const CONTINUE = /^\W*(?:press )?(?:enter|return)(?: key)? to continue\W*$/i
+/** Several can be ticked before Enter: arrows and Enter alone don't answer it. */
+const TICKING = /\bspace\b[^·|]{0,8}\bto (?:select|toggle|check)\b|\[[ x✔✓]\]\s/i
+const RULE = /^[\s│┃╭╮╰╯]*[─━═╌]{8,}[\s─━═╌│┃╭╮╰╯]*$/
+const MARK = /^[✔✓●○◉◯•] /
+const MAX_OPTIONS = 20
+const MAX_BODY = 12
+
+/** Picking it changes nothing: a refusal. */
+const REFUSES = /^(?:no\b|don['’]t|not now|skip|keep|cancel|later|never)/i
+/** Picking it ends Claude. */
+const EXITS = /\b(?:exit|quit)\b/i
+/** The menu gives something away. */
+const GRANTS = /\btrust|\bpermissions?\b|\ballow|\baccess\b|\bgrant|\bcredential|\bapi key\b|\bpassword|\bbypass|\bdanger|\bauthori[sz]|\bapprove|\baccept\b|\bdelete|\bpurchase|\bpay\b/i
+
+/** Where a line's text starts, and the text, past the pointer, a tick and a number. */
+function optionText(line: string): { indent: number; text: string; pointed: boolean; numbered: boolean } {
+  const pointed = /^\s*❯/.test(line)
+  let rest = line.replace('❯', ' ')
+  const indent = rest.length - rest.trimStart().length
+  rest = rest.trimStart()
+  const marked = MARK.test(rest)
+  if (marked) rest = rest.slice(2)
+  const n = /^\d+\.\s+/.exec(rest)
+  return { indent: indent + (marked ? 2 : 0), text: (n ? rest.slice(n[0].length) : rest).trim(), pointed, numbered: n !== null }
+}
+
+/**
+ * The menu Claude Code is waiting at, whatever it asks: one option pointed at (❯), its siblings in
+ * the same column, and the keys that answer it on the last line. Null for anything else, its own
+ * output and message box included: those have more under them.
+ */
+export function menuDialog(screen: string): PromptDialog | null {
+  const lines = screen.split('\n').map(l => l.replace(/\s+$/, ''))
+  while (lines.length > 0 && !lines.at(-1)) lines.pop()
+  const last = lines.length - 1
+  if (last < 0) return null
+  // A menu's last line says its keys; a stray line (a hint) may follow.
+  let foot = last
+  while (foot > last - 2 && foot > 0 && !MENU_FOOTER.test(lines[foot]!) && !CONTINUE.test(lines[foot]!)) foot--
+  const footer = lines[foot]!
+  if (CONTINUE.test(footer)) {
+    const above = headAbove(lines, foot)
+    return dialog(above[0] ?? 'Claude is waiting for you to continue', above.slice(1), [{ label: 'Continue', focused: true }])
+  }
+  if (!MENU_FOOTER.test(footer) || TICKING.test(footer)) return null
+
+  let at = -1
+  for (let i = foot - 1; i >= 0 && at < 0; i--) if (/^\s*❯\s*\S/.test(lines[i]!)) at = i
+  if (at < 0) return null
+  const pointed = optionText(lines[at]!)
+  const sibling = (line: string) => {
+    const o = optionText(line)
+    return o.text !== '' && o.indent === pointed.indent && o.numbered === pointed.numbered
+  }
+  const under = (line: string) => line.trim() !== '' && !RULE.test(line) && optionText(line).indent > pointed.indent
+
+  // Up to the first option: siblings, what's written under them, and blank lines between them.
+  let first = at
+  for (let i = at - 1; i >= 0; i--) {
+    const line = lines[i]!
+    if (sibling(line)) first = i
+    else if (!under(line) && !(line === '' && pointed.numbered)) break
+  }
+  const options: PromptOption[] = []
+  for (let i = first; i < foot; i++) {
+    const line = lines[i]!
+    if (sibling(line)) options.push({ label: optionText(line).text, focused: i === at })
+    else if (under(line)) {
+      const o = options.at(-1)!
+      o.description = [o.description, line.trim()].filter(Boolean).join(' ')
+    } else if (line !== '') break
+    else if (!lines.slice(i + 1, foot).some(sibling)) break
+  }
+  if (options.length === 0 || options.length > MAX_OPTIONS || options.some(o => TICKING.test(`${o.label} `))) return null
+  // Two options reading the same couldn't be told apart in an answer.
+  const seen = new Map<string, number>()
+  for (const o of options) {
+    const n = (seen.get(o.label) ?? 0) + 1
+    seen.set(o.label, n)
+    if (n > 1) o.label = `${o.label} (${n})`
+  }
+  const head = headAbove(lines, first)
+  return dialog(head[0] ?? 'Claude is asking you to choose', head.slice(1), options)
+}
+
+/** What's written above line `end`, back to the rule that opens the dialog. */
+function headAbove(lines: string[], end: number): string[] {
+  let start = end
+  while (start > 0 && !RULE.test(lines[start - 1]!)) start--
+  return lines
+    .slice(start, end)
+    .map(l => l.replace(/^[\s│┃]+|[\s│┃]+$/g, ''))
+    .filter(Boolean)
+    .slice(-(MAX_BODY + 1))
+}
+
+function dialog(title: string, body: string[], options: PromptOption[]): PromptDialog {
+  const focused = options.find(o => o.focused)?.label ?? null
+  const gives = GRANTS.test([title, ...body, ...options.map(o => o.label)].join('\n'))
+  const fallback = focused && !EXITS.test(focused) && (REFUSES.test(focused) || !gives) ? focused : null
+  return { title, body, options, key: JSON.stringify([title, options.map(o => o.label)]), fallback }
+}
+
+/**
+ * Which option an answer picks: its words (as the apps send them, `"question" → label`, or typed),
+ * its number, or its letter. Null when it's none of them, or could be two.
+ */
+export function matchOption(answer: string, options: { label: string }[]): number | null {
+  const said = answer.slice(answer.lastIndexOf('" → ') >= 0 ? answer.lastIndexOf('" → ') + 4 : 0).trim()
+  const flat = (s: string) => s.toLowerCase().replace(/[’]/g, "'").replace(/[.!]+$/, '').trim()
+  const exact = options.findIndex(o => flat(o.label) === flat(said))
+  if (exact >= 0) return exact
+  const n = /^1?([a-z])$/i.exec(said) ? said.toLowerCase().charCodeAt(said.length - 1) - 97 : /^\d+$/.test(said) ? Number(said) - 1 : -1
+  if (n >= 0) return n < options.length ? n : null
+  if (!said) return null
+  const starts = options.flatMap((o, i) => (new RegExp(`^${flat(said).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(flat(o.label)) ? [i] : []))
+  return starts.length === 1 ? starts[0]! : null
+}

@@ -12,7 +12,7 @@ import type { Digest } from '@afterhours/protocol'
 import type { Playbook } from '../daemon/playbooks'
 import type { PowerStatus } from '../daemon/power'
 import { machineWord } from '../platform/power'
-import { resumedBy, type Notice, type Question, type QuestionAnswer } from '../daemon/notify'
+import { promptOf, resumedBy, type Notice, type Question, type QuestionAnswer, type TerminalPrompt } from '../daemon/notify'
 import type { InlineButton, InlineKeyboard, ReplyKeyboard } from './api'
 import { htmlToText, inlineMarkdown, markdownParts, markdownToPlain } from './markdown'
 import type { Draft } from './state'
@@ -772,6 +772,35 @@ export interface QuestionState {
 
 export const newQuestionState = (): QuestionState => ({ step: 0, answers: [], ticked: [] })
 
+/**
+ * A menu in Claude's terminal: what it says, and a button per option that picks it there. `minutes`
+ * null: its time is up and the task paused at it, and picking still works.
+ */
+export function promptView(job: Job, code: string, options: { label: string; description?: string }[], p: TerminalPrompt, minutes: number | null): View {
+  const wait =
+    minutes === null
+      ? 'The task is paused until you pick one.'
+      : p.fallback
+        ? `If you don't answer within ${minutes}m, it picks “${esc(p.fallback)}”.`
+        : `If you don't answer within ${minutes}m, the task pauses until you do.`
+  return {
+    html: [
+      `<b>#${job.id}: Claude's terminal needs an answer</b>`,
+      `<b>${esc(clip(p.title, 300))}</b>`,
+      p.lines.length > 0 ? esc(clip(p.lines.join('\n'), 1500)) : '',
+      ...options.filter(o => o.description).map(o => `• <b>${esc(o.label)}</b>: ${esc(clip(o.description!, 300))}`),
+      '',
+      `<i>Tap one and it's picked in the terminal. ${wait}</i>`,
+    ]
+      .filter((l, i, all) => l || i === all.length - 2)
+      .join('\n'),
+    keyboard: [
+      ...options.map((o, i) => [btn(clip(o.label, 60), `o:${code}:0.${i}`)]),
+      [btn('Screen & keys', `g:pk:${job.id}`), btn('Kill', `j:${job.id}:kill`)],
+    ],
+  }
+}
+
 /** One question at a time: the question and every option in full, then a number button per option. */
 export function questionView(job: Job, code: string, questions: Question[], s: QuestionState, minutes: number): View {
   const q = questions[s.step]!
@@ -858,7 +887,13 @@ export function noticeView(n: Notice, ctx: NoticeContext): View {
       }
     }
     case 'question':
+      if (n.prompt) return promptView(n.job, n.code, n.questions[0]?.options ?? [], n.prompt, n.minutes)
       return questionView(n.job, n.code, n.questions, newQuestionState(), n.minutes)
+    case 'prompt_default':
+      return {
+        html: `<b>#${n.job.id}</b>: nobody answered “${esc(clip(n.title, 200))}” in Claude's terminal, so it picked <b>${esc(n.picked)}</b> and carried on.`,
+        keyboard: [[btn('Screen', `j:${n.job.id}:peek`), btn('Kill', `j:${n.job.id}:kill`)]],
+      }
     case 'trust':
       return {
         html: `<b>#${n.job.id}</b> is the first Claude Code run in <b>${esc(ctx.label(n.job.projectDir))}</b>.\nClaude asks whether to trust this folder.`,
@@ -984,7 +1019,7 @@ export function noticeView(n: Notice, ctx: NoticeContext): View {
         html:
           `<b>⚠️ #${n.job.id} stalled</b> · ${esc(ctx.label(n.job.projectDir))}: ${esc(n.reason)}` +
           (n.lines.length ? `\n<pre>${esc(clip(n.lines.join('\n'), 1500))}</pre>` : '\n<i>Its terminal shows nothing.</i>'),
-        keyboard: [[btn('Retry', `dg:r:${n.job.id}`), btn('Kill', `j:${n.job.id}:kill`), btn('View log', `j:${n.job.id}:log`)]],
+        keyboard: [[btn('Retry', `dg:r:${n.job.id}`), btn('Kill', `j:${n.job.id}:kill`), btn('View log', `j:${n.job.id}:log`)], [btn('Screen & keys', `g:pk:${n.job.id}`)]],
       }
   }
 }
@@ -1176,7 +1211,7 @@ export function statusView(s: StatusInfo, ctx: NoticeContext): View {
     if (ap.kind === 'permission' || ap.kind === 'trust') {
       keyboard.push([btn(ap.kind === 'trust' ? `Trust #${ap.jobId}'s folder` : `Allow #${ap.jobId}`, `a:${ap.code}:y`), btn(ap.kind === 'trust' ? `Cancel #${ap.jobId}` : `Deny #${ap.jobId}`, `a:${ap.code}:n`)])
     } else {
-      keyboard.push([btn(ap.kind === 'question' ? `Answer #${ap.jobId}'s question` : `Review #${ap.jobId}'s plan`, `a:${ap.code}:show`)])
+      keyboard.push([btn(ap.kind === 'question' ? (promptOf(ap) ? `Answer #${ap.jobId}'s terminal` : `Answer #${ap.jobId}'s question`) : `Review #${ap.jobId}'s plan`, `a:${ap.code}:show`)])
     }
   }
   // Each running task has its own buttons, named by its number.

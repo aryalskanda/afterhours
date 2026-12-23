@@ -18,6 +18,7 @@ import { KEYS } from '../src/telegram/ui'
 import type { Job } from '../src/shared/types'
 import type { SwitchState } from '../src/daemon/account'
 import { FakePower, FakeTmux, makeTree } from './fakes'
+import { CHROME_SCREEN } from './fixtures'
 
 const OWNER = 7001
 const STRANGER = 9009
@@ -562,6 +563,46 @@ describe('notifications with buttons', () => {
     await h.tap(choice(h.api.view(msg.id), 'blue'), msg.id)
     expect(await reply).toMatchObject({ hookSpecificOutput: { permissionDecisionReason: expect.stringContaining('"Which color?" → blue') } })
     expect(h.api.view(msg.id).html).toContain('<b>Which color?</b>\n→ blue')
+    expect(h.api.view(msg.id).keyboard).toEqual([])
+  })
+
+  test("a menu in Claude's terminal comes with a button per option; a tap picks it", async () => {
+    const h = await paired()
+    const job = await running(h)
+    const w = h.tmux.windows.get(windowName(job.id))!
+    w.screen = CHROME_SCREEN
+    h.advance(11_000)
+    await h.runner.tick()
+    await h.runner.tick()
+    await Bun.sleep(0)
+    const msg = h.api.last()
+    const view = h.api.view(msg.id)
+    expect(view.html).toContain(`#${job.id}: Claude's terminal needs an answer`)
+    expect(view.html).toContain('Claude in Chrome extension detected')
+    expect(view.html).toContain('it picks “No, keep browser tools off”')
+    expect(view.keyboard!.map(row => row.map(b => b.text))).toEqual([['No, keep browser tools off'], ['Yes, use my browser'], ['Screen & keys', 'Kill']])
+    w.onKey = key => {
+      w.screen = key === 'Down' ? CHROME_SCREEN.replace('❯ No,', '  No,').replace('  Yes, use', '❯ Yes, use') : '✻ Working…'
+    }
+    await press(h, msg.id, 'Yes, use my browser')
+    expect(h.api.view(msg.id).html).toContain('→ Yes, use my browser')
+    expect(h.api.view(msg.id).keyboard).toEqual([])
+    await h.runner.tick()
+    expect(w.input.slice(-2)).toEqual(['Down', 'Enter'])
+  })
+
+  test("a terminal's menu answered from an app: the message says what was picked and loses its buttons", async () => {
+    const h = await paired()
+    const job = await running(h)
+    h.tmux.windows.get(windowName(job.id))!.screen = CHROME_SCREEN
+    h.advance(11_000)
+    await h.runner.tick()
+    await h.runner.tick()
+    await Bun.sleep(0)
+    const msg = h.api.last()
+    h.runner.answer(h.store.pendingApprovals()[0]!.code, 'answer', 'yes')
+    await h.bridge.tick()
+    expect(h.api.view(msg.id).html).toContain('Answered elsewhere: “Yes, use my browser”')
     expect(h.api.view(msg.id).keyboard).toEqual([])
   })
 
@@ -1835,7 +1876,7 @@ describe('what the bot does without the app', () => {
     const msg = h.api.last()
     expect(msg.html).toContain(`<b>⚠️ #${job.id} stalled</b> · beta: no events for 11m (last step: Bash)`)
     expect(msg.html).toContain('<pre>npm ERR! code ECONNRESET</pre>')
-    expect(labels(h, msg.id)).toEqual(['Retry', 'Kill', 'View log'])
+    expect(labels(h, msg.id)).toEqual(['Retry', 'Kill', 'View log', 'Screen & keys'])
     await press(h, msg.id, 'View log')
     const log = h.api.last().html
     expect(log).toContain(`#${job.id}'s log`)

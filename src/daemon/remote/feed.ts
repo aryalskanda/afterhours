@@ -33,7 +33,7 @@ export class Feed {
 
   /** The notifier sink. */
   record(text: string, notice: Notice): void {
-    this.publish(wireNotice(notice), text)
+    this.publish(wireNotice(notice, { screens: this.d.config?.().remote.allowScreens }), text)
   }
 
   /** The machine is moving to another relay: apps save its address and follow. */

@@ -21,6 +21,8 @@ export interface FakeWindow {
   dead: boolean
   deadStatus: number | null
   screen: string
+  /** Plays Claude's side of a key (a menu's highlight moving). */
+  onKey?: (key: string) => void
   input: string[]
   /** The pane's process, for a test with fake processes (see kill). */
   pid?: number
@@ -39,7 +41,9 @@ export class FakeTmux implements TmuxDriver {
     return w ? { dead: w.dead, deadStatus: w.deadStatus, pid: w.pid ?? null } : null
   }
   async sendKeys(name: string, ...keys: string[]): Promise<void> {
-    this.must(name).input.push(...keys)
+    const w = this.must(name)
+    w.input.push(...keys)
+    for (const key of keys) w.onKey?.(key)
   }
   async sendText(name: string, text: string): Promise<void> {
     this.must(name).input.push(`text:${text}`)
