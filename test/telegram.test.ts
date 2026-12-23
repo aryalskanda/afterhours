@@ -18,6 +18,7 @@ import { KEYS } from '../src/telegram/ui'
 import type { Job } from '../src/shared/types'
 import type { SwitchState } from '../src/daemon/account'
 import { FakePower, FakeTmux, makeTree } from './fakes'
+import { setDetectedModels } from '../src/daemon/models'
 import { CHROME_SCREEN } from './fixtures'
 
 const OWNER = 7001
@@ -1367,6 +1368,37 @@ describe('plan with one model and effort, work with another', () => {
     expect(h.api.view(id).html).toContain('Work: <b>Haiku · High</b>')
     await press(h, id, 'Queue')
     expect(h.store.queued().at(-1)).toMatchObject({ model: 'opus', workModel: 'haiku', plan: true, workEffort: null })
+  })
+
+  test('a family shows its versions; an older one is queued as exactly that, for the plan and the work', async () => {
+    setDetectedModels([
+      { value: 'opus', name: 'Opus 5.6' },
+      { value: 'sonnet', name: 'Sonnet 5.6' },
+      { value: 'claude-opus-5-5', name: 'Opus 5.5' },
+      { value: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
+      { value: 'claude-opus-4-8', name: 'Opus 4.8' },
+    ])
+    try {
+      const h = await paired()
+      const id = await card(h)
+      await press(h, id, 'Model')
+      await press(h, id, 'Opus')
+      expect(labels(h, id)).toEqual(expect.arrayContaining(['✓ Opus', 'Sonnet', '✓ 5.6', '5.5', '4.8']))
+      expect(h.api.view(id).html).toContain('Plan: <b>Opus 5.6 · High</b>')
+      await press(h, id, '5.5')
+      expect(labels(h, id)).toEqual(expect.arrayContaining(['✓ Opus', '5.6', '✓ 5.5']))
+      // A tap on the family it's already in keeps the version.
+      await press(h, id, '✓ Opus')
+      expect(h.api.view(id).html).toContain('Plan: <b>Opus 5.5 · High</b>')
+      await press(h, id, 'Work')
+      await press(h, id, 'Sonnet')
+      await press(h, id, '5.5')
+      expect(h.api.view(id).html).toContain('Work: <b>Sonnet 5.5 · High</b>')
+      await press(h, id, 'Queue')
+      expect(h.store.queued().at(-1)).toMatchObject({ model: 'claude-opus-5-5', workModel: 'claude-sonnet-5-5' })
+    } finally {
+      setDetectedModels(null)
+    }
   })
 
   test('with no plan, Model says how to get one, and has one model and effort', async () => {

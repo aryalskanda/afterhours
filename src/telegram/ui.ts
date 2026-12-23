@@ -5,7 +5,7 @@ import type { AuthStatus, SwitchState } from '../daemon/account'
 import { chatState, type Chat } from '../daemon/chats'
 import type { FolderEntry, SearchHit } from '../daemon/folders'
 import { duration } from '../daemon/format'
-import { formatClock, modelLabel, windowLabel } from '../daemon/limits'
+import { formatClock, modelFamilies, modelFamily, modelLabel, windowLabel } from '../daemon/limits'
 import { labelFromId } from '../daemon/models'
 import { clockLabel, countsLine, limitsLine } from '../daemon/digest'
 import type { Digest } from '@afterhours/protocol'
@@ -442,7 +442,16 @@ function howSection(d: Draft): Section {
 
 function modelSection(d: Draft, ctx: UiContext, v: CardView): Section {
   const id = d.id
-  const models = [...new Set([...ctx.models, d.model, ...(d.workModel ? [d.workModel] : [])])]
+  const models = [...ctx.models, d.model, ...(d.workModel ? [d.workModel] : [])]
+  // The families, then the chosen one's versions. A tap on the chosen family changes nothing.
+  const modelRows = (current: string, op: string): InlineKeyboard => {
+    const families = modelFamilies(models, current)
+    const mine = families.find(f => f.family === modelFamily(current))
+    return [
+      ...rows(families.map(f => btn(chosen(f === mine, f.label), `d:${id}:${op}:${f === mine ? current : f.model}`)), 4),
+      ...(mine && mine.versions.length > 1 ? rows(mine.versions.map(v => btn(chosen(v.model === current, v.label), `d:${id}:${op}:${v.model}`)), 3) : []),
+    ]
+  }
   const effortRows = (current: Effort, op: string) =>
     rows(
       EFFORTS.map(e => btn(chosen(e === current, effortLabel(e)), `d:${id}:${op}:${e}`)),
@@ -457,7 +466,7 @@ function modelSection(d: Draft, ctx: UiContext, v: CardView): Section {
       ]
         .filter(Boolean)
         .join('\n'),
-      rows: [...rows(models.map(m => btn(chosen(m === d.model, modelLabel(m)), `d:${id}:m:${m}`)), 3), ...effortRows(d.effort, 'e')],
+      rows: [...modelRows(d.model, 'm'), ...effortRows(d.effort, 'e')],
     }
   }
   const work = v.work
@@ -469,7 +478,7 @@ function modelSection(d: Draft, ctx: UiContext, v: CardView): Section {
       : '<b>Setting the plan</b>\n<i>The model and effort that write the plan. Tap Work to set the ones that carry it out: say High to plan and Low to work.</i>',
     rows: [
       [btn(opened(!work, 'Plan'), `d:${id}:v:model`), btn(opened(work, 'Work'), `d:${id}:v:work`)],
-      ...rows(models.map(m => btn(chosen(m === (work ? workModel : d.model), modelLabel(m)), `d:${id}:${work ? 'w' : 'm'}:${m}`)), 3),
+      ...modelRows(work ? workModel : d.model, work ? 'w' : 'm'),
       ...effortRows(work ? workEffort : d.effort, work ? 'we' : 'e'),
     ],
   }
@@ -1335,7 +1344,7 @@ export function settingsView(o: {
       `Tasks at once: <b>${o.parallel}</b>${o.parallel > 1 ? '. The next starts beside the running ones only in another folder, on its own branch, or when it only answers.' : '.'}`,
       `Other chats: <b>${o.watch ? 'watched' : 'not watched'}</b>${o.watch ? `. I tell you when one in VS Code or a terminal hits a usage limit${o.autoContinue ? ', and continue it at the reset' : ''}.` : '.'}`,
       `Folders: ${o.folders} under ${o.roots.map(r => esc(basename(r))).join(', ')} · ${built}.`,
-      `Models: ${esc(o.models.map(modelLabel).join(', '))} <i>(from Claude Code, so a new one shows up on its own; add more in ~/${BRAND.homeDir}/config.json)</i>`,
+      `Models: ${esc(modelFamilies(o.models).map(f => (f.versions.length > 1 ? `${f.label} ${f.versions.map(v => v.label).join(', ')}` : modelLabel(f.model))).join(' · '))} <i>(from Claude Code, so a new one shows up on its own; add more in ~/${BRAND.homeDir}/config.json)</i>`,
       '<i>New tasks start with the choices you used last.</i>',
     ].join('\n'),
     keyboard: [
