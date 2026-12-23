@@ -22,9 +22,9 @@ export interface DetectedModel {
 
 /**
  * The models in Claude Code's answer to `initialize`, in its order: the short names ("opus") and
- * the current versions beside them ("claude-opus-5-6"). Not "default" (it's one of the others),
- * and not the older ones it keeps under "more" (`overflow`): those can still be typed, or added to
- * `models` in config.json. Null when the line isn't that answer.
+ * the current versions beside them ("claude-opus-5-6"), then the older ones it keeps under "more"
+ * (`overflow`), last, so whatever takes the first that fits takes a current one. Not "default"
+ * (it's one of the others). Null when the line isn't that answer.
  */
 export function modelsFromInitialize(line: string): DetectedModel[] | null {
   let message: unknown
@@ -38,14 +38,16 @@ export function modelsFromInitialize(line: string): DetectedModel[] | null {
   const models = m.response.response?.models
   if (!Array.isArray(models)) return null
   const found: DetectedModel[] = []
+  const older: DetectedModel[] = []
   for (const x of models as { value?: unknown; displayName?: unknown; overflow?: unknown }[]) {
     const value = x?.value
-    if (typeof value !== 'string' || !/^[a-z][a-z0-9.-]*(\[1m\])?$/.test(value) || value === 'default' || x.overflow === true) continue
-    if (found.some(f => f.value === value)) continue
+    if (typeof value !== 'string' || !/^[a-z][a-z0-9.-]*(\[1m\])?$/.test(value) || value === 'default') continue
+    if (found.some(f => f.value === value) || older.some(f => f.value === value)) continue
     const name = typeof x.displayName === 'string' && x.displayName.trim() ? x.displayName.trim().slice(0, 40) : labelFromId(value)
-    found.push({ value, name })
+    ;(x.overflow === true ? older : found).push({ value, name })
   }
-  return found.length > 0 ? found : null
+  const all = [...found, ...older]
+  return all.length > 0 ? all : null
 }
 
 /**

@@ -260,3 +260,44 @@ export function windowLabel(window: string | undefined): string {
 export function modelLabel(model: string): string {
   return modelNames()[model] ?? labelFromId(model)
 }
+
+/** A kind of model ("Opus") and its versions, newest first. */
+export interface ModelFamily {
+  family: string
+  /** "Opus". */
+  label: string
+  /** What picking the family picks: Claude Code's own ("opus", which moves on with new versions), else its newest. */
+  model: string
+  versions: { model: string; label: string }[]
+}
+
+/** A name's version as numbers, for sorting: "Opus 4.8 (1M)" → [4, 8]. None (not known yet) sorts first. */
+function versionOf(name: string): [number, number] {
+  const m = /(\d+)(?:\.(\d+))?/.exec(name.replace(/\(1M\)/, ''))
+  return m ? [Number(m[1]), Number(m[2] ?? 0)] : [Infinity, 0]
+}
+
+/**
+ * The models by family, in the order they're offered: Opus with 5.6, 5.5, 5…, then Sonnet, and any
+ * new family by itself. Two that are the same version ("opus" while it is 5.6, and a pinned
+ * "claude-opus-5-6") show once: as the `chosen` one, else as Claude Code's own.
+ */
+export function modelFamilies(models: string[], chosen?: string | null): ModelFamily[] {
+  const by = new Map<string, string[]>()
+  for (const m of new Set(models)) by.set(modelFamily(m), [...(by.get(modelFamily(m)) ?? []), m])
+  return [...by].map(([family, all]) => {
+    const label = labelFromId(family)
+    const sorted = all
+      .map(model => ({ model, name: modelLabel(model) }))
+      .sort((a, b) => {
+        const [x, y] = [versionOf(a.name), versionOf(b.name)]
+        return (x[0] === y[0] ? 0 : y[0] - x[0]) || y[1] - x[1] || a.name.length - b.name.length || Number(b.model === family) - Number(a.model === family)
+      })
+      .map(({ model, name }) => ({ model, label: name === label ? 'Latest' : name.startsWith(`${label} `) ? name.slice(label.length + 1) : name }))
+    const versions = sorted.filter(v => {
+      const same = sorted.filter(o => o.label === v.label)
+      return v === (same.find(o => o.model === chosen) ?? same[0])
+    })
+    return { family, label, model: all.includes(family) ? family : sorted[0]!.model, versions }
+  })
+}
