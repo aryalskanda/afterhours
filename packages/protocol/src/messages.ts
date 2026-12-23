@@ -704,6 +704,8 @@ export const State = z.object({
   limits: LimitsInfo,
   /** The models offered now (Claude Code's own list), so a new one shows without reconnecting. */
   models: z.array(z.string()).optional(),
+  /** What each is called ("claude-opus-5-6" → "Opus 5.6"). Missing from older machines. */
+  modelNames: z.record(z.string(), z.string()).optional(),
 })
 export type State = z.infer<typeof State>
 
@@ -763,8 +765,10 @@ export const Snapshot = z.object({
   limits: LimitsInfo,
   policy: PolicyInfo,
   defaults: Defaults.optional(),
-  /** Models offered for new tasks. */
+  /** Models offered for new tasks: Claude Code's own list, versions included. */
   models: z.array(z.string()).optional(),
+  /** What each is called ("opus" → "Opus 5.5", "claude-opus-5-6" → "Opus 5.6"). Missing from older machines. */
+  modelNames: z.record(z.string(), z.string()).optional(),
   /** When the daily digest comes ("21:00"), or null when it's off. Missing: the machine has none. */
   digestAt: z.string().nullable().optional(),
   /** What this machine can do beyond the first version: `transcript`, `diff`… Apps hide the rest. */

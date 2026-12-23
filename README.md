@@ -162,7 +162,7 @@ Starts: now
 | **Folder** | Your recent folders by number, or **Browse** your code folders (a number marked `›` opens that folder, one without picks it; **Use this folder** picks the one shown) or **Search** by part of a name (`api`, `shop web`). `(git)` marks git repos. |
 | **Chat** | Which conversation: **New chat**, **Last chat** (the last Afterhours chat in that folder), or one of the folder's recent chats from anywhere, VS Code and the terminal included. **Own branch: on/off** runs a new chat on its own branch or in your checkout. For a chat that's open in VS Code or a terminal, **Take over: on** closes it there when the task starts; off, the task waits until you close it ([more](#continue-a-vs-code-chat-from-your-phone)). |
 | **How** | How it goes about it: **Plan first** (Afterhours approves the plan), **Plan, I approve**, **Just do it** (no plan), **Only answer** (Claude reads and answers, and changes nothing). What it may do without asking: **Auto**, **Accept edits**, **No prompts**. So "plan, then no prompts" is two taps. |
-| **Model** | The model and the effort. With a plan, **Plan** and **Work** pick which side you're setting: plan with Opus at Max, then tap **Work** and set Sonnet at Low. Both show on the card ([more](#plan-with-one-model-work-with-another)). |
+| **Model** | The model and the effort. The models are the ones Claude Code itself offers this account, each by its version (**Opus 5.5**, **Opus 5.6**, **Sonnet 5.6**…), so a new one shows up on its own within the hour, with no update. With a plan, **Plan** and **Work** pick which side you're setting: plan with Opus at Max, then tap **Work** and set Sonnet at Low. Both show on the card ([more](#plan-with-one-model-work-with-another)). |
 | **When** | **Now**, **Next** (before everything waiting), **At the reset** of the 5-hour limit, **In an hour**, **Tonight** (23:00), **Morning** (07:00), **Type a time** (`23:00`, `11pm`, `in 2h`, `tomorrow 9am`), **Every day at…** a time, or after one of the tasks ahead (by number) has finished well. |
 | **More** | **Live link: on/off** (a claude.ai page showing the result, [more](#live-links)), and a **time limit** (30m to 4h). |
 | **Screenshots and files** | Tap 📎 in Telegram and send them, one or several at once, before or after the prompt (a caption becomes the prompt). They go on the task card you have open, or a new one; the card shows how many are attached and has **📎 Remove**. They're kept on the computer and Claude is told to look at them. Up to 10, 5 MB each. |
@@ -382,7 +382,7 @@ The words before the first colon count as options only if every one of them is a
 | `plan` / `review` | Plan first; Afterhours approves it / you approve it |
 | `auto` / `edits` / `yolo` | No plan. Run in auto mode / accept edits / bypass permissions |
 | `plan+edits`, `plan+yolo`, `review+edits`, … | Plan first, then run in that mode |
-| `opus` `sonnet` `haiku` `fable` `claude-…` | Model |
+| `opus` `sonnet` `haiku` `fable` `claude-…` | Model: the latest of a kind (`opus`), or a version (`claude-opus-5-6`, `claude-opus-4-8`) |
 | `opus>sonnet` | Plan with the first, work with the second |
 | `link` | End with a live link |
 | `low` `med` `high` `xhigh` `max` | Effort |

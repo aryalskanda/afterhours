@@ -1,5 +1,6 @@
-// The models offered for new tasks: the ones Claude Code itself lists for this account, so a new
-// model shows up in the bot and the apps without anyone editing config.json. Claude Code is asked
+// The models offered for new tasks: the ones Claude Code itself lists for this account, versions
+// included (Opus 5.6 beside Opus 5.5), so a new model shows up in the bot and the apps, by its own
+// name, without anyone editing config.json or updating anything. Claude Code is asked
 // the way its SDK asks: started with no prompt, sent one `initialize` request, and stopped once it
 // answers. Nothing is sent to a model, so it uses none of the limit.
 
@@ -13,13 +14,19 @@ const REFRESH_MS = 3600_000
 
 const INITIALIZE = JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } }) + '\n'
 
+/** A model Claude Code offers: what it's called in a command ("opus", "claude-opus-5-6") and its name ("Opus 5.6"). */
+export interface DetectedModel {
+  value: string
+  name: string
+}
+
 /**
- * The short model names in Claude Code's answer to `initialize`: "opus", "sonnet", "fable"…, in
- * its order. Not "default" (it's one of the others), and not the pinned older versions
- * ("claude-opus-4-8"): those can still be typed, or added to `models` in config.json. Null when
- * the line isn't that answer.
+ * The models in Claude Code's answer to `initialize`, in its order: the short names ("opus") and
+ * the current versions beside them ("claude-opus-5-6"). Not "default" (it's one of the others),
+ * and not the older ones it keeps under "more" (`overflow`): those can still be typed, or added to
+ * `models` in config.json. Null when the line isn't that answer.
  */
-export function modelsFromInitialize(line: string): string[] | null {
+export function modelsFromInitialize(line: string): DetectedModel[] | null {
   let message: unknown
   try {
     message = JSON.parse(line)
@@ -30,14 +37,32 @@ export function modelsFromInitialize(line: string): string[] | null {
   if (m?.type !== 'control_response' || m.response?.subtype !== 'success') return null
   const models = m.response.response?.models
   if (!Array.isArray(models)) return null
-  const names = models
-    .map(x => (x as { value?: unknown })?.value)
-    .filter((v): v is string => typeof v === 'string' && /^[a-z]+$/.test(v) && v !== 'default')
-  return names.length > 0 ? [...new Set(names)] : null
+  const found: DetectedModel[] = []
+  for (const x of models as { value?: unknown; displayName?: unknown; overflow?: unknown }[]) {
+    const value = x?.value
+    if (typeof value !== 'string' || !/^[a-z][a-z0-9.-]*(\[1m\])?$/.test(value) || value === 'default' || x.overflow === true) continue
+    if (found.some(f => f.value === value)) continue
+    const name = typeof x.displayName === 'string' && x.displayName.trim() ? x.displayName.trim().slice(0, 40) : labelFromId(value)
+    found.push({ value, name })
+  }
+  return found.length > 0 ? found : null
+}
+
+/**
+ * A model's name worked out from what it's called, for one Claude Code hasn't named:
+ * "opus" → "Opus", "claude-opus-5-6" → "Opus 5.6", "claude-opus-4-8[1m]" → "Opus 4.8 (1M)",
+ * "claude-haiku-4-5-20251001" → "Haiku 4.5". Anything else stays as it is.
+ */
+export function labelFromId(model: string): string {
+  if (/^[a-z]+$/.test(model)) return model[0]!.toUpperCase() + model.slice(1)
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/.exec(model)
+  if (!m) return model
+  const family = m[1]![0]!.toUpperCase() + m[1]!.slice(1)
+  return `${family} ${m[2]}${m[3] ? `.${m[3]}` : ''}${m[4] ? ' (1M)' : ''}`
 }
 
 /** Asks Claude Code for its models. Null when it can't say (too old, not signed in, too slow). */
-export async function detectModels(claudePath: string, timeoutMs = TIMEOUT_MS): Promise<string[] | null> {
+export async function detectModels(claudePath: string, timeoutMs = TIMEOUT_MS): Promise<DetectedModel[] | null> {
   let proc: ReturnType<typeof Bun.spawn> | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   try {
@@ -53,7 +78,7 @@ export async function detectModels(claudePath: string, timeoutMs = TIMEOUT_MS): 
     const stdin = child.stdin as { write(data: string): unknown; flush(): unknown }
     stdin.write(INITIALIZE)
     stdin.flush()
-    const answer = async (): Promise<string[] | null> => {
+    const answer = async (): Promise<DetectedModel[] | null> => {
       const decoder = new TextDecoder()
       let buffered = ''
       for await (const chunk of child.stdout as ReadableStream<Uint8Array>) {
@@ -96,10 +121,32 @@ export function offeredModels(config: Pick<Config, 'models' | 'defaults'>, found
 }
 
 let detected: string[] | null = null
+let names: Record<string, string> = {}
 
-/** For tests: what Claude Code is taken to have said. */
-export function setDetectedModels(models: string[] | null): void {
-  detected = models
+/** The names Claude Code gave its models ("claude-opus-5-6" → "Opus 5.6"); empty until it has answered. */
+export function modelNames(): Record<string, string> {
+  return names
+}
+
+/** The models offered and their names, as the apps are sent them. */
+export function modelsForApps(config: Pick<Config, 'models' | 'defaults'>): { models: string[]; modelNames: Record<string, string> } {
+  const models = offeredModels(config)
+  return { models, modelNames: namesFor(models) }
+}
+
+/** What each of `models` is called, for the apps: Claude Code's name, else one worked out from it. */
+export function namesFor(models: string[]): Record<string, string> {
+  return Object.fromEntries(models.map(m => [m, names[m] ?? labelFromId(m)]))
+}
+
+/** For tests: what Claude Code is taken to have said (plain values get a name worked out from them). */
+export function setDetectedModels(models: (string | DetectedModel)[] | null): void {
+  remember(models?.map(m => (typeof m === 'string' ? { value: m, name: labelFromId(m) } : m)) ?? null)
+}
+
+function remember(models: DetectedModel[] | null): void {
+  detected = models ? models.map(m => m.value) : null
+  names = models ? Object.fromEntries(models.map(m => [m.value, m.name])) : {}
 }
 
 /**
@@ -122,8 +169,9 @@ export function watchModels(o: { claudePath: string; version: () => string | nul
         o.log(detected ? 'models: Claude Code gave no list; keeping the last one' : 'models: Claude Code gave no list; offering the ones in config.json')
         return
       }
-      if (found.join() !== detected?.join()) o.log(`models: Claude Code offers ${found.join(', ')}`)
-      detected = found
+      const was = detected ? JSON.stringify(names) : null
+      remember(found)
+      if (JSON.stringify(names) !== was) o.log(`models: Claude Code offers ${found.map(m => `${m.name} (${m.value})`).join(', ')}`)
     } finally {
       busy = false
     }
