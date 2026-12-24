@@ -6,11 +6,11 @@ import { selfCommand, VERSION } from '../daemon/main'
 import { homebrewLink, isNewer, latestRelease } from '../daemon/updates'
 import { BRAND, LEGACY } from '../shared/brand'
 import { CQ_HOME, ensureHome, findExecutable, LAUNCH_AGENT_LABEL, loadConfig, paths, writeFileAtomic } from '../shared/config'
-import { isMac, isWindows, isWsl } from '../platform/os'
+import { installHint, isMac, isWindows, isWsl } from '../platform/os'
 import { samePath } from '../shared/paths'
 import { launchAgentsDir, launchDomain, service, type Service } from '../platform/service'
 import { migrateLegacy } from './migrate'
-import { run } from './util'
+import { installPackage, run } from './util'
 
 /** macOS: the small launcher that holds Full Disk Access, so updates don't undo it. */
 export const launcherPath = join(paths.bin, 'cq-launcher')
@@ -161,6 +161,7 @@ export interface InstallResult {
 export async function install(): Promise<InstallResult | null> {
   if (!migrateIfNeeded()) return null
   ensureHome()
+  ensureTmux()
   const svc = service()
   // Stop a running daemon first: overwriting the binary under a live process can crash it.
   svc.stop()
@@ -171,6 +172,19 @@ export async function install(): Promise<InstallResult | null> {
   const started = await svc.install(program)
   console.log(started.message)
   return { program, needsAccess: isMac && (!launcher || launcher.built), service: svc.kind, started: started.ok || svc.kind === 'none' }
+}
+
+/**
+ * tmux runs every task, so it comes with the install (a machine set up another way, or updated
+ * from a version that never needed it, gets it here). Says what to do if it can't be installed.
+ */
+export function ensureTmux(): boolean {
+  if (isWindows || findExecutable('tmux')) return true
+  console.log('tmux (it runs the tasks) is missing; installing it…')
+  const r = installPackage('tmux')
+  if (r.ok && findExecutable('tmux')) return true
+  console.log(`Couldn't install tmux${r.ran ? '' : ' (no package manager found)'}. Install it (${installHint('tmux')}), then run cq install again.`)
+  return false
 }
 
 /** The steps printed after `cq install` (cq setup walks through them instead). */

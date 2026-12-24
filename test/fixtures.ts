@@ -59,3 +59,59 @@ export const THEME_SCREEN = ` To change this later, run /theme
  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
   Syntax theme: Monokai Extended (ctrl+t to disable)
 `
+
+/** What held task #326 for four hours (Claude Code 2.1.34x, Dec 2026). */
+export const CHROME_SCREEN = `${'─'.repeat(120)}
+  Claude in Chrome extension detected
+  Claude will use your Chrome browser by default — navigating sites, filling forms, and capturing screenshots in your existing session.
+  This session is in Auto mode, which checks routine browser actions — you are only prompted when it is unsure. Turn browser tools off for future sessions with /chrome.
+  ❯ No, keep browser tools off
+    Yes, use my browser
+  enter to confirm · n to keep browser tools off`
+
+/** Numbered, with something written under each option. */
+export const NUMBERED_SCREEN = `⏺ I'll set that up.
+${'─'.repeat(60)}
+ New MCP server found in .mcp.json: linear
+
+ How should it start?
+
+ ❯ 1. Only this session
+      Asked again next time
+   2. Every session in this project
+
+ Enter to select · ↑/↓ to navigate · Esc to cancel`
+
+export const CONTINUE_SCREEN = `${'─'.repeat(60)}
+ Claude Code has been updated
+ Notes for this version are at /release-notes
+ Press Enter to continue…`
+
+/** Claude Code 2.1.357: refusing the folder no longer ends it. */
+export const ADD_DIR_SCREEN_357 = ADD_DIR_SCREEN.replace('No, exit', 'No, start without it')
+
+/** As Claude Code 2.1.357 asks it (wording as seen; spacing approximate): the highlight isn't on the first option. */
+export const API_KEY_SCREEN = `${'─'.repeat(60)}
+  Detected a custom API key in your environment
+
+  ANTHROPIC_API_KEY: sk-ant-...00000000000000000000
+
+  Do you want to use this API key?
+
+    1. Yes
+  ❯ 2. No (recommended)
+
+  Enter to confirm · Esc to cancel`
+
+/** Claude's own permission prompt, "Yes" highlighted (seen when its hook didn't answer). */
+export const PERMISSION_SCREEN = `${'─'.repeat(60)}
+ Bash command
+
+   rm -rf build
+   Remove the build folder
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ Esc to cancel · Tab to amend`

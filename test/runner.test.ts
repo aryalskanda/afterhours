@@ -14,8 +14,8 @@ import { Store } from '../src/daemon/store'
 import { DEFAULT_CONFIG, type Config } from '../src/shared/config'
 import type { JobSpec } from '../src/shared/types'
 import type { Procs } from '../src/daemon/procs'
-import { FakeTmux } from './fakes'
-import { ADD_DIR_SCREEN, PLAN_SCREEN, THEME_SCREEN, TRUST_SCREEN, TRUST_SCREEN_YES } from './fixtures'
+import { FakeTmux, type FakeWindow } from './fakes'
+import { ADD_DIR_SCREEN, CHROME_SCREEN, CONTINUE_SCREEN, NUMBERED_SCREEN, PLAN_SCREEN, THEME_SCREEN, TRUST_SCREEN, TRUST_SCREEN_YES } from './fixtures'
 
 function setup(timeouts: Partial<Config['timeouts']> = {}, opts: { gitRepo?: boolean; procs?: Procs; slowSnapshot?: Promise<void>; saved?: (sessionId: string) => boolean } = {}) {
   let now = Date.UTC(2026, 9, 14, 14, 0)
@@ -1700,16 +1700,245 @@ describe('add-folder prompt', () => {
     expect(h.store.getJob(job.id)!.status).toBe('running')
   })
 
-  test('any other folder waits for you at once, without pressing anything', async () => {
+  test('any other folder is asked about, without pressing anything; allowing it picks "Yes, add it"', async () => {
     const h = setup()
     const job = h.runner.enqueue(h.spec({ plan: false }))
     await h.runner.tick()
     const w = h.tmux.windows.get(windowName(job.id))!
-    w.screen = ADD_DIR_SCREEN
+    playMenu(w, ADD_DIR_SCREEN)
+    await h.runner.tick()
     await h.runner.tick()
     expect(w.input).toEqual([])
-    expect(h.store.getJob(job.id)).toMatchObject({ status: 'held' })
-    expect(h.store.getJob(job.id)!.holdReason).toContain('Claude asks to add the folder /Users/me/.afterhours/uploads')
+    const n = lastNotice(h, 'question')
+    expect(n.prompt).toMatchObject({ title: 'Adding a new directory:', fallback: null })
+    expect(n.questions[0]!.question).toContain('/Users/me/.afterhours/uploads')
+    h.runner.answer(n.code, 'answer', '2')
+    await h.runner.tick()
+    expect(w.input).toEqual(['Down', 'Enter'])
+  })
+})
+
+/** Claude's side of a menu: arrows move the highlight, Enter closes it (then the screen shows `after`). */
+function playMenu(w: FakeWindow, screen: string, after = '✻ Working…'): void {
+  w.screen = screen
+  w.onKey = key => {
+    const lines = w.screen.split('\n')
+    const at = lines.findIndex(l => /^\s*❯/.test(l))
+    if (key === 'Enter' || key === 'Escape') {
+      w.screen = after
+      w.onKey = undefined
+      return
+    }
+    const step = key === 'Down' ? 1 : key === 'Up' ? -1 : 0
+    const column = lines[at]!.indexOf('❯')
+    const option = (l: string | undefined) => l !== undefined && l.slice(0, column + 2).trim() === '' && l[column + 2] !== undefined && l[column + 2] !== ' '
+    let to = at + step
+    while (to > 0 && to < lines.length && !option(lines[to]) && lines[to]!.trim() !== '') to += step
+    if (step === 0 || !option(lines[to])) return
+    lines[at] = lines[at]!.replace('❯', ' ')
+    lines[to] = `${lines[to]!.slice(0, column)}❯${lines[to]!.slice(column + 1)}`
+    w.screen = lines.join('\n')
+  }
+}
+
+describe("a menu in Claude's terminal", () => {
+  /** A task whose Claude opens at a menu, asked about. */
+  async function atMenu(screen = CHROME_SCREEN) {
+    const h = setup()
+    const job = h.runner.enqueue(h.spec({ plan: false }))
+    await h.runner.tick()
+    const w = h.tmux.windows.get(windowName(job.id))!
+    playMenu(w, screen)
+    await h.runner.tick()
+    await h.runner.tick()
+    return { h, id: job.id, w, n: lastNotice(h, 'question') }
+  }
+  const asks = (h: Harness) => h.notices.filter(n => n.type === 'question').length
+
+  test('repro #326: asked within two looks, once, with its options; not "didn\'t start"', async () => {
+    const { h, id, w, n } = await atMenu()
+    expect(n).toMatchObject({ minutes: 15, prompt: { title: 'Claude in Chrome extension detected', fallback: 'No, keep browser tools off' } })
+    expect(n.questions[0]!.options!.map(o => o.label)).toEqual(['No, keep browser tools off', 'Yes, use my browser'])
+    for (let i = 0; i < 10; i++) {
+      h.advance(60_000)
+      await h.runner.tick()
+    }
+    expect(asks(h)).toBe(1)
+    expect(h.store.getJob(id)).toMatchObject({ status: 'running', stalledAt: null })
+    expect(h.notices.some(x => x.type === 'stalled' || x.type === 'held')).toBe(false)
+    expect(w.input).toEqual([])
+  })
+
+  test('your pick is pressed with the arrows, then Enter, and the launch limit starts over', async () => {
+    const { h, id, w, n } = await atMenu()
+    h.advance(10 * 60_000)
+    // As the apps and the bot send it.
+    expect(h.runner.answer(n.code, 'answer', `"${n.questions[0]!.question}" → Yes, use my browser`)).toBe(`Picking “Yes, use my browser” in #${id}.`)
+    await h.runner.tick()
+    expect(w.input).toEqual(['Down', 'Enter'])
+    expect(h.store.getApproval(n.code)).toMatchObject({ status: 'answered', answer: 'Yes, use my browser' })
+    h.advance(60_000)
+    await h.runner.tick()
+    expect(h.store.getJob(id)!.status).toBe('running')
+    expect(asks(h)).toBe(1)
+  })
+
+  test('the highlighted option needs only Enter; so does "press Enter to continue"', async () => {
+    const a = await atMenu()
+    a.h.runner.answer(a.n.code, 'answer', '1')
+    await a.h.runner.tick()
+    expect(a.w.input).toEqual(['Enter'])
+    const b = await atMenu(CONTINUE_SCREEN)
+    b.h.runner.answer(b.n.code, 'answer', 'Continue')
+    await b.h.runner.tick()
+    expect(b.w.input).toEqual(['Enter'])
+  })
+
+  test('an answer that is none of its options is refused, and it stays open', async () => {
+    const { h, w, n } = await atMenu()
+    expect(h.runner.answer(n.code, 'answer', 'maybe')).toBe("That isn't one of its options. Pick one: 1. No, keep browser tools off · 2. Yes, use my browser")
+    await h.runner.tick()
+    expect(h.store.getApproval(n.code)!.status).toBe('pending')
+    expect(w.input).toEqual([])
+    // Text sent to the task is your pick too, never typed into the menu.
+    expect(await h.runner.say('yes')).toContain('Picking “Yes, use my browser”')
+  })
+
+  test('nothing is pressed when the menu changed first: the new one is asked about', async () => {
+    const { h, w, n } = await atMenu()
+    h.runner.answer(n.code, 'answer', '2')
+    playMenu(w, NUMBERED_SCREEN)
+    await h.runner.tick()
+    await h.runner.tick()
+    await h.runner.tick()
+    expect(w.input).toEqual([])
+    expect(lastNotice(h, 'question').prompt!.title).toBe('New MCP server found in .mcp.json: linear')
+    // It changes under an arrow: no Enter on what you didn't see.
+    h.runner.answer(lastNotice(h, 'question').code, 'answer', '2')
+    w.onKey = () => {
+      w.screen = ADD_DIR_SCREEN
+    }
+    await h.runner.tick()
+    expect(w.input).toEqual(['Down'])
+  })
+
+  test('answered on the machine: the request closes and the task carries on', async () => {
+    const { h, id, w, n } = await atMenu()
+    w.screen = '✻ Working…'
+    await h.runner.tick()
+    expect(h.store.getApproval(n.code)!.status).toBe('pending') // once can be a half-drawn screen
+    await h.runner.tick()
+    expect(h.store.getApproval(n.code)!.status).toBe('expired')
+    expect(h.store.getJob(id)!.status).toBe('running')
+    expect(w.input).toEqual([])
+  })
+
+  test('nobody answers in time: the highlighted option is picked, and you are told', async () => {
+    const { h, id, w, n } = await atMenu()
+    h.advance(16 * 60_000)
+    await h.runner.tick()
+    await h.runner.tick()
+    expect(w.input).toEqual(['Enter'])
+    expect(lastNotice(h, 'prompt_default')).toMatchObject({ title: 'Claude in Chrome extension detected', picked: 'No, keep browser tools off' })
+    expect(h.store.getApproval(n.code)!.status).toBe('expired')
+    expect(h.store.getJob(id)!.status).toBe('running')
+  })
+
+  test('one that gives something away is never picked for you: the task pauses, and your answer still works', async () => {
+    const { h, id, w, n } = await atMenu(ADD_DIR_SCREEN)
+    h.advance(16 * 60_000)
+    await h.runner.tick()
+    expect(h.store.getJob(id)!.status).toBe('held')
+    expect(lastNotice(h, 'held').reason).toContain('waiting for your answer')
+    h.advance(8 * 3600_000)
+    await h.runner.tick()
+    expect(w.input).toEqual([])
+    expect(await h.runner.go(id)).toContain('waiting for your answer')
+    h.runner.answer(n.code, 'answer', 'yes')
+    await h.runner.tick()
+    expect(w.input).toEqual(['Down', 'Enter'])
+    expect(h.store.getJob(id)).toMatchObject({ status: 'running', holdReason: null })
+    expect(asks(h)).toBe(1)
+  })
+
+  test('folder trust pauses the same way, and Trust still works hours later', async () => {
+    const h = setup()
+    const job = h.runner.enqueue(h.spec({ plan: false }))
+    await h.runner.tick()
+    const w = h.tmux.windows.get(windowName(job.id))!
+    playMenu(w, TRUST_SCREEN)
+    await h.runner.tick()
+    h.advance(16 * 60_000)
+    await h.runner.tick()
+    await h.runner.tick()
+    expect(h.store.getJob(job.id)!.status).toBe('held')
+    expect(h.notices.filter(n => n.type === 'held')).toHaveLength(1)
+    expect(asks(h)).toBe(0)
+    h.runner.answer(lastNotice(h, 'trust').code, 'allow', null)
+    await h.runner.tick()
+    await h.runner.tick()
+    expect(w.input).toEqual(['Down', 'Enter'])
+    expect(h.store.getJob(job.id)!.status).toBe('running')
+  })
+
+  test('one that opens mid-task is asked about once the task goes quiet, not while something else is asked', async () => {
+    const h = setup()
+    const j = await startJob(h, { plan: false })
+    playMenu(j.window, NUMBERED_SCREEN)
+    await h.runner.tick()
+    await h.runner.tick()
+    expect(asks(h)).toBe(0)
+    h.advance(11_000)
+    await h.runner.tick()
+    await h.runner.tick()
+    expect(asks(h)).toBe(1)
+    h.runner.answer(lastNotice(h, 'question').code, 'answer', '2')
+    await h.runner.tick()
+    expect(j.window.input).toEqual(['Down', 'Enter'])
+
+    const other = setup()
+    const k = await startJob(other, { plan: false })
+    playMenu(k.window, NUMBERED_SCREEN)
+    other.store.addApproval('perma', k.id, 'permission', { tool: 'Bash' }, other.now())
+    other.advance(11_000)
+    await other.runner.tick()
+    await other.runner.tick()
+    expect(asks(other)).toBe(0)
+  })
+
+  test("an MCP server's input form that isn't a menu pauses the task, saying so", async () => {
+    const h = setup()
+    const j = await startJob(h, { plan: false })
+    j.window.screen = 'linear asks for your workspace name:\n> '
+    await h.runner.onHook('Notification', j.id, { notification_type: 'elicitation_dialog', message: 'Workspace name' })
+    h.advance(21_000)
+    await h.runner.tick()
+    expect(lastNotice(h, 'held').reason).toBe('an MCP server is asking for input: Workspace name')
+  })
+
+  test('the engine restarts: the same request still answers it, and other requests expire', async () => {
+    const { h, id, n } = await atMenu()
+    h.store.addApproval('perma', id, 'permission', { tool: 'Bash' }, h.now())
+    h.store.expirePendingApprovals(h.now())
+    expect(h.store.getApproval('perma')!.status).toBe('expired')
+    expect(h.store.getApproval(n.code)!.status).toBe('pending')
+    ;(h.runner as unknown as { runtimes: Map<number, unknown> }).runtimes.clear()
+    await h.runner.tick()
+    await h.runner.tick()
+    expect(asks(h)).toBe(1)
+    h.runner.answer(n.code, 'answer', '2')
+    await h.runner.tick()
+    expect(h.tmux.windows.get(windowName(id))!.input).toEqual(['Down', 'Enter'])
+  })
+
+  test('Kill and Retry close the request', async () => {
+    const a = await atMenu()
+    await a.h.runner.kill(a.id)
+    expect(a.h.store.getApproval(a.n.code)!.status).toBe('expired')
+    const b = await atMenu()
+    b.w.dead = true
+    await b.h.runner.tick()
+    expect(b.h.store.getApproval(b.n.code)!.status).toBe('expired')
   })
 })
 

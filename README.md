@@ -105,7 +105,7 @@ Works on Ubuntu 22.04+, Debian 12+, Fedora, Arch, Amazon Linux 2023 and the like
 
 ### What the installer does
 
-1. Installs `tmux`, `git` and `curl` with your system's package manager if they're missing (Homebrew on a Mac; it asks first). On Windows it needs only Git for Windows (with `winget`): tasks run in Windows' own terminals instead of tmux.
+1. Installs `tmux`, `git` and `curl` with your system's package manager if they're missing, without asking (Homebrew on a Mac; `apt`, `dnf`, `yum`, `pacman`, `zypper`, `apk` or `xbps` on Linux, with `sudo`, which may ask for your password). `cq setup` and `cq install` do the same for `tmux`, so there's nothing to install first. On Windows it needs only Git for Windows (with `winget`): tasks run in Windows' own terminals instead of tmux.
 2. Installs Claude Code with Anthropic's own installer if it isn't there.
 3. Downloads Afterhours, checks it against the release's checksums, and puts `cq` on your PATH.
 4. Starts it in the background, so it runs whenever you're signed in (a LaunchAgent on a Mac, a systemd service on Linux, a startup app on Windows).
@@ -162,7 +162,7 @@ Starts: now
 | **Folder** | Your recent folders by number, or **Browse** your code folders (a number marked `›` opens that folder, one without picks it; **Use this folder** picks the one shown) or **Search** by part of a name (`api`, `shop web`). `(git)` marks git repos. |
 | **Chat** | Which conversation: **New chat**, **Last chat** (the last Afterhours chat in that folder), or one of the folder's recent chats from anywhere, VS Code and the terminal included. **Own branch: on/off** runs a new chat on its own branch or in your checkout. For a chat that's open in VS Code or a terminal, **Take over: on** closes it there when the task starts; off, the task waits until you close it ([more](#continue-a-vs-code-chat-from-your-phone)). |
 | **How** | How it goes about it: **Plan first** (Afterhours approves the plan), **Plan, I approve**, **Just do it** (no plan), **Only answer** (Claude reads and answers, and changes nothing). What it may do without asking: **Auto**, **Accept edits**, **No prompts**. So "plan, then no prompts" is two taps. |
-| **Model** | The model and the effort. With a plan, **Plan** and **Work** pick which side you're setting: plan with Opus at Max, then tap **Work** and set Sonnet at Low. Both show on the card ([more](#plan-with-one-model-work-with-another)). |
+| **Model** | The model and the effort. Tap a kind (**Opus**, **Sonnet**…) and its versions show under it (**5.6**, **5.5**, **5**…): all the ones Claude Code offers this account, so a new one shows up on its own within the hour, with no update. The kind itself is Claude Code's current version and moves on when a new one comes; an older version you pick stays that one. With a plan, **Plan** and **Work** pick which side you're setting: plan with Opus at Max, then tap **Work** and set Sonnet at Low. Both show on the card ([more](#plan-with-one-model-work-with-another)). |
 | **When** | **Now**, **Next** (before everything waiting), **At the reset** of the 5-hour limit, **In an hour**, **Tonight** (23:00), **Morning** (07:00), **Type a time** (`23:00`, `11pm`, `in 2h`, `tomorrow 9am`), **Every day at…** a time, or after one of the tasks ahead (by number) has finished well. |
 | **More** | **Live link: on/off** (a claude.ai page showing the result, [more](#live-links)), and a **time limit** (30m to 4h). |
 | **Screenshots and files** | Tap 📎 in Telegram and send them, one or several at once, before or after the prompt (a caption becomes the prompt). They go on the task card you have open, or a new one; the card shows how many are attached and has **📎 Remove**. They're kept on the computer and Claude is told to look at them. Up to 10, 5 MB each. |
@@ -190,6 +190,7 @@ The keys under the text box:
 | Message | Buttons |
 | --- | --- |
 | Claude wants permission | **Allow**, **Deny**, and Claude Code's own "stop asking" rules as numbers to tap (allow this and never ask again for that command, say). Denied automatically after 15 minutes. |
+| Claude's terminal shows a menu | What it says, and a button per option ("use my browser?", "add this folder?", "press Enter to continue"). Your tap is picked in the terminal with the arrows and Enter. After 15 minutes the highlighted option is picked and you're told; one that would trust a folder, give access or end Claude is never picked for you: the task pauses, and the buttons still work. **Screen & keys** opens the terminal itself. |
 | Claude asks a question | One question at a time, every option numbered and written out in full. Tap its number; where several apply, tick them and tap **Done**; or **Type an answer**. **Back** goes to the previous question. After 15 minutes Claude decides itself. |
 | A plan for review | The whole plan, formatted, then **Approve**, **Ask for changes**, **Approve, then accept edits**, **Approve, then no prompts** |
 | A task hit a usage limit | **Screen**, **Continue now** (try before the reset, e.g. after buying extra usage), **Kill** |
@@ -276,7 +277,7 @@ A task that can't start yet keeps its place; a later one that can goes first. Th
 
 A task that stops moving says so in Telegram, with **Retry**, **Kill** and **View log**, and the last lines its terminal printed (Claude's errors show there):
 
-- **Didn't start:** Claude Code hasn't taken the prompt 90 seconds after it was started (a screen it's waiting on, an MCP server that won't start). The task is paused.
+- **Didn't start:** Claude Code hasn't taken the prompt 90 seconds after it was started (an MCP server that won't start, or a screen that isn't a menu: those come to you as buttons). The task is paused.
 - **No events:** nothing has happened for 10 minutes while it works, and it isn't waiting on you, a usage limit or its background commands. It keeps going (a long install is quiet too), and the mark clears as soon as it moves.
 
 **Retry** continues a paused task, or starts a stalled one again in the same conversation, told to continue. **View log** shows what Afterhours wrote about the task and its terminal's last lines. A stalled task also shows in the Today digest, under waiting on you.
@@ -382,7 +383,7 @@ The words before the first colon count as options only if every one of them is a
 | `plan` / `review` | Plan first; Afterhours approves it / you approve it |
 | `auto` / `edits` / `yolo` | No plan. Run in auto mode / accept edits / bypass permissions |
 | `plan+edits`, `plan+yolo`, `review+edits`, … | Plan first, then run in that mode |
-| `opus` `sonnet` `haiku` `fable` `claude-…` | Model |
+| `opus` `sonnet` `haiku` `fable` `claude-…` | Model: the latest of a kind (`opus`), or a version (`claude-opus-5-6`, `claude-opus-4-8`) |
 | `opus>sonnet` | Plan with the first, work with the second |
 | `link` | End with a live link |
 | `low` `med` `high` `xhigh` `max` | Effort |
@@ -404,7 +405,7 @@ The words before the first colon count as options only if every one of them is a
 | `hold <#>` · `release <#>` · `clear` | Keep one in its place without starting it · let it start · take every task off the queue |
 | `link [#]` | A live link for a task: at its end, or now for one that has ended |
 | `say <text>` · `keys <keys>` | Type into the running session · press keys in it (`keys 1`, `keys esc`, `keys down enter`) |
-| `y [code]` · `n [code] [note]` · `a [code] <answer>` | Answer a permission, plan review or folder-trust request · answer a question |
+| `y [code]` · `n [code] [note]` · `a [code] <answer>` | Answer a permission, plan review or folder-trust request · answer a question, or pick an option of a menu in Claude's terminal (`a <code> 2`) |
 | `take` · `fork` | For a task that's waiting on a conversation open elsewhere: close it there and continue it · continue in a copy |
 | `projects` · `alias <name> <path>` · `unalias <name>` · `trust <name\|path>` | Projects |
 | `default <options>` · `notify all\|important\|off` | Defaults · how much the bot messages you |
@@ -418,7 +419,7 @@ The words before the first colon count as options only if every one of them is a
 | `folders.roots` | chosen in `cq setup` | The project folders the folder browser and search cover. Change them with `cq folders add\|remove <path>`. The map stays current: a watch updates it within seconds of a folder being made, renamed or removed, and the whole tree is checked every 15 minutes. It goes as deep as your folders do, and two levels inside a project (a git repo, a package…) |
 | `defaults` | plan → auto, `sonnet`, `high` | Used for your first task; after that, new cards start with your last choices |
 | `isolate` | `true` | New conversations run on their own branch |
-| `models` | none | Extra model buttons. The models Claude Code offers your account are found on their own (asked every hour, after a Claude Code update and after an account switch) and come first; add a pinned version here (`claude-opus-4-8`) |
+| `models` | none | Extra model buttons. The models Claude Code offers your account, older versions included, are found on their own (asked every hour, after a Claude Code update and after an account switch) and come first; add a pinned version here (`claude-opus-4-8`) |
 | `notify` | `all` | `important` skips started, approved and resumed messages |
 | `timeouts.approvalSec` / `questionSec` | 900 | How long 🔐 and ❓ wait for you |
 | `timeouts.reviewSec` | 900 | How long a 📝 review waits for you; with no answer the plan is approved, as if review were off |
@@ -446,7 +447,7 @@ Next to it: `state.db` (queue and history), the folder map (in `state.db`), `log
 
 - **The real Claude Code.** Each task runs the unmodified `claude` command in a private tmux session (`tmux -L afterhours`); on Windows, in a pseudo console in Afterhours's own terminal host ([more](docs/windows.md#how-it-runs-on-windows)). It starts with `--model`, `--effort` and `--permission-mode`, and follow-ups use `--resume`. Claude Code signs in as it always does on your computer; Afterhours never sees your credentials.
 - **Hooks for everything else.** Afterhours passes per-session settings with `--settings`, so your own `~/.claude/settings.json` is never touched. These settings add hooks that report to Afterhours on `127.0.0.1`: the end of a turn, usage-limit stops, permission requests and Claude's questions. They also add a status line that carries your limit windows.
-- **Two dialogs answered with keystrokes.** Claude Code doesn't let hooks approve a plan or trust a folder, so Afterhours reads those dialogs and presses the option for the task. It accepts the folder-trust dialog only for folders you've approved: the first time a task runs in a new folder, your phone asks you. A [compatibility check](scripts/compat.ts) runs all of this against the newest Claude Code release before each Afterhours release.
+- **Menus answered with keystrokes.** Claude Code doesn't let hooks approve a plan or trust a folder, so Afterhours reads those dialogs and presses the option for the task. Any other menu it stops at is read the same way and sent to you; the arrows move one step at a time, and Enter is pressed only once your option is the one highlighted. It accepts the folder-trust dialog only for folders you've approved: the first time a task runs in a new folder, your phone asks you. A [compatibility check](scripts/compat.ts) runs all of this against the newest Claude Code release before each Afterhours release.
 - **Your other chats.** To list chats and spot usage-limit stops, Afterhours reads Claude Code's own records: running sessions in `~/.claude/sessions` and transcripts in `~/.claude/projects`. To continue an open chat after a limit, it posts one message into that session's inbox, Claude Code's own messaging between sessions on this computer. Taking a chat over sends that window's Claude process a normal quit signal (SIGTERM), then resumes the conversation with `--resume`.
 - **Your phone.** Afterhours polls the Telegram Bot API from your computer. Only the Telegram account you paired can use the bot.
 

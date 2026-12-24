@@ -711,6 +711,31 @@ describe('remote access', () => {
     expect(snap.models).toContain('haiku')
   })
 
+  test("a menu in Claude's terminal: a question any app can answer, marked as one for those that know", async () => {
+    const m = machine()
+    const app = await pairedApp(m)
+    const viewer = await pairedApp(m, { role: 'operator', name: 'Other' })
+    const job = m.runner.enqueue({ projectDir: m.project, prompt: 'x', plan: false, review: false, execMode: 'auto', model: 'haiku', effort: 'low', sessionPolicy: 'new', source: 'test' })
+    m.store.updateJob(job.id, { status: 'running' })
+    const now = Date.now()
+    const questions = [{ question: 'Trust it?\nIt can run commands.', options: [{ label: 'No, exit' }, { label: 'Yes, add it' }] }]
+    m.store.addApproval('menus', job.id, 'question', { questions, prompt: { title: 'Trust it?', lines: ['It can run commands.'], fallback: null, key: 'k' } }, now)
+    const read = async (conn: typeof app.conn) => ((await conn.request({ type: 'snapshot' })).data as Snapshot).approvals.find(a => a.code === 'menus')!
+    const a = await read(app.conn)
+    expect(a).toMatchObject({ kind: 'question', questions, prompt: { title: 'Trust it?', lines: ['It can run commands.'], fallback: null } })
+    expect(a.expiresAt).toBe(now + m.config().timeouts.questionSec * 1000)
+    // What's on the screen stays there for a device that may not see screens; it can still answer.
+    m.config().remote.allowScreens = false
+    const b = await read(viewer.conn)
+    expect(JSON.stringify(b)).not.toContain('run commands')
+    expect(b.prompt).toEqual({ title: 'Trust it?', lines: [], fallback: null })
+    // Paused at it: no countdown.
+    m.store.updateJob(job.id, { status: 'held' })
+    expect((await read(app.conn)).expiresAt).toBeUndefined()
+    expect(await app.conn.request({ type: 'answer', code: 'menus', decision: 'answer', text: 'perhaps' })).toMatchObject({ ok: false, error: expect.stringContaining('1. No, exit') })
+    expect(await app.conn.request({ type: 'answer', code: 'menus', decision: 'answer', text: '"Trust it?" → Yes, add it' })).toMatchObject({ ok: true, text: `Picking “Yes, add it” in #${job.id}.` })
+  })
+
   test("a task in full, and the folders tasks ran in lately (only allowed ones)", async () => {
     const m = machine()
     const { conn } = await pairedApp(m)

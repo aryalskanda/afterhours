@@ -5,13 +5,14 @@ import type { AuthStatus, SwitchState } from '../daemon/account'
 import { chatState, type Chat } from '../daemon/chats'
 import type { FolderEntry, SearchHit } from '../daemon/folders'
 import { duration } from '../daemon/format'
-import { formatClock, modelLabel, windowLabel } from '../daemon/limits'
+import { formatClock, modelFamilies, modelFamily, modelLabel, windowLabel } from '../daemon/limits'
+import { labelFromId } from '../daemon/models'
 import { clockLabel, countsLine, limitsLine } from '../daemon/digest'
 import type { Digest } from '@afterhours/protocol'
 import type { Playbook } from '../daemon/playbooks'
 import type { PowerStatus } from '../daemon/power'
 import { machineWord } from '../platform/power'
-import { resumedBy, type Notice, type Question, type QuestionAnswer } from '../daemon/notify'
+import { promptOf, resumedBy, type Notice, type Question, type QuestionAnswer, type TerminalPrompt } from '../daemon/notify'
 import type { InlineButton, InlineKeyboard, ReplyKeyboard } from './api'
 import { htmlToText, inlineMarkdown, markdownParts, markdownToPlain } from './markdown'
 import type { Draft } from './state'
@@ -149,7 +150,7 @@ export function effortLabel(e: Effort | string): string {
   return ({ low: 'Low', medium: 'Medium', high: 'High', xhigh: 'X-high', max: 'Max' } as Record<string, string>)[e] ?? e
 }
 
-/** "opus" → "Opus"; a full model id stays as it is. */
+/** "opus" → "Opus 5.5", "claude-opus-5-6" → "Opus 5.6": the names Claude Code gives them. */
 export { modelLabel }
 
 const modelEffort = (model: string, effort: Effort): string => `${modelLabel(model)} · ${effortLabel(effort)}`
@@ -440,7 +441,16 @@ function howSection(d: Draft): Section {
 
 function modelSection(d: Draft, ctx: UiContext, v: CardView): Section {
   const id = d.id
-  const models = [...new Set([...ctx.models, d.model, ...(d.workModel ? [d.workModel] : [])])]
+  const models = [...ctx.models, d.model, ...(d.workModel ? [d.workModel] : [])]
+  // The families, then the chosen one's versions. A tap on the chosen family changes nothing.
+  const modelRows = (current: string, op: string): InlineKeyboard => {
+    const families = modelFamilies(models, current)
+    const mine = families.find(f => f.family === modelFamily(current))
+    return [
+      ...rows(families.map(f => btn(chosen(f === mine, f.label), `d:${id}:${op}:${f === mine ? current : f.model}`)), 4),
+      ...(mine && mine.versions.length > 1 ? rows(mine.versions.map(v => btn(chosen(v.model === current, v.label), `d:${id}:${op}:${v.model}`)), 3) : []),
+    ]
+  }
   const effortRows = (current: Effort, op: string) =>
     rows(
       EFFORTS.map(e => btn(chosen(e === current, effortLabel(e)), `d:${id}:${op}:${e}`)),
@@ -455,7 +465,7 @@ function modelSection(d: Draft, ctx: UiContext, v: CardView): Section {
       ]
         .filter(Boolean)
         .join('\n'),
-      rows: [...rows(models.map(m => btn(chosen(m === d.model, modelLabel(m)), `d:${id}:m:${m}`)), 3), ...effortRows(d.effort, 'e')],
+      rows: [...modelRows(d.model, 'm'), ...effortRows(d.effort, 'e')],
     }
   }
   const work = v.work
@@ -467,7 +477,7 @@ function modelSection(d: Draft, ctx: UiContext, v: CardView): Section {
       : '<b>Setting the plan</b>\n<i>The model and effort that write the plan. Tap Work to set the ones that carry it out: say High to plan and Low to work.</i>',
     rows: [
       [btn(opened(!work, 'Plan'), `d:${id}:v:model`), btn(opened(work, 'Work'), `d:${id}:v:work`)],
-      ...rows(models.map(m => btn(chosen(m === (work ? workModel : d.model), modelLabel(m)), `d:${id}:${work ? 'w' : 'm'}:${m}`)), 3),
+      ...modelRows(work ? workModel : d.model, work ? 'w' : 'm'),
       ...effortRows(work ? workEffort : d.effort, work ? 'we' : 'e'),
     ],
   }
@@ -762,6 +772,35 @@ export interface QuestionState {
 
 export const newQuestionState = (): QuestionState => ({ step: 0, answers: [], ticked: [] })
 
+/**
+ * A menu in Claude's terminal: what it says, and a button per option that picks it there. `minutes`
+ * null: its time is up and the task paused at it, and picking still works.
+ */
+export function promptView(job: Job, code: string, options: { label: string; description?: string }[], p: TerminalPrompt, minutes: number | null): View {
+  const wait =
+    minutes === null
+      ? 'The task is paused until you pick one.'
+      : p.fallback
+        ? `If you don't answer within ${minutes}m, it picks “${esc(p.fallback)}”.`
+        : `If you don't answer within ${minutes}m, the task pauses until you do.`
+  return {
+    html: [
+      `<b>#${job.id}: Claude's terminal needs an answer</b>`,
+      `<b>${esc(clip(p.title, 300))}</b>`,
+      p.lines.length > 0 ? esc(clip(p.lines.join('\n'), 1500)) : '',
+      ...options.filter(o => o.description).map(o => `• <b>${esc(o.label)}</b>: ${esc(clip(o.description!, 300))}`),
+      '',
+      `<i>Tap one and it's picked in the terminal. ${wait}</i>`,
+    ]
+      .filter((l, i, all) => l || i === all.length - 2)
+      .join('\n'),
+    keyboard: [
+      ...options.map((o, i) => [btn(clip(o.label, 60), `o:${code}:0.${i}`)]),
+      [btn('Screen & keys', `g:pk:${job.id}`), btn('Kill', `j:${job.id}:kill`)],
+    ],
+  }
+}
+
 /** One question at a time: the question and every option in full, then a number button per option. */
 export function questionView(job: Job, code: string, questions: Question[], s: QuestionState, minutes: number): View {
   const q = questions[s.step]!
@@ -848,7 +887,13 @@ export function noticeView(n: Notice, ctx: NoticeContext): View {
       }
     }
     case 'question':
+      if (n.prompt) return promptView(n.job, n.code, n.questions[0]?.options ?? [], n.prompt, n.minutes)
       return questionView(n.job, n.code, n.questions, newQuestionState(), n.minutes)
+    case 'prompt_default':
+      return {
+        html: `<b>#${n.job.id}</b>: nobody answered “${esc(clip(n.title, 200))}” in Claude's terminal, so it picked <b>${esc(n.picked)}</b> and carried on.`,
+        keyboard: [[btn('Screen', `j:${n.job.id}:peek`), btn('Kill', `j:${n.job.id}:kill`)]],
+      }
     case 'trust':
       return {
         html: `<b>#${n.job.id}</b> is the first Claude Code run in <b>${esc(ctx.label(n.job.projectDir))}</b>.\nClaude asks whether to trust this folder.`,
@@ -970,7 +1015,7 @@ export function noticeView(n: Notice, ctx: NoticeContext): View {
         html:
           `<b>⚠️ #${n.job.id} stalled</b> · ${esc(ctx.label(n.job.projectDir))}: ${esc(n.reason)}` +
           (n.lines.length ? `\n<pre>${esc(clip(n.lines.join('\n'), 1500))}</pre>` : '\n<i>Its terminal shows nothing.</i>'),
-        keyboard: [[btn('Retry', `dg:r:${n.job.id}`), btn('Kill', `j:${n.job.id}:kill`), btn('View log', `j:${n.job.id}:log`)]],
+        keyboard: [[btn('Retry', `dg:r:${n.job.id}`), btn('Kill', `j:${n.job.id}:kill`), btn('View log', `j:${n.job.id}:log`)], [btn('Screen & keys', `g:pk:${n.job.id}`)]],
       }
   }
 }
@@ -1146,7 +1191,8 @@ export function statusView(s: StatusInfo, ctx: NoticeContext): View {
   const blocked = s.limits.blockedUntil && s.limits.blockedUntil > ctx.now ? `New tasks wait for the limit reset at ${esc(formatClock(s.limits.blockedUntil, ctx.now))}.` : ''
   const atLimit = Object.entries(s.limits.models ?? {})
     .filter(([, at]) => at > ctx.now)
-    .map(([model, at]) => `${esc(modelLabel(model))}: at its limit until ${esc(formatClock(at, ctx.now))}; tasks use another model meanwhile.`)
+    // Kept by family ("fable"): every version of it shares the limit.
+    .map(([model, at]) => `${esc(labelFromId(model))}: at its limit until ${esc(formatClock(at, ctx.now))}; tasks use another model meanwhile.`)
   const limits = [limitLine('5-hour', s.limits.fiveHour, ctx.now), limitLine('Weekly', s.limits.sevenDay, ctx.now), ...atLimit, blocked].filter(Boolean)
   // Readings only come while a task runs: an old one says when it's from.
   const read = s.limits.updatedAt
@@ -1161,7 +1207,7 @@ export function statusView(s: StatusInfo, ctx: NoticeContext): View {
     if (ap.kind === 'permission' || ap.kind === 'trust') {
       keyboard.push([btn(ap.kind === 'trust' ? `Trust #${ap.jobId}'s folder` : `Allow #${ap.jobId}`, `a:${ap.code}:y`), btn(ap.kind === 'trust' ? `Cancel #${ap.jobId}` : `Deny #${ap.jobId}`, `a:${ap.code}:n`)])
     } else {
-      keyboard.push([btn(ap.kind === 'question' ? `Answer #${ap.jobId}'s question` : `Review #${ap.jobId}'s plan`, `a:${ap.code}:show`)])
+      keyboard.push([btn(ap.kind === 'question' ? (promptOf(ap) ? `Answer #${ap.jobId}'s terminal` : `Answer #${ap.jobId}'s question`) : `Review #${ap.jobId}'s plan`, `a:${ap.code}:show`)])
     }
   }
   // Each running task has its own buttons, named by its number.
@@ -1285,7 +1331,7 @@ export function settingsView(o: {
       `Tasks at once: <b>${o.parallel}</b>${o.parallel > 1 ? '. The next starts beside the running ones only in another folder, on its own branch, or when it only answers.' : '.'}`,
       `Other chats: <b>${o.watch ? 'watched' : 'not watched'}</b>${o.watch ? `. I tell you when one in VS Code or a terminal hits a usage limit${o.autoContinue ? ', and continue it at the reset' : ''}.` : '.'}`,
       `Folders: ${o.folders} under ${o.roots.map(r => esc(basename(r))).join(', ')} · ${built}.`,
-      `Models: ${esc(o.models.join(', '))} <i>(from Claude Code; add more in ~/${BRAND.homeDir}/config.json)</i>`,
+      `Models: ${esc(modelFamilies(o.models).map(f => (f.versions.length > 1 ? `${f.label} ${f.versions.map(v => v.label).join(', ')}` : modelLabel(f.model))).join(' · '))} <i>(from Claude Code, so a new one shows up on its own; add more in ~/${BRAND.homeDir}/config.json)</i>`,
       '<i>New tasks start with the choices you used last.</i>',
     ].join('\n'),
     keyboard: [

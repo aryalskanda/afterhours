@@ -4,7 +4,7 @@ import type { ApprovalInfo, ChatInfo, JobInfo, LimitsInfo, Notice as WireNotice 
 import type { Config } from '../../shared/config'
 import type { Approval, Job, LimitState } from '../../shared/types'
 import type { Chat } from '../chats'
-import { permissionDetail, type Notice, type Question } from '../notify'
+import { permissionDetail, promptOf, type Notice, type Question, type TerminalPrompt } from '../notify'
 import { suggestionLabel, type PermissionUpdate } from '../rules'
 import type { Conversation } from '../sessions'
 
@@ -72,7 +72,7 @@ export function chatInfo(c: Conversation & Partial<Pick<Chat, 'where' | 'busy' |
 }
 
 /** A pending request with what an app needs to show it, and when it's settled without you. */
-export function approvalInfo(a: Approval, o: { job: Job | null; timeouts: Config['timeouts']; allowedBefore?: number }): ApprovalInfo {
+export function approvalInfo(a: Approval, o: { job: Job | null; timeouts: Config['timeouts']; allowedBefore?: number; screens?: boolean }): ApprovalInfo {
   const payload = (a.payload ?? {}) as { tool?: string; input?: unknown; questions?: Question[]; dir?: string; suggestions?: PermissionUpdate[] }
   const seconds = { permission: o.timeouts.approvalSec, question: o.timeouts.questionSec, review: o.timeouts.reviewSec, trust: o.timeouts.approvalSec }[a.kind]
   const info: ApprovalInfo = { code: a.code, job: a.jobId, kind: a.kind, payload: a.payload, createdAt: a.createdAt, expiresAt: a.createdAt + seconds * 1000 }
@@ -82,13 +82,28 @@ export function approvalInfo(a: Approval, o: { job: Job | null; timeouts: Config
     if (payload.suggestions?.length) info.suggestions = payload.suggestions.map(s => ({ label: suggestionLabel(s, o.job?.launchSpec?.cwd ?? o.job?.projectDir ?? null) }))
     if (o.allowedBefore !== undefined) info.allowedBefore = o.allowedBefore
   }
-  if (a.kind === 'question') info.questions = payload.questions ?? []
+  if (a.kind === 'question') {
+    info.questions = payload.questions ?? []
+    const prompt = promptOf(a)
+    if (prompt) Object.assign(info, shownPrompt(info.questions, prompt, o.screens ?? true), { payload: null })
+    // Its time is up and the task paused at it: it waits for an answer, however long.
+    if (prompt && o.job?.status === 'held') delete info.expiresAt
+  }
   if (a.kind === 'review') {
     info.plan = o.job?.planText ?? null
     info.previousPlan = o.job?.planVersions?.at(-1)?.text ?? null
   }
-  if (a.kind === 'trust') info.folder = payload.dir ?? o.job?.projectDir
+  if (a.kind === 'trust') {
+    info.folder = payload.dir ?? o.job?.projectDir
+    if (o.job?.status === 'held') delete info.expiresAt
+  }
   return info
+}
+
+/** A terminal menu as apps get it; without what's written on it where the machine doesn't share its screen. */
+function shownPrompt(questions: Question[], p: TerminalPrompt, screens: boolean): { questions: Question[]; prompt: TerminalPrompt } {
+  const prompt = { title: p.title, lines: screens ? p.lines : [], fallback: p.fallback }
+  return { questions: screens ? questions : questions.map(q => ({ ...q, question: p.title })), prompt }
 }
 
 export function limitsInfo(l: LimitState): LimitsInfo {
@@ -101,8 +116,10 @@ export function limitsInfo(l: LimitState): LimitsInfo {
   }
 }
 
-export function wireNotice(n: Notice): WireNotice {
+export function wireNotice(n: Notice, o: { screens?: boolean } = {}): WireNotice {
   switch (n.type) {
+    case 'question':
+      return { type: n.type, job: jobInfo(n.job), code: n.code, minutes: n.minutes, questions: n.questions, ...(n.prompt ? shownPrompt(n.questions, n.prompt, o.screens ?? true) : {}) }
     case 'plan_review':
       return { type: n.type, job: jobInfo(n.job), code: n.code, plan: n.job.planText, previousPlan: n.job.planVersions?.at(-1)?.text ?? null }
     case 'done':

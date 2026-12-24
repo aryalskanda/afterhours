@@ -4,13 +4,13 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { samePath, within } from '../shared/paths'
 import { BRAND } from '../shared/brand'
 import type { Config } from '../shared/config'
-import type { ExecMode, Job, JobSpec, LaunchSpec, LimitState } from '../shared/types'
+import type { Approval, ExecMode, Job, JobSpec, LaunchSpec, LimitState } from '../shared/types'
 import { duration, excerpt, modeLabel, oneLine } from './format'
 import type { Worktree } from './system'
 import { claudeArgv, sessionName, sessionSettings, type ScriptPaths } from './launch'
 import { currentLimits, fallbackModel, modelFamily, modelLimited, pickResetTime, windowsFromStatusline } from './limits'
-import { describeAnswers, permissionDetail, type Notice, type Question } from './notify'
-import { addDirDialog, choosePlanOption, exitSelected, feedbackOption, planDialog, themeDialog, trustDialog, type MenuOption } from './screens'
+import { describeAnswers, permissionDetail, promptOf, type Notice, type Question, type TerminalPrompt } from './notify'
+import { addDirDialog, choosePlanOption, exitSelected, feedbackOption, matchOption, menuDialog, planDialog, themeDialog, trustDialog, type MenuOption, type PromptDialog } from './screens'
 import { whereLabel, type LiveSession } from './sessions'
 import type { Store } from './store'
 import { tail, type TmuxDriver } from './tmux'
@@ -134,6 +134,10 @@ interface Runtime {
   background?: { since: number; bounded: boolean }
   finishing?: { since: number; exitSentAt?: number }
   promptSeenAt?: number
+  /** An MCP server asked for input (what it said): the reason to pause if its screen can't be answered from here. */
+  elicitation?: string
+  /** A menu in the terminal: how often it was seen in a row, and since when it's gone; your pick, until it's pressed. */
+  menu?: { key?: string; seen: number; gone: number; lookedAt?: number; pick?: { key: string; label: string }; pressed?: { key: string; at: number }; failed?: number }
   /** When you last typed or pressed keys into the session (say, keys), to tell who ended a limit wait. */
   saidAt?: number
   /** Work time not yet written to the job, and when it was last counted. */
@@ -142,6 +146,16 @@ interface Runtime {
   /** What Claude had said when it was first asked for its plan: the answer, if it turns out there's nothing to plan. */
   beforeNudge?: string
 }
+
+/** Why a task you stopped is paused. */
+const STOPPED = 'stopped by you'
+/** A working task quiet for this long may be at a menu; then its screen is read this often. */
+const PROMPT_QUIET_MS = 10_000
+const PROMPT_LOOK_MS = 5000
+/** After Enter, a menu gets this long to close before it's taken to be asking again. */
+const PROMPT_CLOSE_MS = 6000
+
+const questionsIn = (a: Approval): Question[] => (a.payload as { questions?: Question[] } | null)?.questions ?? []
 
 /** How Claude says a plan-first task needs no plan: the first words of its reply to the nudge. */
 export const NOTHING_TO_PLAN = 'Nothing to plan:'
@@ -677,6 +691,8 @@ export class Runner {
     this.d.store.setThread(job.projectDir, sessionId, now, workDir)
 
     const window = windowName(job.id)
+    // Started again: a menu in its old window went with it.
+    this.closePrompt(job.id)
     this.runtimes.set(job.id, { window, launchedAt: now, sessionStarted: false, lastActivity: now })
     await this.d.tmux.killWindow(window)
     try {
@@ -777,6 +793,7 @@ export class Runner {
     const pane = await this.d.tmux.pane(rt.window)
 
     if (!pane || pane.dead) {
+      this.closePrompt(job.id)
       if (rt.finishing) return this.finish(job)
       if (job.status === 'held') return
       // The window is gone entirely (the Mac restarted, or tmux was stopped), not Claude exiting
@@ -792,20 +809,35 @@ export class Runner {
       const reason = pane ? `Claude exited (code ${pane.deadStatus ?? '?'})` : 'its tmux window is gone'
       return this.hold(job, reason, screen, 'failed')
     }
-    if (job.status === 'held') return
+    if (job.status === 'held') {
+      // Paused at a screen that needs you: your answer still works, and so does answering it on the machine.
+      if (rt.trust?.code && this.d.store.getApproval(rt.trust.code)?.status !== 'expired') {
+        const screen = await this.d.tmux.capture(rt.window, 60)
+        if (trustDialog(screen).present) return this.handleTrust(job, rt, screen)
+      }
+      if (this.promptRequest(job.id) || rt.menu?.pick || (!rt.sessionStarted && job.holdReason !== STOPPED)) await this.handlePrompt(job, rt, await this.d.tmux.capture(rt.window, 60))
+      return
+    }
     if (rt.finishing) return this.continueFinishing(job, rt)
 
     // Until Claude takes the prompt (it can open, then sit on a screen before it): watched for dialogs and the launch limit.
     if (!rt.sessionStarted || (job.phase === 'launching' && !rt.moved)) {
-      const screen = await this.d.tmux.capture(rt.window, 40)
+      const screen = await this.d.tmux.capture(rt.window, 60)
       if (trustDialog(screen).present) return this.handleTrust(job, rt, screen)
-      if (addDirDialog(screen).present) return this.handleAddDir(job, rt, screen)
+      // Trusted (or not) on the machine itself: nothing left to ask.
+      if (rt.trust?.code && !rt.trust.approved && this.d.store.getApproval(rt.trust.code)?.status === 'pending') {
+        this.d.store.resolveApproval(rt.trust.code, 'expired', null, now)
+        rt.trust = undefined
+        rt.launchedAt = now
+      }
+      if (this.ourAddDir(screen)) return this.handleAddDir(job, rt, screen)
       if (themeDialog(screen)) {
         await this.d.tmux.sendKeys(rt.window, 'Enter')
         rt.launchedAt = now
         this.d.log(`#${job.id}: Claude Code asked for a theme; kept the one selected`)
         return
       }
+      if (await this.handlePrompt(job, rt, screen)) return
       if (now - rt.launchedAt > config.timeouts.launchSec * 1000) {
         const reason = `Claude didn't start within ${config.timeouts.launchSec}s`
         const stalled = this.stall(job, reason, screen)
@@ -850,12 +882,16 @@ export class Runner {
       return
     }
 
+    if (await this.lookForPrompt(job, rt)) return
+
     if (rt.promptSeenAt && now - rt.promptSeenAt > 20_000) {
       rt.promptSeenAt = undefined
+      const elicitation = rt.elicitation
+      rt.elicitation = undefined
       const screen = await this.d.tmux.capture(rt.window, 40)
       const waitingOnUs = this.d.store.pendingApprovals(job.id).length > 0 || planDialog(screen).present
-      if (!waitingOnUs && /Do you want|❯\s*1\./.test(screen)) {
-        return this.hold(job, `Claude is waiting at a prompt ${BRAND.name} can't answer`, tail(screen, 15))
+      if (!waitingOnUs && (elicitation || /Do you want|❯\s*1\./.test(screen))) {
+        return this.hold(job, elicitation ?? `Claude is waiting at a prompt ${BRAND.name} can't answer`, tail(screen, 15))
       }
     }
 
@@ -899,6 +935,7 @@ export class Runner {
       const approval = this.d.store.getApproval(rt.trust.code)
       if (approval?.status === 'allowed') {
         rt.trust.approved = true
+        if (job.status === 'held') job = this.d.store.updateJob(job.id, { status: 'running', holdReason: null })
         if (!config.trustedDirs.includes(job.projectDir)) {
           config.trustedDirs.push(job.projectDir)
           this.d.saveConfig(config)
@@ -909,10 +946,8 @@ export class Runner {
         this.runtimes.delete(job.id)
         return
       } else {
-        if (now - rt.trust.since > config.timeouts.approvalSec * 1000) {
-          this.d.store.resolveApproval(rt.trust.code, 'expired', null, now)
-          this.hold(job, 'waiting for you to trust the folder')
-        }
+        // Never trusted for you: the task pauses, and the request stays open for when you're back.
+        if (approval && now - rt.trust.since > config.timeouts.approvalSec * 1000 && job.status !== 'held') this.hold(job, 'waiting for you to trust the folder')
         return
       }
     }
@@ -926,22 +961,19 @@ export class Runner {
     this.d.log(`#${job.id}: accepted Claude's folder trust prompt for ${job.projectDir}`)
   }
 
+  /** Claude asks to add the uploads folder: ours (the task's attachments), so it's accepted for you. */
+  private ourAddDir(screen: string): boolean {
+    const dir = addDirDialog(screen).dir
+    return Boolean(dir && this.d.uploadsDir && samePath(realOf(dir), realOf(this.d.uploadsDir)))
+  }
+
   /**
    * Claude asks before adding a folder to the session ("Adding a new directory"), with "No, exit"
-   * selected. The uploads folder is ours (the task's attachments), so it's accepted; any other
-   * folder is yours to decide, so the task waits for you at once instead of after the launch timeout.
+   * selected. Only for the uploads folder: any other is yours to decide, so it's asked like any
+   * other menu (handlePrompt).
    */
   private async handleAddDir(job: Job, rt: Runtime, screen: string): Promise<void> {
     const dialog = addDirDialog(screen)
-    const ours = Boolean(dialog.dir && this.d.uploadsDir && samePath(realOf(dialog.dir), realOf(this.d.uploadsDir)))
-    if (!ours) {
-      this.hold(
-        job,
-        `Claude asks to add the folder ${dialog.dir ?? '(unknown)'}: press Down then Enter to allow it, or Esc to go on without it`,
-        tail(screen, 15),
-      )
-      return
-    }
     if (!dialog.yesFocused) {
       await this.d.tmux.sendKeys(rt.window, 'Down')
       return
@@ -949,6 +981,168 @@ export class Runner {
     await this.d.tmux.sendKeys(rt.window, 'Enter')
     rt.launchedAt = this.d.now()
     this.d.log(`#${job.id}: accepted Claude's add-folder prompt for ${dialog.dir}`)
+  }
+
+  // --- menus in Claude's terminal ---------------------------------------------------------------
+
+  /** The open request for the menu in a task's terminal. */
+  private promptRequest(jobId: number): Approval | null {
+    return this.d.store.pendingApprovals(jobId).find(a => promptOf(a)) ?? null
+  }
+
+  /** The menu's window is gone, and with it the question. */
+  private closePrompt(jobId: number): void {
+    const open = this.promptRequest(jobId)
+    if (open) this.d.store.resolveApproval(open.code, 'expired', null, this.d.now())
+  }
+
+  /** Once it's working: a task gone quiet, with nothing else asked, may be sitting at a menu. */
+  private async lookForPrompt(job: Job, rt: Runtime): Promise<boolean> {
+    const now = this.d.now()
+    const open = this.promptRequest(job.id) !== null || rt.menu?.pick !== undefined || (rt.menu?.seen ?? 0) > 0
+    if (!open) {
+      if (rt.plan || this.d.store.pendingApprovals(job.id).length > 0) return false
+      if (now - rt.lastActivity < PROMPT_QUIET_MS && !rt.promptSeenAt) return false
+      if (now - (rt.menu?.lookedAt ?? 0) < PROMPT_LOOK_MS) return false
+    }
+    rt.menu = { seen: 0, gone: 0, ...rt.menu, lookedAt: now }
+    return this.handlePrompt(job, rt, await this.d.tmux.capture(rt.window, 60))
+  }
+
+  /**
+   * A menu Claude's terminal waits at, whatever it asks: sent to you as a question with its options
+   * as buttons, and your pick pressed with the arrows and Enter. True while there's one (or one is
+   * being answered): nothing else is to be done with the screen meanwhile.
+   */
+  private async handlePrompt(job: Job, rt: Runtime, screen: string): Promise<boolean> {
+    const now = this.d.now()
+    const menu = (rt.menu ??= { seen: 0, gone: 0 })
+    const dialog = planDialog(screen).present ? null : menuDialog(screen)
+    const open = this.promptRequest(job.id)
+
+    if (!dialog) {
+      menu.key = undefined
+      menu.seen = 0
+      if (!open && !menu.pick) return false
+      // Twice in a row: once can be the screen halfway through being drawn.
+      if (++menu.gone < 2) return true
+      menu.pick = undefined
+      menu.gone = 0
+      if (open) {
+        this.d.store.resolveApproval(open.code, 'expired', null, now)
+        this.d.log(`#${job.id}: its terminal's menu was answered on the machine`)
+      }
+      this.promptOver(job, rt)
+      return true
+    }
+    menu.gone = 0
+
+    if (menu.pick) {
+      const pick = menu.pick
+      menu.pick = undefined
+      const how = pick.key === dialog.key ? await this.pickOption(rt.window, dialog, pick.label) : 'changed'
+      if (how === 'picked') {
+        this.d.log(`#${job.id}: picked "${pick.label}" in Claude's terminal ("${dialog.title}")`)
+        menu.pressed = { key: dialog.key, at: this.d.now() }
+        menu.failed = 0
+        menu.seen = 0
+        this.promptOver(job, rt)
+        return true
+      }
+      this.d.log(`#${job.id}: didn't pick "${pick.label}": the menu ${how === 'changed' ? 'changed first' : "didn't move"}`)
+      menu.failed = (menu.failed ?? 0) + 1
+      menu.seen = 0
+      if (menu.failed >= 3) {
+        this.hold(job, "couldn't press your answer in Claude's terminal: open its screen and press the keys there", tail(screen, 15))
+      }
+      return true
+    }
+
+    // Just pressed: it takes a moment to close.
+    if (menu.pressed?.key === dialog.key && now - menu.pressed.at < PROMPT_CLOSE_MS) return true
+    if ((menu.failed ?? 0) >= 3) return true
+
+    if (open) {
+      const asked = promptOf(open)!
+      if (asked.key !== dialog.key) {
+        // Another menu in its place: the old question is over. Asked about once it's been seen twice.
+        this.d.store.resolveApproval(open.code, 'expired', null, now)
+        menu.key = dialog.key
+        menu.seen = 1
+        return true
+      }
+      const config = this.d.config()
+      if (job.status !== 'running' || now - open.createdAt <= config.timeouts.questionSec * 1000) return true
+      if (!asked.fallback) {
+        this.hold(job, `Claude's terminal is waiting for your answer: ${asked.title}`, undefined, 'held')
+        return true
+      }
+      this.d.store.resolveApproval(open.code, 'expired', null, now)
+      menu.pick = { key: dialog.key, label: asked.fallback }
+      this.d.log(`#${job.id}: nobody answered "${asked.title}" in ${duration(config.timeouts.questionSec * 1000)}; picking "${asked.fallback}"`)
+      this.d.notify({ type: 'prompt_default', job, title: asked.title, picked: asked.fallback })
+      return true
+    }
+
+    menu.seen = menu.key === dialog.key ? menu.seen + 1 : 1
+    menu.key = dialog.key
+    if (menu.seen < 2) return true
+    const code = this.newCode()
+    const prompt: TerminalPrompt = { title: dialog.title, lines: dialog.body, fallback: dialog.fallback }
+    const questions: Question[] = [
+      {
+        question: [dialog.title, ...dialog.body].join('\n').slice(0, 1200),
+        header: 'Claude’s terminal',
+        options: dialog.options.map(o => ({ label: o.label, ...(o.description ? { description: o.description } : {}) })),
+      },
+    ]
+    this.d.store.addApproval(code, job.id, 'question', { questions, prompt: { ...prompt, key: dialog.key } }, now)
+    this.d.log(`#${job.id}: Claude's terminal asks "${dialog.title}" (${dialog.options.map(o => o.label).join(' / ')}); asking you`)
+    this.d.notify({ type: 'question', job, code, questions, minutes: Math.round(this.d.config().timeouts.questionSec / 60), prompt })
+    return true
+  }
+
+  /** The menu is answered: the task carries on, and its launch and quiet clocks start over. */
+  private promptOver(job: Job, rt: Runtime): void {
+    const now = this.d.now()
+    rt.launchedAt = rt.lastActivity = now
+    rt.promptSeenAt = undefined
+    rt.elicitation = undefined
+    if (this.ended(job.id)) return
+    const current = this.unstall(this.d.store.getJob(job.id) ?? job)
+    if (current.status === 'held' && current.holdReason !== STOPPED) this.d.store.updateJob(job.id, { status: 'running', holdReason: null })
+  }
+
+  /**
+   * Moves to an option one arrow at a time, reading the screen after each, and presses Enter only
+   * once it's the one highlighted, and still is a moment later.
+   */
+  private async pickOption(window: string, asked: PromptDialog, label: string): Promise<'picked' | 'changed' | 'stuck'> {
+    const sleep = this.d.sleep ?? Bun.sleep
+    let was = -1
+    let same = 0
+    let moved = false
+    for (let i = 0; i < 80; i++) {
+      const now = menuDialog(await this.d.tmux.capture(window, 60))
+      if (!now || now.key !== asked.key) return 'changed'
+      const want = now.options.findIndex(o => o.label === label)
+      const at = now.options.findIndex(o => o.focused)
+      if (want < 0 || at < 0) return 'changed'
+      same = at === was ? same + 1 : 0
+      was = at
+      if (at === want) {
+        if (!moved || same > 0) {
+          await this.d.tmux.sendKeys(window, 'Enter')
+          return 'picked'
+        }
+      } else if (!moved || same === 0 || same % 6 === 0) {
+        // Moved as told (or not at all for a second: the key was lost): the next step.
+        await this.d.tmux.sendKeys(window, at < want ? 'Down' : 'Up')
+        moved = true
+      }
+      await sleep(150)
+    }
+    return 'stuck'
   }
 
   private async handlePlan(job: Job, rt: Runtime): Promise<void> {
@@ -1363,7 +1557,7 @@ export class Runner {
     if (rt.finishing) return {}
     if (job.status === 'held') {
       // Stopped by you: leave it alone. Held for looking stuck: it evidently wasn't.
-      if (job.holdReason === 'stopped by you' || job.holdReason === 'conflict') return {}
+      if (job.holdReason === STOPPED || job.holdReason === 'conflict') return {}
       job = this.d.store.updateJob(job.id, { status: 'running', holdReason: null })
     }
     rt.retry = undefined
@@ -1483,7 +1677,9 @@ export class Runner {
         break
       case 'elicitation_dialog':
       case 'elicitation_url_dialog':
-        this.hold(job, `an MCP server is asking for input: ${excerpt(payload.message, 200)}`)
+        // Its menu, if it is one, comes to you as buttons; otherwise the task pauses with this.
+        rt.promptSeenAt = now
+        rt.elicitation = `an MCP server is asking for input: ${excerpt(payload.message, 200)}`
         break
     }
     return {}
@@ -1555,6 +1751,19 @@ export class Runner {
     if (approval.status !== 'pending') return `${code} was already ${approval.status}.`
     if (decision === 'answer' && approval.kind !== 'question') return `${code} needs y or n, not an answer.`
     if (decision !== 'answer' && approval.kind === 'question') return `${code} is a question: reply a ${code} <answer>.`
+    const prompt = promptOf(approval)
+    if (prompt) {
+      const options = questionsIn(approval)[0]?.options ?? []
+      const picked = matchOption(text ?? '', options)
+      if (picked === null) return `That isn't one of its options. Pick one: ${options.map((o, i) => `${i + 1}. ${o.label}`).join(' · ')}`
+      const job = this.d.store.getJob(approval.jobId)
+      if (!job || this.ended(job.id)) return `#${approval.jobId} has ended.`
+      const label = options[picked]!.label
+      this.d.store.resolveApproval(approval.code, 'answered', label, this.d.now())
+      const rt = this.runtime(job)
+      rt.menu = { ...rt.menu, seen: 0, gone: 0, failed: 0, pick: { key: prompt.key, label } }
+      return `Picking “${label}” in #${approval.jobId}.`
+    }
     const status = decision === 'answer' ? 'answered' : decision === 'allow' ? 'allowed' : 'denied'
     if (status === 'allowed' && o.mode && approval.kind === 'review') this.d.store.updateJob(approval.jobId, { execMode: o.mode })
     this.d.store.resolveApproval(approval.code, status, text, this.d.now())
@@ -1586,6 +1795,8 @@ export class Runner {
     const rt = this.runtime(job)
     const pane = await this.d.tmux.pane(rt.window)
     const alive = pane !== null && !pane.dead
+    const asked = alive ? this.promptRequest(job.id) : null
+    if (asked) return `#${job.id} is waiting for your answer: ${promptOf(asked)!.title}. Pick an option (a ${asked.code} <number>), or press keys on its screen.`
     if (job.holdReason === 'conflict') {
       await this.launch({ ...job, status: 'queued' })
       return `Retrying #${job.id}.`
@@ -1679,7 +1890,7 @@ export class Runner {
     if (!job) return id === undefined ? 'Nothing is running.' : `#${id} isn't running.`
     if (job.status === 'running') {
       await this.d.tmux.sendKeys(windowName(job.id), 'Escape')
-      this.d.store.updateJob(job.id, { status: 'held', holdReason: 'stopped by you' })
+      this.d.store.updateJob(job.id, { status: 'held', holdReason: STOPPED })
     }
     return `Stopped #${job.id}. Reply go to continue it or skip to drop it.`
   }
@@ -1850,6 +2061,9 @@ export class Runner {
     if (!job) return id === undefined ? 'Nothing is running.' : `#${id} isn't running.`
     const pane = await this.d.tmux.pane(windowName(job.id))
     if (!pane || pane.dead) return `#${job.id} has no live session; reply go to restart it.`
+    // At a menu, a message can only be your pick: typed in, its Enter would take whatever is highlighted.
+    const asked = this.promptRequest(job.id)
+    if (asked) return this.answer(asked.code, 'answer', text)
     await this.typeLine(windowName(job.id), text)
     if (job.status === 'held' && job.holdReason !== 'conflict') this.d.store.updateJob(job.id, { status: 'running', holdReason: null })
     const rt = this.runtime(job)
@@ -1869,7 +2083,7 @@ export class Runner {
     const rt = this.runtimes.get(job.id)
     if (!rt?.sessionStarted || rt.plan || rt.finishing || rt.limit) return null
     const screen = await this.d.tmux.capture(rt.window, 40)
-    if (planDialog(screen).present || trustDialog(screen).present || /Do you want|❯\s*1\./.test(screen)) return null
+    if (planDialog(screen).present || trustDialog(screen).present || menuDialog(screen) || /Do you want|❯\s*1\./.test(screen)) return null
     await this.typeLine(rt.window, text)
     rt.lastActivity = rt.saidAt = this.d.now()
     return job.id

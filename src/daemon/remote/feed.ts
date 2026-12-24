@@ -7,7 +7,7 @@ import type { Runner } from '../runner'
 import type { Store } from '../store'
 import type { RemoteDb } from './db'
 import { jobInfo, limitsInfo, wireNotice } from './wire'
-import { offeredModels } from '../models'
+import { modelsForApps } from '../models'
 import type { Config } from '../../shared/config'
 
 /** At most this many missed events are replayed (the newest); the snapshot that follows covers the rest. */
@@ -33,7 +33,7 @@ export class Feed {
 
   /** The notifier sink. */
   record(text: string, notice: Notice): void {
-    this.publish(wireNotice(notice), text)
+    this.publish(wireNotice(notice, { screens: this.d.config?.().remote.allowScreens }), text)
   }
 
   /** The machine is moving to another relay: apps save its address and follow. */
@@ -60,7 +60,7 @@ export class Feed {
       parallel: this.d.runner.parallel,
       queued: this.d.store.queued().map(j => jobInfo(j, { brief: true })),
       limits: limitsInfo(this.d.runner.limits()),
-      ...(this.d.config ? { models: offeredModels(this.d.config()) } : {}),
+      ...(this.d.config ? modelsForApps(this.d.config()) : {}),
     }
   }
 

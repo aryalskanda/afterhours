@@ -12,9 +12,9 @@ import { awakeCommand } from './awake'
 import { findToken, maskToken, openLink, readClipboard } from './clipboard'
 import { claudeStatus, doctor } from './doctor'
 import { install, migrateIfNeeded, type InstallResult } from './install'
-import { detectModels } from '../daemon/models'
+import { detectModels, type DetectedModel } from '../daemon/models'
 import { telegramCommand } from './telegram'
-import { ask, confirmYes, daemonHealth, restartAgent, run, runHere } from './util'
+import { ask, confirmYes, daemonHealth, installPackage, restartAgent, run, runHere } from './util'
 
 /** "/Users/me/code" → "~/code" (on Windows "C:\Users\me\code" → "~/code" too, which expandHome reads back). */
 const tilde = (p: string) => {
@@ -230,9 +230,11 @@ const MODEL_HINTS: Record<string, string> = {
 }
 
 /** The models to pick from: Claude Code's own list when it gives one, otherwise the config's. */
-export function modelChoices(found: string[] | null, config: Pick<Config, 'models' | 'defaults'>): [string, string][] {
-  const names = [...new Set([...(found ?? []), ...config.models, config.defaults.model])]
-  return names.map(m => [m, MODEL_HINTS[m] ?? ''])
+export function modelChoices(found: DetectedModel[] | null, config: Pick<Config, 'models' | 'defaults'>): [string, string][] {
+  const named = Object.fromEntries((found ?? []).map(m => [m.value, m.name]))
+  const values = [...new Set([...Object.keys(named), ...config.models, config.defaults.model])]
+  // "opus · Opus 5.5, strong; uses your limit faster"; a version Claude Code lists says its name.
+  return values.map(m => [m, [named[m] && named[m] !== m ? named[m] : '', MODEL_HINTS[m] ?? ''].filter(Boolean).join(', ')])
 }
 
 async function askDefaults(config: Config): Promise<void> {
@@ -348,18 +350,16 @@ export async function setup(o: { custom?: boolean } = {}): Promise<void> {
 
 async function tmuxStep(): Promise<boolean> {
   if (!findExecutable('tmux')) {
-    const hint = installHint('tmux')
-    // Only a command we know how to run (a package manager was found): never guess one.
-    if (/^install /.test(hint) || !confirmYes(`  tmux is missing. Install it now (${hint})?`)) {
-      console.log(`  ✖ Install tmux (${hint}), then run cq setup again.`)
-      return false
-    }
-    if (Bun.spawnSync(['sh', '-c', hint], { stdio: ['inherit', 'inherit', 'inherit'] }).exitCode !== 0) {
-      console.log(`  ✖ That did not work${isMac ? ' (Homebrew is from https://brew.sh)' : ''}. Install tmux yourself, then run cq setup again.`)
-      return false
-    }
-    if (!findExecutable('tmux')) {
-      console.log('  ✖ tmux did not install. Install it yourself, then run cq setup again.')
+    // It comes with Afterhours: installed here without asking (sudo may ask for your password).
+    console.log('  tmux is missing; installing it…')
+    const r = installPackage('tmux')
+    if (!r.ok || !findExecutable('tmux')) {
+      const hint = installHint('tmux')
+      console.log(
+        r.ran
+          ? `  ✖ That did not work${isMac ? ' (Homebrew is from https://brew.sh)' : ''}. Install tmux yourself (${hint}), then run cq setup again.`
+          : `  ✖ No package manager found. Install tmux (${hint}), then run cq setup again.`,
+      )
       return false
     }
   }

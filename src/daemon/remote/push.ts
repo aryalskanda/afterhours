@@ -18,6 +18,8 @@ export function pushGroup(type: Notice['type']): PushGroup | null {
     case 'question':
     case 'plan_review':
     case 'trust':
+    // How a request you didn't answer was settled.
+    case 'prompt_default':
       return 'requests'
     case 'done':
     case 'digest':
@@ -74,7 +76,7 @@ function generic(notice: Notice): string {
   const task = job !== null ? `#${job}` : 'A task'
   switch (pushGroup(notice.type)) {
     case 'requests':
-      return `${task} needs you.`
+      return notice.type === 'prompt_default' ? `${task} carried on without your answer.` : `${task} needs you.`
     case 'done':
       return `${task} finished.`
     case 'failed':
@@ -104,7 +106,8 @@ export interface PushMessage {
 
 export function pushMessage(o: { token: string; prefs: PushPrefs; machine: { id: string; name: string }; notice: Notice; text: string; now: number }): PushMessage {
   const { notice } = o
-  const requests = pushGroup(notice.type) === 'requests'
+  // Waiting on you now; what was settled without you is news.
+  const requests = pushGroup(notice.type) === 'requests' && notice.type !== 'prompt_default'
   const code = 'code' in notice && typeof notice.code === 'string' ? notice.code : null
   const minutes = 'minutes' in notice && typeof notice.minutes === 'number' ? notice.minutes : 15
   return {

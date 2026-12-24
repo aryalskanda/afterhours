@@ -233,7 +233,7 @@ export const HELP = `${BRAND.name}: queue Claude Code prompts.
 q <prompt> · queue with your defaults
 q myapp plan opus max: <prompt> · options before the colon
   modes: plan review auto edits yolo plan+edits plan+yolo · ask = answer only, read-only
-  models: opus sonnet haiku fable · opus>sonnet = plan with opus, work with sonnet · effort: low med high xhigh max · max>medium = plan with max, work with medium
+  models: opus sonnet haiku fable, or a version: claude-opus-5-6 · opus>sonnet = plan with opus, work with sonnet · effort: low med high xhigh max · max>medium = plan with max, work with medium
   new = fresh conversation · now = run next · @<id> = that conversation
   take = close that conversation where it's open (VS Code, a terminal) and continue it here
   branch = on its own git branch · here = in your checkout

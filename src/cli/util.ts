@@ -1,5 +1,6 @@
 import type { Health } from '../daemon/main'
 import { loadConfig, readToken, searchPath } from '../shared/config'
+import { installCommand } from '../platform/os'
 import { service } from '../platform/service'
 import type { TelegramStatus } from '../telegram/bot'
 
@@ -20,6 +21,19 @@ export function runHere(argv: string[]): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Installs `pkg` with this system's package manager, without asking (sudo may ask for the
+ * password, in this terminal). `ran` tells whether there was a command to run at all.
+ */
+export function installPackage(pkg: string, cmd: string[][] | null = installCommand(pkg)): { ok: boolean; ran: boolean } {
+  if (!cmd) return { ok: false, ran: false }
+  for (const step of cmd) {
+    console.log(`  $ ${step.join(' ')}`)
+    if (!runHere(step)) return { ok: false, ran: true }
+  }
+  return { ok: true, ran: true }
 }
 
 export function daemonUrl(path: string): string {

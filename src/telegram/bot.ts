@@ -19,7 +19,7 @@ import type { Digest, DigestPr } from '@afterhours/protocol'
 import { settleBranch, stackBelow, type BranchGit } from '../daemon/branches'
 import type { AuthStatus, SwitchState } from '../daemon/account'
 import type { PowerControl } from '../daemon/power'
-import { describeAnswers, type Notice, type Question, type QuestionAnswer } from '../daemon/notify'
+import { describeAnswers, promptOf, type Notice, type Question, type QuestionAnswer } from '../daemon/notify'
 import type { Runner } from '../daemon/runner'
 import { MAX_UPLOAD_BYTES, saveUpload, withAttachments } from '../daemon/uploads'
 import type { Store } from '../daemon/store'
@@ -182,6 +182,7 @@ function plain(html: string): string {
 
 /** The line added to a request's message once it was settled somewhere else. */
 function settledLine(a: Approval | null): string {
+  if (a && promptOf(a)) return a.status === 'answered' ? `Answered elsewhere: “${a.answer ?? ''}”.` : 'No longer waiting: the menu closed, or its default was picked.'
   switch (a?.status) {
     case 'allowed':
       return 'Allowed elsewhere.'
@@ -1764,7 +1765,7 @@ export class TelegramBridge {
     let msg: TgMessage
     if (a.kind === 'question') {
       const state = this.questions.get(a.code) ?? { ...ui.newQuestionState(), messageId: 0 }
-      msg = await this.send(chat, ui.questionView(job, a.code, questionsOf(a), state, this.minutesLeft(a)))
+      msg = await this.send(chat, this.askView(job, a, state))
       this.questions.set(a.code, { ...state, messageId: msg.message_id })
     } else if (a.kind === 'review') {
       msg = await this.send(chat, ui.noticeView({ type: 'plan_review', job, code: a.code }, this.noticeContext()))
@@ -1774,6 +1775,13 @@ export class TelegramBridge {
     this.requests.set(a.code, msg.message_id)
     if (before !== undefined) await this.settleMessage(chat, before, 'Moved further down.').catch(() => {})
     return 'Sent again below.'
+  }
+
+  /** A question as it stands, or a menu in Claude's terminal. */
+  private askView(job: Job, a: Approval, state: ui.QuestionState): ui.View {
+    const prompt = promptOf(a)
+    if (prompt) return ui.promptView(job, a.code, questionsOf(a)[0]?.options ?? [], prompt, job.status === 'held' ? null : this.minutesLeft(a))
+    return ui.questionView(job, a.code, questionsOf(a), state, this.minutesLeft(a))
   }
 
   private async onQuestionButton(chat: number, message: TgMessage | undefined, code: string, arg: string): Promise<string> {
@@ -1843,7 +1851,7 @@ export class TelegramBridge {
       if (approval && o.below) {
         // The next question, with its buttons, where you are; the old message loses its buttons.
         const before = state.messageId
-        const msg = await this.send(chat, ui.questionView(job, code, questions, state, this.minutesLeft(approval)))
+        const msg = await this.send(chat, this.askView(job, approval, state))
         state.messageId = msg.message_id
         this.requests.set(code, msg.message_id)
         if (before) await this.settleMessage(chat, before, '↓ Continues below.').catch(() => {})
@@ -1861,7 +1869,7 @@ export class TelegramBridge {
 
   private async showQuestion(chat: number, job: Job, approval: Approval, state: ui.QuestionState & { messageId: number }): Promise<void> {
     if (!state.messageId) return
-    await this.edit(chat, state.messageId, ui.questionView(job, approval.code, questionsOf(approval), state, this.minutesLeft(approval)))
+    await this.edit(chat, state.messageId, this.askView(job, approval, state))
   }
 
   /** After a task's button: the card, list or status it was on shows again; elsewhere, `line` closes the message. */
