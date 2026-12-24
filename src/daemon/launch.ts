@@ -58,9 +58,7 @@ export function sessionSettings(job: Job, config: Config, scripts: ScriptPaths, 
     },
   }
   if (job.execMode === 'bypassPermissions') settings.skipDangerousModePermissionPrompt = true
-  // A live link: publishing the artifact is what this task was asked for.
   const permissions: Record<string, unknown> = {}
-  if (job.wantLink || job.linkFor !== null) permissions.allow = ['Artifact']
   // Extra folders the session may read (an app's uploads). Through settings, not --add-dir:
   // since Claude Code 2.1.3xx, --add-dir stops at an "Adding a new directory" prompt with
   // "No, exit" selected; a folder named here joins the workspace without one.

@@ -266,7 +266,6 @@ function summaryLines(d: Draft, ctx: UiContext, chat: Chat | null): string[] {
   const split = d.plan
   const work = d.workModel || d.workEffort ? modelEffort(d.workModel ?? d.model, d.workEffort ?? d.effort) : 'same as the plan'
   const extras = [
-    d.wantLink ? 'a live link at the end' : '',
     d.maxMinutes ? `stops after ${limitText(d.maxMinutes)} of work` : '',
   ].filter(Boolean)
   return [
@@ -520,13 +519,11 @@ function moreSection(d: Draft, ctx: UiContext): Section {
   return {
     html: [
       '<b>More</b>',
-      `Live link: <b>${onOff(d.wantLink)}</b>. It ends with a claude.ai page showing the result, to open on your phone.`,
       `Time limit: <b>${d.maxMinutes ? limitText(d.maxMinutes) : 'none'}</b>. It stops after that much work; you can let it go on.`,
     ]
       .filter(Boolean)
       .join('\n'),
     rows: [
-      [btn(`Live link: ${onOff(d.wantLink)}`, `d:${id}:l`)],
       TIME_LIMITS.map(m => btn(chosen((d.maxMinutes ?? 0) === m, m === 0 ? 'None' : m < 60 ? `${m}m` : `${m / 60}h`), `d:${id}:tl:${m}`)),
     ],
   }
@@ -710,12 +707,6 @@ export function longView(
   }
   follow.at(-1)!.keyboard = keyboard
   return { html: head, silent: o.silent, follow, ...(truncated ? { file: { ...file, text } } : {}) }
-}
-
-/** A finished task's live link: open it, or ask for one. */
-function linkButton(job: Job): InlineButton {
-  const link = job.links?.[0]
-  return link ? { text: 'Open the live link', url: link.url } : btn('Get a live link', `j:${job.id}:link`)
 }
 
 /** A job's whole plan, for Full plan. */
@@ -937,7 +928,7 @@ export function noticeView(n: Notice, ctx: NoticeContext): View {
       const branch = n.job.branch && !n.job.branchNote ? [[btn(`Merge${range}`, `j:${n.job.id}:merge`), btn(`Pull request${range ? ` for${range}` : ''}`, `j:${n.job.id}:pr`)], [btn('Discard branch', `j:${n.job.id}:discard`)]] : []
       // Answer only (Ask): it couldn't act, so carrying its proposal out is one tap.
       const doIt = n.job.execMode === 'plan' && !n.job.plan && n.job.sessionId ? [[btn('Do it', `j:${n.job.id}:do`)]] : []
-      return longView(head, n.job.lastMessage, [...doIt, [btn('Follow up', `j:${n.job.id}:fu`), btn('New task here', `j:${n.job.id}:new`)], [linkButton(n.job)], ...branch], {
+      return longView(head, n.job.lastMessage, [...doIt, [btn('Follow up', `j:${n.job.id}:fu`), btn('New task here', `j:${n.job.id}:new`)], ...branch], {
         name: `answer-${n.job.id}.md`,
         caption: `#${n.job.id}: Claude's full answer`,
       })
@@ -1010,10 +1001,6 @@ export function noticeView(n: Notice, ctx: NoticeContext): View {
       }
     case 'killed':
       return { html: `<b>#${n.job.id} killed</b>${n.by ? ` by ${esc(n.by)}` : ''} · ${esc(ctx.label(n.job.projectDir))}`, silent: true }
-    case 'link':
-      return n.url
-        ? { html: `<b>Live link for #${n.job.id}</b>${n.title ? `: ${esc(n.title)}` : ''}\n<i>Opens where you're signed in to claude.ai.</i>`, keyboard: [[{ text: 'Open the live link', url: n.url }]] }
-        : { html: `<b>No live link for #${n.job.id}</b>: ${esc(clip(n.note ?? 'Claude didn’t make one.', 300))}` }
     case 'setup_warning':
       return { html: esc(n.message) }
     case 'sleeping':

@@ -1420,32 +1420,6 @@ describe('plan with one model and effort, work with another', () => {
   })
 })
 
-describe('live links from Telegram', () => {
-  test('Live link in More; the link arrives as a button; a finished task offers Get a live link', async () => {
-    const h = await paired()
-    const id = await card(h, 'Make the settings page dark')
-    await press(h, id, 'More')
-    await press(h, id, 'Live link: off')
-    expect(h.api.view(id).html).toContain('a live link at the end')
-    expect(labels(h, id)).toContain('Live link: on')
-    await press(h, id, 'Queue')
-    const job = h.store.queued().at(-1)!
-    expect(job.wantLink).toBe(true)
-
-    await h.bridge.notify({ type: 'link', job, url: 'https://claude.ai/artifact/abc', title: 'Dark settings', note: null })
-    expect(h.api.last().html).toContain('Live link for')
-    expect(kb(h, h.api.last().id).flat()[0]).toEqual({ text: 'Open the live link', url: 'https://claude.ai/artifact/abc' })
-
-    // A done task without a link: Get a live link queues one, next, in its conversation.
-    const done = { ...job, id: job.id, status: 'done' as const, sessionId: 'eeeeeeee-1111-2222-3333-444444444444', links: null, startedAt: h.now(), finishedAt: h.now(), lastMessage: 'Done.' }
-    h.store.updateJob(job.id, { status: 'done', sessionId: done.sessionId, finishedAt: h.now() })
-    await h.bridge.notify({ type: 'done', job: done, diff: null, next: null })
-    const msg = h.api.last().id
-    await press(h, msg, 'Get a live link')
-    expect(h.store.queued()[0]).toMatchObject({ linkFor: job.id, sessionId: done.sessionId })
-  })
-})
-
 describe('the queue from Telegram', () => {
   test('pick a task by its number; Move, Hold and Release it; Clear asks on its own button', async () => {
     const h = await paired()
@@ -2050,7 +2024,7 @@ describe('what the bot does without the app', () => {
     const edit = h.api.last().id
     expect(h.api.view(edit).html).toContain(`Changing #${queued.id}`)
     expect(kb(h, edit).map(r => r.map(b => b.text))).toEqual([['Prompt', 'How', 'Model'], ['When', 'More'], ['Save', 'Cancel']])
-    // A new prompt, another model, and a live link.
+    // A new prompt, another model, and a time limit.
     await press(h, edit, 'Prompt')
     await h.say('Write the docs, with examples')
     const shown = h.api.last().id
@@ -2058,9 +2032,9 @@ describe('what the bot does without the app', () => {
     await press(h, shown, 'Model')
     await press(h, shown, 'Haiku')
     await press(h, shown, 'More')
-    await press(h, shown, 'Live link: off')
+    await press(h, shown, '1h')
     await press(h, shown, 'Save')
-    expect(h.store.getJob(queued.id)).toMatchObject({ status: 'queued', prompt: 'Write the docs, with examples', model: 'haiku', wantLink: true })
+    expect(h.store.getJob(queued.id)).toMatchObject({ status: 'queued', prompt: 'Write the docs, with examples', model: 'haiku', maxMinutes: 60 })
     expect(h.api.view(shown).html).toContain(`Changed #${queued.id}`)
     expect(h.store.queued()).toHaveLength(1)
   })

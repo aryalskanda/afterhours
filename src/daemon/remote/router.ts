@@ -89,7 +89,6 @@ export const FEATURES = [
   'queue.hold',
   'queue.restore',
   'models.split',
-  'link',
   'projects',
   'chat.rename',
   'effort.split',
@@ -133,7 +132,6 @@ const NEEDS: Record<RequestType, Role> = {
   answer: 'operator',
   control: 'operator',
   job: 'operator',
-  link: 'operator',
   say: 'operator',
   keys: 'operator',
   'chat.write': 'operator',
@@ -587,12 +585,6 @@ export class Router {
           return { ok: true, text: runner.holdQueued(r.job, r.action === 'hold') }
         }
         return this.changeQueued(r, session.role)
-      case 'link': {
-        const job = store.getJob(r.job)
-        if (job && !isAllowed(job.projectDir, roots)) return { ok: false, code: 'policy', error: 'That task ran outside the folders this machine shares with apps.' }
-        const asked = runner.requestLink(r.job)
-        return asked.ok ? { ok: true, text: asked.text, data: asked.job ? { job: jobInfo(asked.job) } : undefined } : { ok: false, code: job ? 'invalid' : 'not-found', error: asked.text }
-      }
       case 'peek': {
         if (!policy.allowScreens) return { ok: false, code: 'policy', error: 'This machine keeps its screens to itself (cq remote screens on).' }
         if (notRunning(r.job)) return { ok: false, code: 'gone', error: `#${r.job} isn't running.` }
@@ -915,7 +907,6 @@ export class Router {
       patch.workEffort = (o.plan ?? job.plan) && work && work !== effort ? work : null
     }
     if (o.isolate !== undefined && !job.sessionId) patch.isolate = o.isolate
-    if (o.link !== undefined) patch.wantLink = o.link
     const when = o.schedule === true || o.notBefore !== undefined || o.atReset !== undefined || o.afterJob !== undefined || o.repeatDaily !== undefined || o.maxMinutes !== undefined
     if (when) {
       const s = this.schedule(o, job)
@@ -1241,7 +1232,6 @@ export class Router {
       model: o.model ?? d.model,
       workModel: o.workModel ?? (o.model === undefined ? d.workModel : undefined) ?? null,
       workEffort: o.workEffort ?? (o.effort === undefined ? d.workEffort : undefined) ?? null,
-      wantLink: o.link === true,
       effort: o.effort ?? d.effort,
       sessionPolicy: o.policy ?? (sessionId ? 'session' : 'continue'),
       sessionId,

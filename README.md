@@ -164,7 +164,7 @@ Starts: now
 | **How** | How it goes about it: **Plan first** (Afterhours approves the plan), **Plan, I approve**, **Just do it** (no plan), **Only answer** (Claude reads and answers, and changes nothing). What it may do without asking: **Auto**, **Accept edits**, **No prompts**. So "plan, then no prompts" is two taps. |
 | **Model** | The model and the effort. Tap a kind (**Opus**, **Sonnet**…) and its versions show under it (**5.6**, **5.5**, **5**…): all the ones Claude Code offers this account, so a new one shows up on its own within the hour, with no update. The kind itself is Claude Code's current version and moves on when a new one comes; an older version you pick stays that one. With a plan, **Plan** and **Work** pick which side you're setting: plan with Opus at Max, then tap **Work** and set Sonnet at Low. Both show on the card ([more](#plan-with-one-model-work-with-another)). |
 | **When** | **Now**, **Next** (before everything waiting), **At the reset** of the 5-hour limit, **In an hour**, **Tonight** (23:00), **Morning** (07:00), **Type a time** (`23:00`, `11pm`, `in 2h`, `tomorrow 9am`), **Every day at…** a time, or after one of the tasks ahead (by number) has finished well. |
-| **More** | **Live link: on/off** (a claude.ai page showing the result, [more](#live-links)), and a **time limit** (30m to 4h). |
+| **More** | A **time limit** (30m to 4h). |
 | **Screenshots and files** | Tap 📎 in Telegram and send them, one or several at once, before or after the prompt (a caption becomes the prompt). They go on the task card you have open, or a new one; the card shows how many are attached and has **📎 Remove**. They're kept on the computer and Claude is told to look at them. Up to 10, 5 MB each. |
 
 When the bot asks you to type something (a time, a folder name, an answer), the text box opens as a reply with a hint in it. After you type, the card comes down to where you are and the old one goes.
@@ -179,8 +179,8 @@ The keys under the text box:
 
 - **New task**: the card opens on Folder; then send the prompt.
 - **Status**: what's running and what it last did, anything waiting on you (with **Allow** / **Deny** right there), what's next, your 5-hour and weekly usage as bars, and **Pause** / **Resume**. Each running task has **Screen**, **Stop** (or **Continue**) and **Kill**. A task that has answered but stays open for background commands it started (a dev server, a watcher) says so, with what they are and when it ends by itself at the latest (10 minutes; 30 for subagents). **Finish now** (or `/finish`) ends it as done, with its answer, instead of killing it.
-- **Queue**: the waiting tasks by number. Tap a number and that task's buttons show under the numbers: **Move up**, **Move down**, **Run next**, **Hold** / **Release**, **Change** (anything about it: prompt, how, models, efforts, when it starts, time limit, live link, then **Save**; the task doesn't start while you change it, until you tap **Save** or **Cancel**, or 15 minutes without a tap) and **Remove**. They stay with the task as it moves. **Clear** empties the queue.
-- **Tasks**: finished tasks, with **Search**. A number opens one: follow up, new task in its folder, live link, merge, pull request, discard.
+- **Queue**: the waiting tasks by number. Tap a number and that task's buttons show under the numbers: **Move up**, **Move down**, **Run next**, **Hold** / **Release**, **Change** (anything about it: prompt, how, models, efforts, when it starts, time limit, then **Save**; the task doesn't start while you change it, until you tap **Save** or **Cancel**, or 15 minutes without a tap) and **Remove**. They stay with the task as it moves. **Clear** empties the queue.
+- **Tasks**: finished tasks, with **Search**. A number opens one: follow up, new task in its folder, merge, pull request, discard.
 - **Chats**: your recent chats from every project, newest first. Open one to see your last prompt and Claude's last reply, then **Write here**: everything you type goes into that chat until you tap **Leave chat** (the first key, while you're in a chat). Photos, screenshots and files go in too, with their caption as the message; an album goes in as one message.
 - **Mac** (**PC** or **Computer** elsewhere): stay awake and sleep, [below](#stay-awake-and-sleep).
 - **Settings**: how much the bot messages you (all, important, or off), tasks at once, whether it watches your other chats for usage limits and continues them by itself, and rescanning your folders.
@@ -197,7 +197,7 @@ The keys under the text box:
 | A task paused or failed | **Screen**, **Continue** (or **Retry**), **Kill** |
 | A task's chat is open in VS Code | **Take over**, **Use a copy**, **Kill** |
 | Your chat in VS Code hit a usage limit | **Don't continue**, **Continue here instead**, **Follow up…** |
-| A task is done | Claude's final answer, formatted and in full (a few messages, or a file when it's very long), then **Follow up** (the next prompt for the same conversation), **New task here** (a fresh one in its folder) and **Open the live link** (or **Get a live link**). On its own branch: **Merge**, **Pull request** and **Discard branch**. |
+| A task is done | Claude's final answer, formatted and in full (a few messages, or a file when it's very long), then **Follow up** (the next prompt for the same conversation) and **New task here** (a fresh one in its folder). On its own branch: **Merge**, **Pull request** and **Discard branch**. |
 
 A task's screen (**Screen**, or `/peek`) has **Type** (type into it) and **Keys**, which opens a keypad on the screen itself (1, 2, 3, Enter, Esc, Tab, arrows) for a screen Afterhours can't answer; the screen shows again after each key.
 
@@ -301,14 +301,6 @@ In the bot, **Queue** lists every waiting task by number: tap one, then **Move u
 
 A task that plans first can plan with one model and carry the plan out with another: Opus to think it through, Sonnet (or Haiku) to do the work. Once the plan is approved, by Afterhours or by you, the planner's session closes and the same conversation resumes on the work model, in the task's mode, told to carry the plan out. The plan is already in the conversation, so nothing is lost. The effort can differ the same way: plan at Max, work at Low. In the bot, pick **Plan first** in **How**, then in **Model** set the plan, tap **Work** and set the work; in text, `q myapp plan opus>sonnet max>low: …`, or `default opus>sonnet`.
 
-## Live links
-
-When you're away from the Mac and want to see what a task made, ask for a **live link**: at the end of the task, Claude publishes a [claude.ai artifact](https://claude.ai) showing the result (screenshots of a UI running when it can, else a faithful preview, and how to try it), and the link comes to your phone. It opens wherever you're signed in to claude.ai, even with the computer asleep, and you can share it from there.
-
-- Ask when you queue the task (**Live link** in **More**, `q … link: …`), or later: a running task ends with one, and a finished one gets a short task of its own, next, in the same conversation (**Get a live link**, `cq link #14`).
-- The task's answer stays Claude's answer; the link is kept beside it. If Claude can't make one, the task still ends and says why.
-- Only when you ask. The task may use Claude Code's Artifact tool for that, nothing else changes.
-
 ## Stay awake, and sleep
 
 Nothing extra to install: Afterhours uses what each system already has.
@@ -385,7 +377,6 @@ The words before the first colon count as options only if every one of them is a
 | `plan+edits`, `plan+yolo`, `review+edits`, … | Plan first, then run in that mode |
 | `opus` `sonnet` `haiku` `fable` `claude-…` | Model: the latest of a kind (`opus`), or a version (`claude-opus-5-6`, `claude-opus-4-8`) |
 | `opus>sonnet` | Plan with the first, work with the second |
-| `link` | End with a live link |
 | `low` `med` `high` `xhigh` `max` | Effort |
 | `new` / `now` | Fresh conversation / put the task at the front of the queue |
 | `ask` | A question: Claude reads and answers, changes nothing, no plan |
@@ -403,7 +394,6 @@ The words before the first colon count as options only if every one of them is a
 | `awake 2h` · `awake stop` | Stay awake that long (30m to 24h), tasks or not · sleep as usual again |
 | `stop` · `kill [#]` · `rm <#>` · `top <#>` | Interrupt (pauses it) · end a task now, with what it started (`skip` too) · remove one · run one next |
 | `hold <#>` · `release <#>` · `clear` | Keep one in its place without starting it · let it start · take every task off the queue |
-| `link [#]` | A live link for a task: at its end, or now for one that has ended |
 | `say <text>` · `keys <keys>` | Type into the running session · press keys in it (`keys 1`, `keys esc`, `keys down enter`) |
 | `y [code]` · `n [code] [note]` · `a [code] <answer>` | Answer a permission, plan review or folder-trust request · answer a question, or pick an option of a menu in Claude's terminal (`a <code> 2`) |
 | `take` · `fork` | For a task that's waiting on a conversation open elsewhere: close it there and continue it · continue in a copy |
