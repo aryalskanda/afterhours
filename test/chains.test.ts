@@ -546,11 +546,19 @@ describe('where it works', () => {
     expect(h.see()).toMatchObject({ stage: 'finding', round: 12, built: 22, skipped: 110 })
     expect(h.see().earlier).toHaveLength(120)
     await h.chains.stop(1, { now: true })
-    for (let i = 0; i < 21; i++) {
-      await h.start('controlled')
-      await h.chains.stop(h.see().id, { now: true })
+    const more = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        await h.start('controlled')
+        await h.chains.stop(h.see().id, { now: true })
+      }
     }
-    expect(h.chains.all()).toHaveLength(21)
+    await more(22)
+    // What it built isn't merged yet, so it stays, however old; the others keep to their number.
+    expect(h.chains.get(1)).toMatchObject({ open: 22 })
+    expect(h.chains.all()).toHaveLength(22)
+    expect(h.chains.get(2)).toBeNull()
+    for (const j of h.store.onBranch({ branch: h.chains.get(1)!.branch!, projectDir: h.chains.get(1)!.folder })) h.store.updateJob(j.id, { branchNote: 'Merged' })
+    await more(1)
     expect(h.chains.get(1)).toBeNull()
     expect(h.store.kvGet('chain.1')).toBeUndefined()
   })

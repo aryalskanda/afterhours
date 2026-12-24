@@ -90,7 +90,7 @@ const MAX_FAILS = 3
 const MAX_EMPTY = 2
 /** A paused task gets at least this long (minutes), whatever the wait: it may go on by itself. */
 const MIN_HOLD = 5
-/** How many ideas of earlier rounds are kept one by one, and how many chains that are over. */
+/** How many ideas of earlier rounds are kept one by one, and how many chains that are over and settled. */
 const MAX_EARLIER = 120
 const MAX_ENDED = 20
 const INDEX = 'chains'
@@ -215,7 +215,8 @@ export class Chains implements ChainBranches {
       const why = o.allowed?.(this.scoutSpec(c)) ?? o.allowed?.(this.featureSpec(c, { title: 'x', why: '', what: '' }))
       if (why) return refuse('policy', why)
       this.list.unshift(c)
-      for (const old of this.list.filter(x => x.stage === 'ended').slice(MAX_ENDED)) {
+      // One with features still to merge stays: they're settled together, through it.
+      for (const old of this.list.filter(x => x.stage === 'ended' && this.info(x).settle === null).slice(MAX_ENDED)) {
         this.list.splice(this.list.indexOf(old), 1)
         this.d.store.kvDelete(key(old.id))
       }
