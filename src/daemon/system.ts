@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import type { DiffFile } from '@afterhours/protocol'
 import { BRAND } from '../shared/brand'
 import { cleanEnv } from '../shared/config'
@@ -55,6 +55,17 @@ async function gitText(argv: string[], o: { env?: Record<string, string>; timeou
 async function topLevel(dir: string): Promise<string | null> {
   const r = await gitText(['-C', dir, 'rev-parse', '--show-toplevel'])
   return r.code === 0 ? r.out.trim() : null
+}
+
+/** The top of a worktree this program made for a task (`.claude/worktrees/afterhours-…`); null for any other folder. */
+async function ourWorktree(dir: string): Promise<string | null> {
+  const top = existsSync(dir) ? await topLevel(dir) : null
+  if (!top) return null
+  // A linked worktree has its own git dir; the repo's is shared by all of them.
+  const [mine, shared] = await Promise.all([gitText(['-C', top, 'rev-parse', '--git-dir']), gitText(['-C', top, 'rev-parse', '--git-common-dir'])])
+  const linked = mine.code === 0 && shared.code === 0 && resolve(top, mine.out.trim()) !== resolve(top, shared.out.trim())
+  const parent = dirname(top)
+  return linked && basename(top).startsWith(`${BRAND.slug}-`) && basename(parent) === 'worktrees' && basename(dirname(parent)) === '.claude' ? top : null
 }
 
 /** Most files a diff lists; a task that touched more says so. */
@@ -214,12 +225,13 @@ export const git = {
   /**
    * Merges a task's branch into whatever your checkout has checked out, as a merge commit, then
    * removes its worktree and branch. Only into a checkout with nothing uncommitted, and only if it
-   * merges cleanly (otherwise nothing changes).
+   * merges cleanly (otherwise nothing changes). `keep`: something is still at work in the
+   * worktree, so only what's committed is merged, and the worktree and branch stay.
    */
-  async mergeBranch(projectDir: string, branch: string, worktree: string | null, message: string): Promise<{ ok: boolean; text: string }> {
+  async mergeBranch(projectDir: string, branch: string, worktree: string | null, message: string, o: { keep?: boolean } = {}): Promise<{ ok: boolean; text: string }> {
     const top = await topLevel(projectDir)
     if (!top) return { ok: false, text: `${projectDir} isn't a git repo any more.` }
-    if (worktree && existsSync(worktree)) await git.commitAll(worktree, message)
+    if (!o.keep && worktree && existsSync(worktree)) await git.commitAll(worktree, message)
     const dirty = await gitText(['-C', top, 'status', '--porcelain', '--untracked-files=no'])
     if (dirty.code !== 0) return { ok: false, text: 'Git couldn’t read your checkout.' }
     if (dirty.out.trim()) return { ok: false, text: 'Your checkout has uncommitted changes. Commit or stash them, then merge.' }
@@ -233,8 +245,55 @@ export const git = {
       await gitText(['-C', top, 'merge', '--abort'])
       return { ok: false, text: `${branch} doesn’t merge cleanly into ${current}. Merge it on the computer.` }
     }
-    await git.discardBranch(projectDir, branch, worktree, { merged: true })
+    if (!o.keep) await git.discardBranch(projectDir, branch, worktree, { merged: true })
     return { ok: true, text: `Merged ${branch} into ${current}.` }
+  },
+
+  /** The branch checked out in `dir`; null outside git, or on no branch. */
+  async branchOf(dir: string): Promise<string | null> {
+    const r = await gitText(['-C', dir, 'branch', '--show-current'])
+    return r.code === 0 ? r.out.trim() || null : null
+  },
+
+  /**
+   * Throws away everything uncommitted in a worktree we made (what git ignores stays: installed
+   * dependencies, .env). Never anywhere else, so never in your checkout: false there.
+   */
+  async dropChanges(dir: string): Promise<boolean> {
+    const top = await ourWorktree(dir)
+    if (!top) return false
+    const reset = await gitText(['-C', top, 'reset', '--hard', '--quiet'])
+    const clean = await gitText(['-C', top, 'clean', '-fd', '--quiet'], { timeoutMs: 60_000 })
+    return reset.code === 0 && clean.code === 0
+  },
+
+  /**
+   * Moves a worktree's branch up to what your checkout has, when your checkout already holds all
+   * of the branch's commits (it was merged, or has none yet) and nothing is uncommitted there: the
+   * next work starts from the latest. Returns whether it moved.
+   */
+  async catchUp(projectDir: string, dir: string): Promise<boolean> {
+    const top = await ourWorktree(dir)
+    const [mine, yours] = [top && (await git.head(top)), await git.head(projectDir)]
+    if (!top || !mine || !yours || mine === yours) return false
+    if ((await gitText(['-C', top, 'merge-base', '--is-ancestor', mine, yours])).code !== 0) return false
+    if ((await gitText(['-C', top, 'status', '--porcelain'])).out.trim()) return false
+    return (await gitText(['-C', top, 'merge', '--ff-only', '--quiet', yours])).code === 0
+  },
+
+  /** Goes on on a new branch in a worktree, from where it is, uncommitted changes and all. */
+  async branchOff(dir: string, name: string): Promise<boolean> {
+    const top = await ourWorktree(dir)
+    return top !== null && (await gitText(['-C', top, 'switch', '--quiet', '-c', name])).code === 0
+  },
+
+  /** Removes a branch and its worktree when it holds nothing of its own: no commit that no other branch has. */
+  async removeEmpty(projectDir: string, branch: string, worktree: string): Promise<boolean> {
+    const top = await topLevel(projectDir)
+    if (!top || !(await ourWorktree(worktree))) return false
+    const own = await gitText(['-C', top, 'rev-list', '--max-count=1', `refs/heads/${branch}`, '--not', `--exclude=${branch}`, '--branches', '--remotes'])
+    if (own.code !== 0 || own.out.trim()) return false
+    return (await git.discardBranch(projectDir, branch, worktree)).ok
   },
 
   /** Removes a task's worktree and its branch (merged: only if git agrees it's merged). */

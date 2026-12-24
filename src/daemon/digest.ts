@@ -3,9 +3,9 @@
 // and how much of the usage limits is left. Built fresh whenever it's asked for.
 
 import type { Digest, DigestPr, DigestTask } from '@afterhours/protocol'
-import type { Approval, Job, LimitState, LimitWindow } from '../shared/types'
+import { SCOUT, type Approval, type Job, type LimitState, type LimitWindow } from '../shared/types'
 import { formatClock } from './limits'
-import { oneLine } from './format'
+import { oneLine, taskTitle } from './format'
 import { openPrs, prLinks, type Gh } from './prs'
 import type { Runner } from './runner'
 import type { Store } from './store'
@@ -41,7 +41,7 @@ export interface DigestInput {
 const task = (j: Job, label: (dir: string) => string, detail: string | null, code?: string): DigestTask => ({
   job: j.id,
   folder: label(j.projectDir),
-  prompt: oneLine(j.prompt, 80),
+  prompt: oneLine(taskTitle(j), 80),
   detail: detail ? oneLine(detail, 120) : null,
   ...(code ? { code } : {}),
 })
@@ -53,7 +53,8 @@ const left = (w: LimitWindow | undefined, now: number) =>
 export function buildDigest(o: DigestInput): Digest {
   const since = Math.max(o.since, o.now - MAX_SPAN_MS)
   const ended = o.finished.filter(j => (j.finishedAt ?? 0) >= since).sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
-  const done = ended.filter(j => j.status === 'done')
+  // A search for ideas built nothing by itself: its features are what's done.
+  const done = ended.filter(j => j.status === 'done' && j.source !== SCOUT)
   // Paused because something went wrong (it can be retried), or ended failed.
   const broken = [
     ...o.current.filter(j => j.status === 'held' && j.error),

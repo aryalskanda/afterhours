@@ -23,10 +23,19 @@ function optionsAfter(screen: string, marker: RegExp): MenuOption[] {
   return options
 }
 
-/** "Quick safety check: Is this a project you created or one you trust?" — focus starts on "No, exit". */
+/**
+ * "Yes, I trust this folder"; since Claude Code 2.1.358 also "this folder and its repository", and
+ * "this repository" (in a worktree). Not the one that takes in your home folder as well: that is
+ * more than the project, so it's asked about like any other menu.
+ */
+const TRUSTS = 'Yes, I trust this (?:folder(?: and its repository)?|repository)[ \\t]*$'
+const TRUST_OPTION = new RegExp(TRUSTS, 'm')
+const TRUST_CHOSEN = new RegExp(`❯\\s*${TRUSTS}`, 'm')
+
+/** "Quick safety check: Is this a project you created or one you trust?", or "Trust this repository?". Focus starts on "No, exit". */
 export function trustDialog(screen: string): { present: boolean; yesFocused: boolean } {
-  const present = /Yes, I trust this folder/.test(screen) && /No, exit|Quick safety check/.test(screen)
-  return { present, yesFocused: /❯\s*Yes, I trust this folder/.test(screen) }
+  const present = TRUST_OPTION.test(screen) && /No, exit|Quick safety check/.test(screen)
+  return { present, yesFocused: TRUST_CHOSEN.test(screen) }
 }
 
 /**

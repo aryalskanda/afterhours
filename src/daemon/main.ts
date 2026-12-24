@@ -26,6 +26,7 @@ import { claudeVersion } from './health'
 import { offeredModels, watchModels } from './models'
 import { DigestClock, DigestSource } from './digest'
 import { mergePr, systemGh } from './prs'
+import { Chains } from './chains'
 import { Playbooks } from './playbooks'
 import { projectLabel } from './format'
 import { chatSource, continueSpec } from './chats'
@@ -245,8 +246,12 @@ export async function runDaemon(): Promise<void> {
         lid: lidAwake && lidSwitch ? { awake: lidAwake, sleep: lidSwitch } : undefined,
         canInhibitLid: power.kind === 'linux' && Bun.which('systemd-inhibit') !== null,
         holdingAwake: () => keepAwake.holding,
+        chained: () => chains.busy,
       })
     : null
+
+  // Chain reactions: features found, picked and built one after another.
+  const chains = new Chains({ store, runner, git, config: getConfig, notify: notice => notifier.send(notice), now: Date.now, log })
 
   const commandContext = (source: 'cli' | 'remote', cwd?: string) => ({
     runner,
@@ -258,6 +263,7 @@ export async function runDaemon(): Promise<void> {
     source,
     chats,
     mac,
+    chains,
   })
   const command = (text: string, source: 'cli', cwd?: string) => runCommand(text, commandContext(source, cwd))
 
@@ -295,6 +301,7 @@ export async function runDaemon(): Promise<void> {
   const remote = new Remote({
     digest,
     playbooks,
+    chains,
     account: {
       current: () => accounts.current,
       status: () => authStatus(claudePath),
@@ -348,6 +355,7 @@ export async function runDaemon(): Promise<void> {
       api: new TelegramApi(token),
       digest,
       playbooks,
+      chains,
       logPath: paths.log,
       store,
       runner,
@@ -577,6 +585,8 @@ export async function runDaemon(): Promise<void> {
       checkAccount()
     }
     await runner.tick()
+    // A chain's task has ended, or its time to wait is up. Not awaited: a slow git never holds up the queue.
+    void chains.tick()
     remote.tick()
     void mac?.tick()
     void accounts.tick()
@@ -586,7 +596,7 @@ export async function runDaemon(): Promise<void> {
     telegram?.tick().catch(err => log(`telegram: tidying up failed: ${err instanceof Error ? err.message : err}`))
     // Awake while tasks run, or for a while you asked for with nothing running. On Linux the lid
     // switch is held off by the same lock; on a Mac it takes turning sleep off.
-    const awake = (config.keepAwake && runner.hasWork()) || (mac?.awakeHeld() ?? false)
+    const awake = (config.keepAwake && (runner.hasWork() || chains.busy)) || (mac?.awakeHeld() ?? false)
     keepAwake.set(awake, { lid: power?.kind === 'linux' && config.keepAwakeLidClosed })
     void lidAwake?.tick(config.keepAwakeLidClosed && awake)
   }, 2000)

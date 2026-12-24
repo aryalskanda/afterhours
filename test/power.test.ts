@@ -15,7 +15,7 @@ import { lidActionSwitch, machineWord, parseIdle, parseLidAction, parseLoginctlI
 import { DEFAULT_CONFIG, type Config } from '../src/shared/config'
 import { FakePower, FakeSleepSwitch } from './fakes'
 
-function control(o: { paused?: boolean; kind?: PowerKind; canInhibitLid?: boolean } = {}) {
+function control(o: { paused?: boolean; kind?: PowerKind; canInhibitLid?: boolean; chained?: () => boolean } = {}) {
   const sys = new FakePower(o.kind ?? 'mac')
   const store = new Store(':memory:')
   const notices: Notice[] = []
@@ -33,6 +33,7 @@ function control(o: { paused?: boolean; kind?: PowerKind; canInhibitLid?: boolea
     log: () => {},
     later: run => later.push(run),
     canInhibitLid: o.canInhibitLid,
+    chained: o.chained,
   })
   return { sys, store, power, notices, later, config: () => config, advance: (ms: number) => (now += ms) }
 }
@@ -123,6 +124,22 @@ describe('sleeping', () => {
     expect(sys.slept).toBe(1)
     // Once: the switch is off now.
     expect((await power.status()).sleepWhenDone.on).toBe(false)
+  })
+
+  test('sleep when the queue is done waits for a chain reaction: it queues its next task by itself', async () => {
+    let chained = true
+    const { power, notices, advance } = control({ chained: () => chained })
+    await power.sleepWhenDone({ on: true, by: 'iPhone' })
+    await power.tick()
+    advance(120_000)
+    await power.tick()
+    expect(notices).toEqual([])
+    expect((await power.status()).sleepWhenDone.waiting).toBe('the chain reaction')
+    chained = false
+    await power.tick()
+    advance(61_000)
+    await power.tick()
+    expect(notices).toEqual([{ type: 'sleeping', by: 'iPhone', quit: [] }])
   })
 
   test('sleep when done is kept across a restart, and can be turned off; a PC is called a PC', async () => {

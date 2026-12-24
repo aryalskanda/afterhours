@@ -4,7 +4,7 @@
 // hours in its own time zone. A device removed from the machine gets nothing more.
 
 import type { PushPrefs } from '@afterhours/protocol'
-import type { Notice } from '../notify'
+import { toldByChain, type Notice } from '../notify'
 
 export const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send'
 export const EXPO_RECEIPTS_URL = 'https://exp.host/--/api/v2/push/getReceipts'
@@ -12,8 +12,12 @@ export const EXPO_RECEIPTS_URL = 'https://exp.host/--/api/v2/push/getReceipts'
 export type PushGroup = keyof PushPrefs['events']
 
 /** Which switch a notice falls under; null: never pushed. */
-export function pushGroup(type: Notice['type']): PushGroup | null {
-  switch (type) {
+export function pushGroup(notice: Notice): PushGroup | null {
+  if (toldByChain(notice)) return null
+  switch (notice.type) {
+    case 'chain':
+      // New ideas wait for your pick; the rest is news.
+      return notice.event === 'ideas' && notice.chain.ask ? 'requests' : 'done'
     case 'permission':
     case 'question':
     case 'plan_review':
@@ -74,7 +78,11 @@ function jobOf(notice: Notice): number | null {
 function generic(notice: Notice): string {
   const job = jobOf(notice)
   const task = job !== null ? `#${job}` : 'A task'
-  switch (pushGroup(notice.type)) {
+  if (notice.type === 'chain') {
+    if (notice.event === 'ended') return 'A chain reaction is over.'
+    return notice.event === 'ideas' ? 'A chain reaction has new ideas.' : 'A chain reaction moved on.'
+  }
+  switch (pushGroup(notice)) {
     case 'requests':
       return notice.type === 'prompt_default' ? `${task} carried on without your answer.` : `${task} needs you.`
     case 'done':
@@ -93,7 +101,7 @@ export interface PushMessage {
   title: string
   body: string
   /** What the app needs to open the right screen, or to answer from the notification. */
-  data: { machine: string; type: string; job: number | null; code: string | null }
+  data: { machine: string; type: string; job: number | null; code: string | null; chain?: number }
   sound: 'default'
   priority: 'high' | 'normal'
   /** Seconds Expo and Apple or Google keep trying to deliver it. */
@@ -107,18 +115,19 @@ export interface PushMessage {
 export function pushMessage(o: { token: string; prefs: PushPrefs; machine: { id: string; name: string }; notice: Notice; text: string; now: number }): PushMessage {
   const { notice } = o
   // Waiting on you now; what was settled without you is news.
-  const requests = pushGroup(notice.type) === 'requests' && notice.type !== 'prompt_default'
+  const requests = pushGroup(notice) === 'requests' && notice.type !== 'prompt_default'
   const code = 'code' in notice && typeof notice.code === 'string' ? notice.code : null
-  const minutes = 'minutes' in notice && typeof notice.minutes === 'number' ? notice.minutes : 15
+  const until = notice.type === 'chain' ? notice.chain.ask?.until : null
+  const minutes = until ? (until - o.now) / 60_000 : 'minutes' in notice && typeof notice.minutes === 'number' ? notice.minutes : 15
   return {
     to: o.token,
     title: o.machine.name,
     body: o.prefs.details ? plain(o.text) : generic(notice),
-    data: { machine: o.machine.id, type: notice.type, job: jobOf(notice), code },
+    data: { machine: o.machine.id, type: notice.type, job: jobOf(notice), code, ...(notice.type === 'chain' ? { chain: notice.chain.id } : {}) },
     sound: 'default',
     priority: requests ? 'high' : 'normal',
     // A request is settled for you after its minutes; news is old after a day.
-    ttl: requests ? Math.max(60, minutes * 60) : 86_400,
+    ttl: requests ? Math.max(60, Math.round(minutes * 60)) : 86_400,
     channelId: requests ? 'requests' : 'updates',
     ...(notice.type === 'permission' ? { categoryId: 'permission' as const } : notice.type === 'plan_review' ? { categoryId: 'plan' as const } : {}),
   }
@@ -132,7 +141,7 @@ export interface PushTarget {
 
 /** Which devices get a notice, and what each one gets. */
 export function pushesFor(targets: PushTarget[], o: { machine: { id: string; name: string }; notice: Notice; text: string; now: number }): PushMessage[] {
-  const group = pushGroup(o.notice.type)
+  const group = pushGroup(o.notice)
   if (!group) return []
   return targets.filter(t => t.prefs.events[group] && !inQuietHours(t.prefs, o.now)).map(t => pushMessage({ ...o, token: t.token, prefs: t.prefs }))
 }

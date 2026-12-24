@@ -5,8 +5,11 @@ import { within } from '../shared/paths'
 import { BRAND } from '../shared/brand'
 import { expandHome, type Config } from '../shared/config'
 import type { Approval, Effort, ExecMode, JobSpec, SessionPolicy } from '../shared/types'
+import type { ChainFocus, ChainKind } from '@afterhours/protocol'
+import type { Chains } from './chains'
+import { chainStatus } from './chain-text'
 import { chatState, type ChatSource } from './chats'
-import { duration, excerpt, jobLine, oneLine, projectLabel } from './format'
+import { duration, excerpt, jobLine, oneLine, projectLabel, taskTitle } from './format'
 import { formatClock } from './limits'
 import { offeredModels } from './models'
 import type { PowerControl } from './power'
@@ -29,6 +32,8 @@ export interface CommandContext {
   guard?: (spec: JobSpec) => string | null
   /** Quitting apps and sleeping the Mac; null or missing on other systems. */
   mac?: PowerControl | null
+  /** Features found, picked and built one after another. */
+  chains?: Chains
 }
 
 const EFFORTS: Record<string, Effort> = {
@@ -240,6 +245,8 @@ q myapp plan opus max: <prompt> · options before the colon
 ls · st · peek [#] [lines] · plan [#] · chats [project]
 pause · go · stop · skip · kill [#] (ends it now, and what it started) · rm <#> · top <#>
   with several running, name the task: stop #14 · say #14 <text> · peek #14
+chain myapp: <what to look for> (finds features, asks which to build, builds them one after another) · chain forever myapp ui: … (goes on until you stop it)
+  chain · chain pick 1 3 · chain all · chain go · chain skip · chain more · chain stop [now]
 parallel [1-3] (how many tasks may run at once: another starts beside the running ones only in another folder, on its own branch, or when it only answers)
 hold <#> (keeps its place, doesn't start) · release <#> · clear (empties the queue)
 say <text> · keys <keys> (e.g. keys 1, keys Enter) · fork · take
@@ -282,6 +289,46 @@ function enqueue(text: string, ctx: CommandContext): string {
   const policy = spec.sessionPolicy === 'continue' ? ' · continues the conversation' : ''
   const take = spec.takeover ? ' · takes it over where it is open' : ''
   return `Queued ${jobLine(job, config.aliases)}${policy}${take} (${when})\n“${oneLine(job.prompt, 120)}”`
+}
+
+const FOCUS: Record<string, ChainFocus> = { any: 'any', ui: 'ui', features: 'features', bugs: 'bugs', tests: 'bugs', speed: 'speed' }
+
+/** chain [forever] [ui|features|bugs|speed] <folder>: <what to look for>; or an answer to the one under way. */
+async function chain(rest: string, ctx: CommandContext): Promise<string> {
+  const chains = ctx.chains
+  if (!chains) return 'There are no chain reactions here.'
+  const config = ctx.config()
+  const running = chains.running()
+  const usage = 'Start one with chain <project>: <what to look for>. chain forever <project>: … goes on until you stop it.'
+  if (!rest) return running.length > 0 ? running.map(c => `${running.length > 1 ? `Chain ${c.id}\n` : ''}${chainStatus(c, config.aliases, ctx.now())}`).join('\n\n') : `No chain reaction is under way. ${usage}`
+
+  const said = /^(?:#?(\d+)\s+)?(pick|all|go|skip|more|stop)\b\s*(.*)$/i.exec(rest)
+  if (said) {
+    const c = said[1] ? chains.get(Number(said[1])) : running[0]
+    if (!c) return said[1] ? `No chain reaction ${said[1]}.` : 'No chain reaction is under way.'
+    if (!said[1] && running.length > 1) return `Several are under way: say which, e.g. chain ${c.id} ${said[2]}. (${running.map(x => `${x.id}: ${projectLabel(x.folder, config.aliases)}`).join(', ')})`
+    const what = said[2]!.toLowerCase() as 'pick' | 'all' | 'go' | 'skip' | 'more' | 'stop'
+    if (what === 'stop') return (await chains.stop(c.id, { now: said[3]!.toLowerCase() === 'now' })).text
+    const numbers = (said[3]!.match(/\d+/g) ?? []).map(Number)
+    const n = numbers[0] ?? c.ask?.n ?? c.ideas.find(i => i.state === 'idea' || i.state === 'picked')?.n
+    return (await chains.answer(c.id, { round: c.round, answer: what, ideas: numbers, n })).text
+  }
+
+  const colon = optionsEnd(rest, process.platform === 'win32')
+  let kind: ChainKind = 'controlled'
+  let focus: ChainFocus = 'any'
+  let folder: string | undefined
+  for (const word of (colon >= 0 ? rest.slice(0, colon) : rest).trim().split(/\s+/).filter(Boolean)) {
+    const t = word.toLowerCase()
+    const o: QueueOptions = {}
+    if (t === 'forever') kind = 'uncontrolled'
+    else if (applyOption(word, config, o) && o.project) folder = o.project
+    else if (FOCUS[t]) focus = FOCUS[t]
+    else return `I don't know "${word}": it isn't a project here. ${usage}`
+  }
+  folder ??= (ctx.source === 'cli' && ctx.cwd && ctx.cwd !== homedir() ? ctx.cwd : undefined) ?? config.defaults.project ?? ctx.store.kvGet<string>('lastProject')
+  if (!folder) return `Which project? ${usage}`
+  return (await chains.start({ folder, kind, focus, direction: colon >= 0 ? rest.slice(colon + 1).trim() : '', source: ctx.source, allowed: ctx.guard })).text
 }
 
 /** Your recent conversations in a folder, with the ids `q @<id>:` takes. */
@@ -328,11 +375,11 @@ function list(ctx: CommandContext): string {
   for (const active of ctx.store.running()) {
     const since = active.startedAt ? ` ${duration(now - active.startedAt)}` : ''
     lines.push(`▶ ${jobLine(active, config.aliases)} · ${phaseText(active.phase, active.status === 'held', active.holdReason)}${since}`)
-    lines.push(`   “${oneLine(active.prompt, 80)}”`)
+    lines.push(`   “${oneLine(taskTitle(active), 80)}”`)
   }
   ctx.store.queued().forEach((job, i) => {
     lines.push(`${i + 1}. ${jobLine(job, config.aliases)}${job.onHold ? ' · on hold' : ''}${job.editingUntil !== null && job.editingUntil > Date.now() ? ' · being changed' : ''}`)
-    lines.push(`   “${oneLine(job.prompt, 80)}”`)
+    lines.push(`   “${oneLine(taskTitle(job), 80)}”`)
   })
   if (lines.length === 0) lines.push('Queue empty.')
   if (ctx.runner.paused) lines.push('⏸ Paused: reply go to resume.')
@@ -558,6 +605,8 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
     }
     case 'plan':
       return showPlan(rest, ctx)
+    case 'chain':
+      return chain(rest, ctx)
     case 'parallel': {
       const config = ctx.config()
       if (!rest) return `Up to ${ctx.runner.parallel} task${ctx.runner.parallel === 1 ? '' : 's'} at once. parallel 1, 2 or 3 changes it.`

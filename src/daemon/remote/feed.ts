@@ -2,6 +2,7 @@
 // up; queue changes as they happen; and approvals answered anywhere else.
 
 import type { Host, HostSession, Notice as WireNotice, Snapshot, State } from '@afterhours/protocol'
+import type { Chains } from '../chains'
 import type { Notice } from '../notify'
 import type { Runner } from '../runner'
 import type { Store } from '../store'
@@ -23,6 +24,8 @@ export interface FeedDeps {
   now: () => number
   /** For the models offered; without it, state carries no list (the snapshot still does). */
   config?: () => Config
+  /** The chain reactions under way go with the state. */
+  chains?: Chains
 }
 
 export class Feed {
@@ -61,6 +64,7 @@ export class Feed {
       queued: this.d.store.queued().map(j => jobInfo(j, { brief: true })),
       limits: limitsInfo(this.d.runner.limits()),
       ...(this.d.config ? modelsForApps(this.d.config()) : {}),
+      ...(this.d.config && this.d.chains ? { chains: this.d.chains.running(), chainSettings: this.d.config().chain } : {}),
     }
   }
 

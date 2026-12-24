@@ -15,7 +15,7 @@ import { DEFAULT_CONFIG, type Config } from '../src/shared/config'
 import type { JobSpec } from '../src/shared/types'
 import type { Procs } from '../src/daemon/procs'
 import { FakeTmux, type FakeWindow } from './fakes'
-import { ADD_DIR_SCREEN, CHROME_SCREEN, CONTINUE_SCREEN, NUMBERED_SCREEN, PLAN_SCREEN, THEME_SCREEN, TRUST_SCREEN, TRUST_SCREEN_YES } from './fixtures'
+import { ADD_DIR_SCREEN, CHROME_SCREEN, CONTINUE_SCREEN, NUMBERED_SCREEN, PLAN_SCREEN, THEME_SCREEN, TRUST_REPO_SCREEN, TRUST_REPO_SCREEN_YES, TRUST_SCREEN, TRUST_SCREEN_YES } from './fixtures'
 
 function setup(timeouts: Partial<Config['timeouts']> = {}, opts: { gitRepo?: boolean; procs?: Procs; slowSnapshot?: Promise<void>; saved?: (sessionId: string) => boolean } = {}) {
   let now = Date.UTC(2026, 9, 14, 14, 0)
@@ -893,18 +893,23 @@ describe('asking you', () => {
 })
 
 describe('folder trust', () => {
-  test('accepts the prompt for a trusted folder: Down, check focus, Enter', async () => {
+  test.each([
+    ['the folder', TRUST_SCREEN, TRUST_SCREEN_YES],
+    ['its repository, in a worktree', TRUST_REPO_SCREEN, TRUST_REPO_SCREEN_YES],
+  ])('accepts the prompt for a trusted folder: %s', async (_what, asked, chosen) => {
     const h = setup()
     h.config().trustedDirs.push(h.project)
     const job = h.runner.enqueue(h.spec())
     await h.runner.tick()
     const w = h.tmux.windows.get(windowName(job.id))!
-    w.screen = TRUST_SCREEN
+    w.screen = asked
     await h.runner.tick()
+    // Down, then a look at what's selected, then Enter.
     expect(w.input).toEqual(['Down'])
-    w.screen = TRUST_SCREEN_YES
+    w.screen = chosen
     await h.runner.tick()
     expect(w.input).toEqual(['Down', 'Enter'])
+    expect(h.notices.filter(n => n.type === 'trust' || n.type === 'question')).toEqual([])
   })
 
   test('asks you first for an unknown folder and remembers the answer', async () => {

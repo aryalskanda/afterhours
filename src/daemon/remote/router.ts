@@ -37,6 +37,7 @@ import type { Effort, Job, JobSpec } from '../../shared/types'
 import { continueSpec, type Chat, type ChatSource } from '../chats'
 import { claudeInfo } from '../claude-info'
 import { claudeVersion, health } from '../health'
+import type { ChainReply, Chains } from '../chains'
 import type { Playbooks, PlaybookStep } from '../playbooks'
 import { taskLogLines } from '../tasklog'
 import { modelsForApps } from '../models'
@@ -103,6 +104,7 @@ export const FEATURES = [
   'job.lock',
   'digest',
   'playbooks',
+  'chains',
 ]
 
 type Outcome = Omit<Result, 'type' | 'id'>
@@ -127,6 +129,12 @@ const NEEDS: Record<RequestType, Role> = {
   'playbook.save': 'operator',
   'playbook.remove': 'operator',
   'playbook.run': 'operator',
+  chains: 'viewer',
+  'chain.start': 'operator',
+  'chain.answer': 'operator',
+  'chain.direct': 'operator',
+  'chain.stop': 'operator',
+  'settings.chain': 'owner',
   'pr.merge': 'operator',
   queue: 'operator',
   answer: 'operator',
@@ -186,6 +194,11 @@ const CHANGES = new Set<RequestType>([
   'playbook.save',
   'playbook.remove',
   'playbook.run',
+  'chain.start',
+  'chain.answer',
+  'chain.direct',
+  'chain.stop',
+  'settings.chain',
   'devices.remove',
   'devices.rename',
   'command',
@@ -242,6 +255,8 @@ export interface RouterDeps {
   /** Switching the Claude account (owners only). */
   /** Prompts saved under a name and queued together. */
   playbooks?: Playbooks
+  /** Features found, picked and built one after another. */
+  chains?: Chains
   /** The daily digest, built now, and merging the pull requests it lists. */
   digest?: {
     build(): Promise<Digest>
@@ -309,6 +324,8 @@ function isDir(path: string): boolean {
   }
 }
 
+const chainOutcome = (r: ChainReply): Outcome => (r.ok ? { ok: true, text: r.text, data: { chain: r.chain } } : { ok: false, code: r.code, error: r.text })
+
 /** A short description of a request for the audit trail: never the prompt or what was typed. */
 function auditDetail(r: Request): string | null {
   switch (r.type) {
@@ -339,6 +356,16 @@ function auditDetail(r: Request): string | null {
     case 'playbook.remove':
     case 'playbook.run':
       return r.playbook
+    case 'chain.start':
+      return `${r.kind} in ${r.folder}`
+    case 'chain.answer':
+      return `#${r.chain} ${r.answer}${r.n ? ` ${r.n}` : r.ideas ? ` ${r.ideas.join(', ')}` : ''}`
+    case 'chain.direct':
+      return `#${r.chain}${r.focus ? ` ${r.focus}` : ''}`
+    case 'chain.stop':
+      return `#${r.chain}${r.now ? ' now' : ''}`
+    case 'settings.chain':
+      return Object.keys(r).filter(k => k !== 'type' && k !== 'id').join(', ')
     case 'pr.merge':
       return r.url.replace(/^https:\/\/github\.com\//, '')
     case 'settings.remote':
@@ -450,6 +477,7 @@ export class Router {
       },
       ...modelsForApps(config),
       digestAt: config.digest.at,
+      ...(this.d.chains ? { chains: this.d.chains.running(), chainSettings: config.chain } : {}),
       features: this.d.mac ? [...FEATURES, 'mac'] : FEATURES,
       ...(config.remote.relay ? { relay: config.remote.relay } : {}),
     }
@@ -660,6 +688,30 @@ export class Router {
         if (!this.d.playbooks) return { ok: false, code: 'invalid', error: 'This machine has no playbooks.' }
         const ran = this.d.playbooks.run(r.playbook, { source: 'remote', allowed: s => this.guard(this.stepSpec(s, config), session.role) })
         return ran.ok ? { ok: true, text: ran.text, data: { jobs: ran.jobs.map(j => j.id) } } : { ok: false, code: 'policy', error: ran.error }
+      }
+      case 'chains':
+        return { ok: true, data: { chains: this.d.chains?.all() ?? [] } }
+      case 'chain.start':
+      case 'chain.answer':
+      case 'chain.direct':
+      case 'chain.stop': {
+        const chains = this.d.chains
+        if (!chains) return { ok: false, code: 'invalid', error: 'This machine has no chain reactions.' }
+        if (r.type === 'chain.start') {
+          return chainOutcome(await chains.start({ folder: resolve(expandHome(r.folder)), kind: r.kind, focus: r.focus, direction: r.direction, source: name, allowed: spec => this.guard(spec, session.role) }))
+        }
+        // Any device that may stop a task may stop a chain; having it build more takes a folder apps may use.
+        if (r.type === 'chain.stop') return chainOutcome(await chains.stop(r.chain, { now: r.now }))
+        const folder = chains.get(r.chain)?.folder
+        if (folder && !isAllowed(folder, roots)) return { ok: false, code: 'policy', error: 'That chain reaction works outside the folders this machine shares with apps.' }
+        return chainOutcome(r.type === 'chain.answer' ? await chains.answer(r.chain, { round: r.round, answer: r.answer, ideas: r.ideas, n: r.n }) : await chains.direct(r.chain, { focus: r.focus, direction: r.direction }))
+      }
+      case 'settings.chain': {
+        const { type: _type, id: _id, ideas, features, ...rest } = r
+        const chain = { ...config.chain, ...rest, ideas: { ...config.chain.ideas, ...ideas }, features: { ...config.chain.features, ...features } }
+        this.d.saveConfig({ ...config, chain })
+        this.d.log(`${name} changed the chain reaction settings (${auditDetail(r)})`)
+        return { ok: true, text: 'Saved.', data: chain }
       }
       case 'log': {
         if (!store.getJob(r.job)) return { ok: false, code: 'gone', error: `No task #${r.job}.` }
@@ -928,7 +980,7 @@ export class Router {
     if (job.status === 'queued' || job.status === 'running' || job.status === 'held') return { ok: false, code: 'gone', error: `#${job.id} hasn't finished.` }
     if (!isAllowed(job.projectDir, roots)) return { ok: false, code: 'policy', error: 'That task ran outside the folders this machine shares with apps.' }
     if (r.action === 'pr' && role !== 'owner') return { ok: false, code: 'forbidden', error: 'A pull request pushes the code out of this machine: that needs an owner.' }
-    const done = await settleBranch(this.d.store, this.d.git, job.id, r.action)
+    const done = await settleBranch(this.d.store, this.d.git, job.id, r.action, { chains: this.d.chains, all: r.all })
     return done.ok ? { ok: true, text: done.text } : { ok: false, code: done.code, error: done.text }
   }
 

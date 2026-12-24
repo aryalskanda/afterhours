@@ -4,8 +4,8 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { samePath, within } from '../shared/paths'
 import { BRAND } from '../shared/brand'
 import type { Config } from '../shared/config'
-import type { Approval, ExecMode, Job, JobSpec, LaunchSpec, LimitState } from '../shared/types'
-import { duration, excerpt, modeLabel, oneLine } from './format'
+import { inChain, SCOUT, type Approval, type ExecMode, type Job, type JobSpec, type LaunchSpec, type LimitState } from '../shared/types'
+import { duration, excerpt, modeLabel, oneLine, taskTitle } from './format'
 import type { Worktree } from './system'
 import { claudeArgv, sessionName, sessionSettings, type ScriptPaths } from './launch'
 import { currentLimits, fallbackModel, modelFamily, modelLimited, pickResetTime, windowsFromStatusline } from './limits'
@@ -148,7 +148,9 @@ interface Runtime {
 }
 
 /** Why a task you stopped is paused. */
-const STOPPED = 'stopped by you'
+export const STOPPED = 'stopped by you'
+/** Why a task is paused when only you can say whether Claude may work in its folder. */
+export const UNTRUSTED = 'waiting for you to trust the folder'
 /** A working task quiet for this long may be at a menu; then its screen is read this often. */
 const PROMPT_QUIET_MS = 10_000
 const PROMPT_LOOK_MS = 5000
@@ -287,6 +289,7 @@ export class Runner {
   private runtimes = new Map<number, Runtime>()
   private waiters = new Map<string, (r: Resolution) => void>()
   private limitNotified = new Set<number>()
+  private killing = new Set<number>()
   private diskFullAt = 0
   private ticking = false
   private tickStartedAt = 0
@@ -630,15 +633,18 @@ export class Runner {
       if (job.isolate && !workDir) {
         // Build on the last unmerged task's branch in this repo, so their work stacks instead of conflicting.
         const below = config.stack ? await this.stackBase(job) : null
-        let wt = below ? await this.d.git.worktree(job.projectDir, job.id, job.prompt, below.branch!) : null
+        // A chain reaction builds all its features on this one branch, so it isn't named after the first.
+        const name = inChain(job) ? 'chain reaction' : job.prompt
+        let wt = below ? await this.d.git.worktree(job.projectDir, job.id, name, below.branch!) : null
         if (below && wt) {
           this.d.store.updateJob(job.id, { stackedOn: below.id })
           this.d.log(`#${job.id}: builds on #${below.id}'s branch (${below.branch})`)
         }
-        wt ??= await this.d.git.worktree(job.projectDir, job.id, job.prompt)
+        wt ??= await this.d.git.worktree(job.projectDir, job.id, name)
         if (wt) {
           workDir = wt.dir
-          branch = wt.branch
+          // Looking for ideas leaves nothing to commit: the chain keeps the branch for what it builds.
+          branch = job.source === SCOUT ? null : wt.branch
         } else {
           this.d.log(`#${job.id}: ${job.projectDir} isn't a git repo with a commit; running in place`)
         }
@@ -664,7 +670,7 @@ export class Runner {
       sessionArgs,
       // Attachments are named in the first prompt only; a restart says "continue".
       prompt: promptOverride ?? (job.launches === 0 ? withAttachments(job.prompt, job.attachments) : job.prompt),
-      name: isNew ? sessionName(job.prompt) : undefined,
+      name: isNew ? sessionName(taskTitle(job)) : undefined,
       remoteControl: config.remoteControl,
     })
     const startHead = job.launches === 0 ? await this.d.git.head(cwd) : job.startHead
@@ -688,7 +694,8 @@ export class Runner {
       startTree,
       lastEventAt: now,
     })
-    this.d.store.setThread(job.projectDir, sessionId, now, workDir)
+    // "Continue the last chat" stays yours: a chain reaction's tasks aren't it.
+    if (!inChain(job)) this.d.store.setThread(job.projectDir, sessionId, now, workDir)
 
     const window = windowName(job.id)
     // Started again: a menu in its old window went with it.
@@ -947,7 +954,7 @@ export class Runner {
         return
       } else {
         // Never trusted for you: the task pauses, and the request stays open for when you're back.
-        if (approval && now - rt.trust.since > config.timeouts.approvalSec * 1000 && job.status !== 'held') this.hold(job, 'waiting for you to trust the folder')
+        if (approval && now - rt.trust.since > config.timeouts.approvalSec * 1000 && job.status !== 'held') this.hold(job, UNTRUSTED)
         return
       }
     }
@@ -1364,7 +1371,7 @@ export class Runner {
   private async finish(job: Job): Promise<void> {
     const now = this.d.now()
     // On its own branch, the work is committed there so the branch can be reviewed and merged.
-    if (job.branch && job.workDir) await this.d.git.commitAll(job.workDir, `${BRAND.name} #${job.id}: ${oneLine(job.prompt, 72)}`)
+    if (job.branch && job.workDir) await this.d.git.commitAll(job.workDir, `${BRAND.name} #${job.id}: ${oneLine(taskTitle(job), 72)}`)
     const diff = await this.d.git.diffStat(job.workDir ?? job.projectDir, job.startHead)
     await this.d.tmux.killWindow(windowName(job.id))
     const ending = await this.endState(job)
@@ -1414,7 +1421,7 @@ export class Runner {
         if (payload.transcript_path) patch.transcriptPath = payload.transcript_path
         if (payload.session_id && payload.session_id !== job.sessionId) {
           patch.sessionId = payload.session_id
-          this.d.store.setThread(job.projectDir, payload.session_id, now, job.workDir)
+          if (!inChain(job)) this.d.store.setThread(job.projectDir, payload.session_id, now, job.workDir)
         }
         this.d.store.updateJob(job.id, patch)
         return {}
@@ -1918,9 +1925,24 @@ export class Runner {
       return `Removed #${id} from the queue.${paused}`
     }
     if (job.status !== 'running' && job.status !== 'held') return `#${id} has already ${job.status === 'done' ? 'finished' : job.status === 'failed' ? 'failed' : 'ended'}.`
+    this.killing.add(id)
+    try {
+      return await this.end(job, o.by, paused)
+    } finally {
+      this.killing.delete(id)
+    }
+  }
+
+  /** Whether a killed task is still being taken down: its processes, and the record of where it left the files. */
+  goingDown(id: number): boolean {
+    return this.killing.has(id)
+  }
+
+  private async end(job: Job, by: string | undefined, paused: string): Promise<string> {
+    const id = job.id
     // The record first: anything still working on this task (a launch, a supervision pass) sees
     // it ended and leaves it alone.
-    this.d.store.updateJob(id, { status: 'cancelled', phase: null, holdReason: null, finishedAt: this.d.now(), error: o.by ? `Killed by ${o.by}` : 'Killed' })
+    this.d.store.updateJob(id, { status: 'cancelled', phase: null, holdReason: null, finishedAt: this.d.now(), error: by ? `Killed by ${by}` : 'Killed' })
     for (const a of this.d.store.pendingApprovals(id)) {
       this.d.store.resolveApproval(a.code, 'expired', null, this.d.now())
       this.waiters.get(a.code)?.({ status: 'expired', answer: null })
@@ -1932,7 +1954,7 @@ export class Runner {
     const pids = (pane?.pid ? await procs.tree(pane.pid).catch(() => [pane.pid!]) : []).filter(pid => pid > 1 && pid !== process.pid)
     await this.d.tmux.killWindow(window)
     const forced = await endProcesses(pids, { procs, sleep: this.d.sleep })
-    this.d.log(`#${id}: killed${o.by ? ` by ${o.by}` : ''} (${pids.length} process${pids.length === 1 ? '' : 'es'}${forced.length ? `, ${forced.length} needed SIGKILL` : ''})`)
+    this.d.log(`#${id}: killed${by ? ` by ${by}` : ''} (${pids.length} process${pids.length === 1 ? '' : 'es'}${forced.length ? `, ${forced.length} needed SIGKILL` : ''})`)
     // Where it left the files and what it used, if that comes quickly.
     const ending = job.launches > 0 ? await Promise.race([this.endState(job), (this.d.sleep ?? Bun.sleep)(3000).then(() => ({}))]) : {}
     const killed = this.d.store.updateJob(id, ending)
@@ -1940,7 +1962,7 @@ export class Runner {
     this.limitNotified.delete(id)
     // Taken from VS Code: it gets its conversation back.
     this.giveBackToVsCode(job)
-    this.d.notify({ type: 'killed', job: killed, by: o.by ?? null })
+    this.d.notify({ type: 'killed', job: killed, by: by ?? null })
     this.scheduleRepeat(killed)
     const next = this.paused ? null : this.d.store.queued()[0]
     return `Killed #${id}.${paused || (next ? ` Next up: #${next.id}.` : ' Queue empty.')}`

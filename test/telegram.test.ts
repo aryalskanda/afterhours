@@ -12,6 +12,7 @@ import { Store } from '../src/daemon/store'
 import { DEFAULT_CONFIG, type Config } from '../src/shared/config'
 import { TelegramError, type BotApi, type InlineKeyboard, type Markup, type MenuButton, type TgMessage, type TgUpdate, type TgUser } from '../src/telegram/api'
 import { COMMANDS, TelegramBridge, type TelegramOptions } from '../src/telegram/bot'
+import { Chains } from '../src/daemon/chains'
 import { Playbooks } from '../src/daemon/playbooks'
 import type { Digest } from '@afterhours/protocol'
 import { KEYS } from '../src/telegram/ui'
@@ -121,7 +122,7 @@ function choice(view: { html: string; keyboard: InlineKeyboard }, text: string |
   throw new Error(`no numbered choice ${text} in ${JSON.stringify(lines)}`)
 }
 
-function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean } = {}) {
+function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean; chains?: boolean } = {}) {
   let now = Date.UTC(2026, 9, 14, 9, 0)
   const root = makeTree()
   const home = mkdtempSync(join(tmpdir(), 'cq-tg-'))
@@ -177,8 +178,22 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
   const mac = o.mac
     ? new PowerControl({ system: o.mac, store, runner, config: () => config, saveConfig: c => (config = c), notify: n => void bridge.notify(n), now: () => now, log: () => {}, later: run => later.push(run) })
     : null
+  // A chain reaction's branch, without git: every feature is built in one pretend worktree.
+  const chains = o.chains
+    ? new Chains({
+        store,
+        runner,
+        config: () => config,
+        notify: n => void bridge.notify(n),
+        now: () => now,
+        log: () => {},
+        exists: () => true,
+        git: { head: async () => 'abc', branchOf: async () => 'afterhours/2-chain-reaction', snapshot: async () => null, dropChanges: async () => true, catchUp: async () => false, branchOff: async () => true, removeEmpty: async () => false },
+      })
+    : undefined
   bridge = new TelegramBridge({
     api,
+    chains,
     store,
     runner,
     folders,
@@ -229,6 +244,7 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
     setHolders: (h: LiveSession[]) => (holders = h),
     /** What runs a moment later (the Mac going to sleep). */
     later,
+    chains: chains!,
     config: () => config,
     say,
     sendFile,
@@ -240,7 +256,7 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
 
 type Harness = ReturnType<typeof setup>
 
-async function paired(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean } = {}): Promise<Harness> {
+async function paired(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean; chains?: boolean } = {}): Promise<Harness> {
   const h = setup(o)
   await h.bridge.start()
   await h.say(`/start ${h.bridge.status().pairCode}`)
@@ -2232,5 +2248,282 @@ describe('everything the app has, in the bot', () => {
     expect(found.html).not.toContain('changelog')
     await h.tap(button(kb(h, found.id), /^1$/), found.id)
     expect(h.api.last().html).toContain(`#${a.id} done`)
+  })
+})
+
+describe('chain reactions', () => {
+  const list = (...titles: string[]) => `IDEAS\n${titles.map((x, i) => `${i + 1}. ${x}\nWhy: ${x} <helps>\nWhat: Build ${x}`).join('\n')}`
+  /** The chain's task runs and ends well, saying `text`; then its news go out. */
+  async function done(h: Harness, text = 'Done.') {
+    const id = h.chains.running()[0]!.job!
+    h.store.updateJob(id, { status: 'running', launches: 1, workDir: '/wt/beta', ...(h.store.getJob(id)!.source === 'chain' ? { branch: 'afterhours/2-chain-reaction' } : {}) })
+    await h.chains.tick()
+    h.store.updateJob(id, { status: 'done', finishedAt: h.now(), lastMessage: text, summary: '2 files changed' })
+    await h.chains.tick()
+    await Bun.sleep(0)
+  }
+  /** A chain in beta that asks about its ideas; the message it asks in. */
+  async function asking(h: Harness, kind: 'Controlled' | 'Uncontrolled', ...titles: string[]) {
+    await h.say('/chain')
+    const card = h.api.last().id
+    if (!h.api.view(card).html.includes('Folder: <b>beta</b>')) {
+      await press(h, card, 'Folder')
+      await press(h, card, 'Find by name')
+      await h.say('beta')
+    }
+    const id = h.api.last().id
+    if (labels(h, id).some(l => l === '1')) await h.tap(choice(h.api.view(id), /^beta$/), id)
+    await press(h, id, kind)
+    await press(h, id, 'Start')
+    await done(h, list(...titles))
+    return h.api.last().id
+  }
+
+  test('/chain sets one up: folder, kind, focus, your own words; Start turns the card into the chain', async () => {
+    const h = await paired({ chains: true })
+    await h.say('/chain')
+    let card = h.api.last().id
+    expect(h.api.view(card).html).toContain('Folder: <b>pick one</b>')
+    expect(h.api.view(card).html).toContain('without an answer in 10 minutes, all of them are built')
+    await press(h, card, 'Start')
+    expect(h.api.answers.at(-1)!.text).toBe('Pick a folder first.')
+    await press(h, card, 'Folder')
+    await press(h, card, 'Find by name')
+    await h.say('beta')
+    // Typed: the card comes down to where you are, with the folders it found.
+    expect(h.api.deleted).toContain(card)
+    card = h.api.last().id
+    await h.tap(choice(h.api.view(card), /^beta$/), card)
+    await press(h, card, 'Uncontrolled')
+    expect(h.api.view(card).html).toContain('it builds the first one and asks about the next')
+    await press(h, card, 'UI')
+    await press(h, card, 'In your own words')
+    await h.say('calmer <colours>')
+    card = h.api.last().id
+    expect(h.api.view(card).html).toContain('Look for: <b>ui</b>, and in your words: “calmer &lt;colours&gt;”')
+    expect(labels(h, card)).toEqual(expect.arrayContaining(['✓ Uncontrolled', '✓ UI', 'Change your words', 'Remove them']))
+    await press(h, card, 'Start')
+    const c = h.chains.running()[0]!
+    expect(c).toMatchObject({ kind: 'uncontrolled', focus: 'ui', direction: 'calmer <colours>', stage: 'finding' })
+    expect(c.folder).toEndWith('beta')
+    expect(h.api.view(card).html).toContain(`#${c.job} looks for ideas (ui).`)
+    expect(labels(h, card)).toEqual(['What to look for', 'Stop'])
+    // /chain shows the one under way; only that message has buttons from here on.
+    await h.say('/chain')
+    expect(h.api.last().html).toContain('uncontrolled chain reaction')
+    expect(kb(h, card)).toEqual([])
+    // The next card starts from the same choices, without the words that were for that one.
+    await h.chains.stop(c.id, { now: true })
+    await h.say('/chain')
+    expect(h.api.last().html).toContain('Look for: <b>ui</b>')
+    expect(h.api.last().html).not.toContain('calmer')
+  })
+
+  test('the list: numbers tick, Start the picked builds those; its tasks send nothing themselves', async () => {
+    const h = await paired({ chains: true })
+    const ask = await asking(h, 'Controlled', 'Dark mode', 'Search', 'Export')
+    const html = h.api.view(ask).html
+    expect(html).toContain('<b>3 ideas. Which ones?</b>')
+    expect(html).toContain('<b>1.</b> <b>Dark mode</b>\nDark mode &lt;helps&gt;\n<blockquote expandable>Build Dark mode</blockquote>')
+    expect(html).toContain('Without an answer they’re all built at')
+    expect(h.api.last().silent).toBeFalsy()
+    expect(labels(h, ask)).toEqual(['1', '2', '3', 'Start all', 'Start the picked', 'Other ideas', 'Stop'])
+    await press(h, ask, 'Start the picked')
+    expect(h.api.answers.at(-1)!.text).toBe('Tap the numbers you want first.')
+    await press(h, ask, '3')
+    await press(h, ask, '1')
+    await press(h, ask, '2')
+    await press(h, ask, '2')
+    expect(labels(h, ask)).toEqual(expect.arrayContaining(['✓ 1', '2', '✓ 3', 'Start the picked (2)']))
+    const before = h.api.sent.length
+    await press(h, ask, 'Start the picked (2)')
+    expect(h.api.answers.at(-1)!.text).toBe('Building 2, one after another, starting with 1. Dark mode.')
+    const c = h.chains.running()[0]!
+    expect(c.ideas.map(i => i.state)).toEqual(['building', 'skipped', 'picked'])
+    expect(h.api.view(ask).html).toContain(`<b>Now:</b> 1. Dark mode (#${c.job})`)
+    expect(h.api.view(ask).html).toContain('<b>Then:</b> 3. Export')
+    // Its task starts: a chain's tasks have no card or message of their own.
+    await h.runner.tick()
+    await Bun.sleep(0)
+    expect(h.api.sent).toHaveLength(before)
+    await h.say('/queue')
+    expect(h.api.last().html).toContain('“Dark mode”')
+    await done(h)
+    const step = h.api.last()
+    expect(step.silent).toBe(true)
+    expect(step.html).toContain('✅ 1. Dark mode is done (2 files changed).')
+    expect(step.html).toContain('<b>Now:</b> 3. Export')
+    expect(kb(h, ask)).toEqual([])
+    await done(h)
+    const end = h.api.last()
+    expect(end.html).toContain('beta: the controlled chain reaction is over')
+    expect(end.html).toContain('2 built, 1 left out. Everything you wanted from the list is done.')
+    expect(end.html).toContain('✅ Dark mode · #2\n✅ Export · #3')
+    expect(labels(h, end.id)).toEqual(['Merge all 2', 'Pull request', 'Throw them all away', 'New chain reaction'])
+  })
+
+  test('answered in an app, or stopped there: the message in the chat says so and loses those buttons', async () => {
+    const h = await paired({ chains: true })
+    const ask = await asking(h, 'Controlled', 'Dark mode', 'Search')
+    await h.chains.answer(1, { round: 1, answer: 'pick', ideas: [2] })
+    await h.bridge.tick()
+    expect(h.api.view(ask).html).toContain('<b>Now:</b> 2. Search')
+    expect(labels(h, ask)).toEqual(['Stop'])
+    const edits = h.api.edits.length
+    await h.bridge.tick()
+    expect(h.api.edits).toHaveLength(edits)
+    // A tap on what it showed before says so instead of doing something else.
+    await h.tap('ch:t:1:1:2', ask)
+    expect(h.api.answers.at(-1)!.text).toBe('That list has moved on.')
+    await h.tap('ch:a:1:4', ask)
+    expect(h.api.answers.at(-1)!.text).toBe('That list is from an earlier round: it has moved on.')
+    await h.chains.stop(1, { now: true })
+    await h.bridge.tick()
+    expect(h.api.view(ask).html).toContain('is over')
+    expect(labels(h, ask)).toEqual(['New chain reaction'])
+  })
+
+  test('nobody answers an uncontrolled one: it asks about each next one, to go ahead, skip, or pick from the list', async () => {
+    const h = await paired({ chains: true })
+    const ask = await asking(h, 'Uncontrolled', 'Dark mode', 'Search', 'Export')
+    expect(h.api.view(ask).html).toContain('Without an answer the first is built at')
+    h.advance(10 * 60_000)
+    await h.chains.tick()
+    await Bun.sleep(0)
+    let msg = h.api.last()
+    expect(msg.id).not.toBe(ask)
+    expect(kb(h, ask)).toEqual([])
+    expect(msg.silent).toBe(false)
+    expect(msg.html).toContain('No answer, so it goes ahead.\n<b>Now:</b> 1. Dark mode')
+    expect(msg.html).toContain('<b>Next:</b> 2. Search\n<blockquote>Search &lt;helps&gt;</blockquote>\n<i>Without an answer it’s built too at')
+    expect(labels(h, msg.id)).toEqual(['Go ahead', 'Skip it', 'Pick from the list', 'What to look for', 'Stop'])
+    await press(h, msg.id, 'Skip it')
+    expect(h.api.view(msg.id).html).toContain('<b>Next:</b> 3. Export')
+    await press(h, msg.id, 'Go ahead')
+    expect(h.api.answers.at(-1)!.text).toBe('3. Export is next.')
+    expect(h.api.view(msg.id).html).toContain('<b>Then:</b> 3. Export')
+    // Once its time is up while the one before is still being built, it says when it comes.
+    await done(h)
+    await done(h, 'ok')
+    expect(h.chains.running()[0]).toMatchObject({ stage: 'finding', round: 2 })
+    await done(h, list('Filters', 'Sorting', 'Tags'))
+    h.advance(10 * 60_000)
+    await h.chains.tick()
+    await Bun.sleep(0)
+    msg = h.api.last()
+    h.advance(11 * 60_000)
+    await h.bridge.tick()
+    expect(h.api.view(msg.id).html).toContain('Without an answer it’s built too after this one.')
+    await press(h, msg.id, 'Pick from the list')
+    expect(labels(h, msg.id)).toEqual(['2', '3', 'Start all', 'Start the picked', 'Other ideas', 'Back', 'Stop'])
+    await press(h, msg.id, '3')
+    await press(h, msg.id, 'Start the picked (1)')
+    expect(h.api.answers.at(-1)!.text).toBe('After this one: 3. Tags.')
+  })
+
+  test('Stop asks how; what to look for changes while it runs', async () => {
+    const h = await paired({ chains: true })
+    const ask = await asking(h, 'Uncontrolled', 'Dark mode', 'Search')
+    await press(h, ask, 'Start all')
+    await press(h, ask, 'What to look for')
+    await press(h, ask, 'Speed')
+    expect(h.api.answers.at(-1)!.text).toBe('Changed, from the next list of ideas on.')
+    expect(labels(h, ask)).toContain('✓ Speed')
+    await press(h, ask, 'In your own words')
+    await h.say('start-up time')
+    expect(h.chains.running()[0]).toMatchObject({ focus: 'speed', direction: 'start-up time' })
+    const now = h.api.last().id
+    expect(h.api.view(now).html).toContain('Changed, from the next list of ideas on.')
+    await press(h, now, 'Stop')
+    expect(h.api.view(now).html).toContain('Now drops what this one hasn’t finished; the ones before stay.')
+    await press(h, now, 'Never mind')
+    expect(labels(h, now)).toEqual(['What to look for', 'Stop'])
+    await press(h, now, 'Stop')
+    await press(h, now, 'After this one')
+    expect(h.api.answers.at(-1)!.text).toBe('It stops once 1. Dark mode is done.')
+    expect(h.api.view(now).html).toContain('<i>It stops once this one is done.</i>')
+    await press(h, now, 'Stop')
+    expect(labels(h, now)).toEqual(['Stop now', 'Never mind'])
+    await press(h, now, 'Stop now')
+    expect(h.api.answers.at(-1)!.text).toBe('Stopped.')
+    expect(h.chains.running()).toEqual([])
+    expect(h.api.view(now).html).toContain('2 left out. You stopped it.')
+    // Typed works too, as in the terminal.
+    await h.say('/chain stop')
+    expect(h.api.last().html).toBe('No chain reaction is under way.')
+  })
+
+  test('merged: the last message says where it went, and its buttons go', async () => {
+    const settled: string[] = []
+    const git = { mergeBranch: async () => (settled.push('merge'), { ok: true, text: 'Merged into main.' }), discardBranch: async () => (settled.push('discard'), { ok: true, text: 'Gone.' }), pullRequest: async () => ({ ok: true, text: 'https://x', url: 'https://x' }) } as unknown as BranchGit
+    const h = await paired({ chains: true, git })
+    const ask = await asking(h, 'Controlled', 'Dark mode', 'Search')
+    await press(h, ask, 'Start all')
+    await done(h)
+    await done(h)
+    const end = h.api.last().id
+    // Throwing them away asks twice, and says how many go.
+    await press(h, end, 'Throw them all away')
+    expect(settled).toEqual([])
+    expect(labels(h, end)).toContain('Yes, all 2')
+    await press(h, end, 'Merge all 2')
+    expect(settled).toEqual(['merge'])
+    await h.bridge.tick()
+    expect(labels(h, end)).toEqual(['New chain reaction'])
+    // A task of it, opened from Tasks, leads to the chain rather than to a branch of its own.
+    await h.tap('j:2:open', end)
+    expect(labels(h, h.api.last().id)).toContain('Its chain reaction')
+  })
+
+  test('Settings → Chain reactions: each button opens its choices; one set for every chain', async () => {
+    const h = await paired({ chains: true })
+    await h.say('/settings')
+    const id = h.api.last().id
+    await press(h, id, 'Chain reactions')
+    expect(h.api.view(id).html).toContain('Wait: <b>10 minutes</b> for your answer')
+    expect(h.api.view(id).html).toContain('Features: <b>plan first</b>, and the plan is approved by itself. With your task defaults')
+    expect(labels(h, id)).toEqual(['Wait', 'Features', 'Ideas', 'New chain reaction', 'Back'])
+    await press(h, id, 'Wait')
+    expect(labels(h, id)).toContain('✓ 10 min')
+    await press(h, id, 'Don’t wait')
+    expect(h.config().chain.wait).toBe(0)
+    expect(h.api.view(id).html).toContain('it doesn’t ask')
+    await press(h, id, 'Features')
+    await press(h, id, 'Auto')
+    await press(h, id, 'Haiku')
+    await press(h, id, 'Low')
+    expect(h.config().chain).toMatchObject({ build: 'auto', features: { model: 'haiku', effort: 'low' }, ideas: { model: null, effort: null } })
+    await press(h, id, 'Default model')
+    expect(h.config().chain.features).toEqual({ model: null, effort: 'low' })
+    await press(h, id, 'Ideas')
+    await press(h, id, 'Auto: try the app')
+    await press(h, id, '5 at most')
+    expect(h.config().chain).toMatchObject({ scout: 'auto', count: 5 })
+    await press(h, id, 'Ideas')
+    expect(labels(h, id)).toEqual(['Wait', 'Features', 'Ideas', 'New chain reaction', 'Back'])
+  })
+
+  test('Status names it, with a button; a long list keeps every idea in one message, and In full sends the rest', async () => {
+    const h = await paired({ chains: true })
+    const long = `IDEAS\n${Array.from({ length: 12 }, (_, i) => `${i + 1}. Idea number ${i + 1}\nWhy: ${'It saves everyone a lot of time. '.repeat(12)}\nWhat: ${'Build it with care. '.repeat(40)}`).join('\n')}`
+    await h.say('/chain')
+    let card = h.api.last().id
+    await press(h, card, 'Folder')
+    await press(h, card, 'Find by name')
+    await h.say('beta')
+    card = h.api.last().id
+    await h.tap(choice(h.api.view(card), /^beta$/), card)
+    await press(h, card, 'Start')
+    await done(h, long)
+    const ask = h.api.last()
+    expect(ask.html.length).toBeLessThan(4096)
+    for (let i = 1; i <= 12; i++) expect(ask.html).toContain(`Idea number ${i}<`)
+    await press(h, ask.id, 'In full')
+    expect(h.api.documents.at(-1)).toMatchObject({ filename: 'ideas-1-1.md', content: expect.stringContaining('**12. Idea number 12**') })
+    await h.say('/status')
+    const status = h.api.last().id
+    expect(h.api.view(status).html).toContain('<b>Chain reactions</b>\nbeta: 12 ideas to pick from')
+    await press(h, status, 'Pick for beta')
+    expect(h.api.last().html).toContain('12 ideas. Which ones?')
   })
 })

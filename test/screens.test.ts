@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { planFromScreen } from '../src/daemon/runner'
 import { addDirDialog, choosePlanOption, exitSelected, feedbackOption, matchOption, menuDialog, planDialog, themeDialog, trustDialog } from '../src/daemon/screens'
-import { ADD_DIR_SCREEN, ADD_DIR_SCREEN_357, API_KEY_SCREEN, CHROME_SCREEN, CONTINUE_SCREEN, NUMBERED_SCREEN, PERMISSION_SCREEN, PLAN_SCREEN, THEME_SCREEN, TRUST_SCREEN, TRUST_SCREEN_YES } from './fixtures'
+import { ADD_DIR_SCREEN, ADD_DIR_SCREEN_357, API_KEY_SCREEN, CHROME_SCREEN, CONTINUE_SCREEN, NUMBERED_SCREEN, PERMISSION_SCREEN, PLAN_SCREEN, THEME_SCREEN, TRUST_REPO_SCREEN, TRUST_REPO_SCREEN_YES, TRUST_SCREEN, TRUST_SCREEN_YES } from './fixtures'
 
 describe('trust dialog', () => {
   test('detected with focus on "No, exit"', () => {
@@ -10,6 +10,18 @@ describe('trust dialog', () => {
 
   test('after Down the yes option is focused', () => {
     expect(trustDialog(TRUST_SCREEN_YES)).toEqual({ present: true, yesFocused: true })
+  })
+
+  test('in a new worktree it is the repository it asks about', () => {
+    expect(trustDialog(TRUST_REPO_SCREEN)).toEqual({ present: true, yesFocused: false })
+    expect(trustDialog(TRUST_REPO_SCREEN_YES)).toEqual({ present: true, yesFocused: true })
+    expect(trustDialog(TRUST_REPO_SCREEN_YES.replace('this repository\n enter', 'this folder and its repository\n enter'))).toEqual({ present: true, yesFocused: true })
+  })
+
+  test('the one that takes in the home folder too is a menu like any other: never answered for you', () => {
+    const wider = TRUST_REPO_SCREEN.replace('Trust this repository?', 'Trust this repository and your home folder?').replace('I trust this repository', 'I trust this repository and my home folder')
+    expect(trustDialog(wider)).toEqual({ present: false, yesFocused: false })
+    expect(menuDialog(wider)).toMatchObject({ title: 'Trust this repository and your home folder?', fallback: null })
   })
 
   test('not on other screens', () => {

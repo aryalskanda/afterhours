@@ -3,9 +3,9 @@ import { BRAND } from '../shared/brand'
 import { existsSync, statSync } from 'node:fs'
 import { codeRoots, type Config } from '../shared/config'
 import { within as inside } from '../shared/paths'
-import type { Approval, Effort, Job, JobSpec } from '../shared/types'
+import { inChain, type Approval, type Effort, type Job, type JobSpec } from '../shared/types'
 import { continueSpec, type ChatSource } from '../daemon/chats'
-import { parseQueueText, type CommandContext } from '../daemon/commands'
+import { parseQueueText, runCommand, type CommandContext } from '../daemon/commands'
 import { offeredModels } from '../daemon/models'
 import { listChildren, parentWithin, relativeToRoots, type FolderMap } from '../daemon/folders'
 import { browse, browseLabel, canChoose, startNear, THIS_PC, type BrowseEnv } from '../daemon/browse'
@@ -15,11 +15,12 @@ import { formatClock } from '../daemon/limits'
 import { parseClockTime } from '../daemon/digest'
 import { taskLogLines } from '../daemon/tasklog'
 import { parseSteps, type Playbook, type Playbooks } from '../daemon/playbooks'
-import type { Digest, DigestPr } from '@afterhours/protocol'
+import type { ChainFocus, ChainInfo, ChainSettings, Digest, DigestPr } from '@afterhours/protocol'
+import type { Chains } from '../daemon/chains'
 import { settleBranch, stackBelow, type BranchGit } from '../daemon/branches'
 import type { AuthStatus, SwitchState } from '../daemon/account'
 import type { PowerControl } from '../daemon/power'
-import { describeAnswers, promptOf, type Notice, type Question, type QuestionAnswer } from '../daemon/notify'
+import { describeAnswers, promptOf, toldByChain, type Notice, type Question, type QuestionAnswer } from '../daemon/notify'
 import type { Runner } from '../daemon/runner'
 import { MAX_UPLOAD_BYTES, saveUpload, withAttachments } from '../daemon/uploads'
 import type { Store } from '../daemon/store'
@@ -44,6 +45,8 @@ export interface TelegramOptions {
   logPath?: string
   /** Prompts saved under a name and queued together (/playbooks, /playbook). */
   playbooks?: Playbooks
+  /** Features found, picked and built one after another (/chain). */
+  chains?: Chains
   /** The daily digest: built on request (/today), and its pull requests merged from a button. */
   digest?: {
     build(): Promise<Digest>
@@ -92,12 +95,29 @@ type Pending =
   | { kind: 'logincode' }
   /** Settings → Today digest → Other time: the time you type. */
   | { kind: 'digesttime' }
+  /** A chain reaction: what to look for in your own words (for the one under way, or the card), or a folder's name. */
+  | { kind: 'chainwords'; chain?: number }
+  | { kind: 'chainfolder' }
   /** An answer you type: to one question of a set (`step`), or to all of them. */
   | { kind: 'answer'; code: string; step?: number }
   | { kind: 'changes'; code: string }
   | { kind: 'followup'; jobId: number }
   /** What you type next goes into this running task (the latest one when no number). */
   | { kind: 'say'; job?: number }
+
+/** The last message about a chain reaction. Only that one has buttons, and it's kept true to what the chain does. */
+interface ChainMessage {
+  messageId: number
+  /** What it was drawn from; when that changes, it's drawn again. */
+  shown: string
+  news: string[]
+  open: ui.ChainOpen
+}
+
+/** What a chain's message depends on. */
+function chainState(c: ChainInfo, now: number): string {
+  return JSON.stringify([c.stage, c.stopping, c.round, c.job, c.focus, c.direction, c.ask?.kind, c.ask?.n, c.ask?.until, c.ask ? c.ask.until !== null && c.ask.until <= now : null, c.ideas.map(i => i.state), c.open, c.outcome])
+}
 
 /** The chat you're inside (Chats → Write here): what you type goes into it. */
 interface Focus {
@@ -126,6 +146,7 @@ export const COMMANDS = [
   { command: 'settings', description: 'Notifications, tasks at once, other chats' },
   { command: 'account', description: 'The Claude account on this computer, and switching it' },
   { command: 'today', description: 'Today: done, failed, waiting on you, open PRs, usage left' },
+  { command: 'chain', description: 'Claude finds features to add, you pick, it builds them' },
   { command: 'playbooks', description: 'Saved lists of prompts, queued one after another' },
   { command: 'kill', description: 'End the running task now, and what it started' },
   { command: 'finish', description: 'End a task that has answered but waits on background commands' },
@@ -220,6 +241,8 @@ export class TelegramBridge {
   private cards = new Map<number, { messageId: number; card: ui.Card }>()
   /** The pull requests each digest message listed (by message), for its Merge buttons. */
   private digests = new Map<number, DigestPr[]>()
+  /** The card a chain reaction is set up on: what you type for it moves it down to where you are. */
+  private chainCardAt: number | null = null
   /** The message holding each request's buttons, by code, to tidy up once it's settled anywhere. */
   private requests = new Map<string, number>()
   /** Messages showing Status, a screen, or this computer, refreshed in place. */
@@ -475,6 +498,9 @@ export class TelegramBridge {
   async notify(notice: Notice): Promise<void> {
     const chat = this.owner
     if (chat === null || !this.running) return
+    // A chain reaction says what became of its tasks, in one message a feature.
+    if (toldByChain(notice)) return
+    if (notice.type === 'chain') return this.chainNews(chat, notice)
     const ctx = this.noticeContext()
     // A plan approved for you goes on the task's card rather than in a message of its own.
     if (notice.type === 'plan_approved') {
@@ -569,6 +595,7 @@ export class TelegramBridge {
         this.cards.delete(jobId)
         if (job) await this.edit(chat, c.messageId, ui.taskCard(job, c.card, this.uiContext())).catch(err => this.o.log(`telegram: couldn't close #${jobId}'s card: ${errorText(err)}`))
       }
+      await this.tidyChains(chat)
     } finally {
       this.ticking = false
     }
@@ -899,6 +926,8 @@ export class TelegramBridge {
         return this.showAccount(chat)
       case 'today':
         return this.showDigest(chat)
+      case 'chain':
+        return this.onChain(chat, text)
       case 'playbooks':
         return this.showPlaybooks(chat)
       case 'playbook':
@@ -1001,6 +1030,17 @@ export class TelegramBridge {
         await this.send(chat, ui.digestSettingsView(at))
         return
       }
+      case 'chainwords': {
+        const c = p.chain === undefined ? null : (this.o.chains?.get(p.chain) ?? null)
+        if (c && c.stage !== 'ended') {
+          const r = await this.o.chains!.direct(c.id, { direction: text })
+          return this.showChain(chat, this.o.chains!.get(c.id) ?? c, { news: [ui.esc(r.text)] })
+        }
+        this.setChainDraft({ direction: text })
+        return this.showChainCard(chat)
+      }
+      case 'chainfolder':
+        return this.showChainCard(chat, undefined, text)
       case 'logincode': {
         const acct = this.o.account
         if (!acct) return
@@ -1439,6 +1479,7 @@ export class TelegramBridge {
       approvals: this.o.store.pendingApprovals(),
       queued: this.o.store.queued(),
       paused: this.o.runner.paused,
+      chains: this.o.chains?.running(),
       limits: this.o.runner.limits(),
     }
   }
@@ -1673,6 +1714,9 @@ export class TelegramBridge {
         case 'pb':
           toast = await this.onPlaybookButton(chat, q.message, parts[0]!, parts[1])
           break
+        case 'ch':
+          toast = await this.onChainButton(chat, q.message, parts[0]!, parts.slice(1))
+          break
       }
     } catch (err) {
       toast = 'Something went wrong.'
@@ -1707,6 +1751,264 @@ export class TelegramBridge {
       return 'Deleted.'
     }
     return undefined
+  }
+
+  // --- chain reactions ----------------------------------------------------------------
+
+  /** /chain: the one under way, or a card for a new one. Words after it are what the new one looks for; stop, or pick 1 3, answer. */
+  private async onChain(chat: number, text: string): Promise<void> {
+    const chains = this.o.chains
+    if (!chains) return void (await this.sendText(chat, 'Chain reactions aren’t available here.'))
+    const words = text.replace(/^\/chain(?:@\S+)?\s*/i, '').trim()
+    if (/^(?:#?\d+\s+)?(?:stop(?:\s+now)?|all|go|more|skip(?:\s+\d+)?|pick(?:[\s,]+\d+)+)$/i.test(words)) {
+      return void (await this.sendText(chat, (await runCommand(`chain ${words}`, { ...this.o.commandContext(), chains, source: 'remote' })) ?? ''))
+    }
+    const running = chains.running()
+    if (!words && running.length === 1) return this.showChain(chat, running[0]!)
+    if (!words && running.length > 1) return void (await this.send(chat, ui.chainPickerView(running, this.noticeContext())))
+    if (words) this.setChainDraft({ direction: words })
+    await this.showChainCard(chat)
+  }
+
+  /** What the next chain reaction starts with: your last choices. */
+  private chainDraft(): ui.ChainDraft {
+    const last = this.o.store.kvGet<Partial<ui.ChainDraft>>('telegram.chain') ?? {}
+    const folder = [last.folder, this.choices().folder].find((p): p is string => typeof p === 'string' && existsSync(p)) ?? null
+    return { folder, kind: last.kind ?? 'controlled', focus: last.focus ?? 'any', direction: last.direction ?? '' }
+  }
+
+  private setChainDraft(patch: Partial<ui.ChainDraft>): void {
+    this.o.store.kvSet('telegram.chain', { ...this.chainDraft(), ...patch })
+  }
+
+  /** The card for a new one, in the message you tapped or down here; `find`: its folders open, by name or (null) the recent ones. */
+  private async showChainCard(chat: number, at?: number, find?: string | null): Promise<void> {
+    const folders = find === undefined ? undefined : { query: find, paths: find === null ? this.recent() : (await this.o.folders.search(find, this.recent(), 8)).map(h => h.path) }
+    const view = ui.chainCard(this.chainDraft(), this.o.config().chain.wait, this.uiContext(), folders)
+    const old = this.chainCardAt
+    if (at !== undefined) await this.edit(chat, at, view)
+    this.chainCardAt = at ?? (await this.send(chat, view)).message_id
+    if (old !== null && old !== this.chainCardAt) await this.drop(chat, old)
+  }
+
+  private chainMessages(): Record<string, ChainMessage> {
+    return this.o.store.kvGet<Record<string, ChainMessage>>('telegram.chains') ?? {}
+  }
+
+  /** Keeps which message is a chain's, until there's nothing left to do with it. */
+  private keepChain(c: ChainInfo, m: Omit<ChainMessage, 'shown'>): void {
+    const all = this.chainMessages()
+    if (c.stage === 'ended' && c.open === 0) delete all[c.id]
+    else all[c.id] = { ...m, shown: chainState(c, this.o.now()) }
+    this.o.store.kvSet('telegram.chains', all)
+  }
+
+  /** Only a chain's last message has buttons. */
+  private async unbutton(chat: number, messageId: number): Promise<void> {
+    this.sent.delete(messageId)
+    await this.o.api.editMessageReplyMarkup(chat, messageId, []).catch(() => {})
+  }
+
+  /** Shows a chain as it is now, in the message you tapped (`at`) or a new one. */
+  private async showChain(chat: number, c: ChainInfo, o: { at?: number; open?: ui.ChainOpen; news?: string[] } = {}): Promise<void> {
+    const before = this.chainMessages()[c.id]
+    const news = o.news ?? (before && before.messageId === o.at ? before.news : [])
+    const open = o.open ?? { picked: [] }
+    const view = ui.chainView(c, open, this.noticeContext(), news)
+    if (o.at !== undefined) await this.edit(chat, o.at, view)
+    const messageId = o.at ?? (await this.send(chat, view)).message_id
+    this.keepChain(c, { messageId, news, open })
+    if (before && before.messageId !== messageId) await this.unbutton(chat, before.messageId)
+  }
+
+  /** A chain found ideas, moved on, or is over: a new message, and the one before loses its buttons. */
+  private async chainNews(chat: number, n: Extract<Notice, { type: 'chain' }>): Promise<void> {
+    const c = this.o.chains?.get(n.chain.id) ?? n.chain
+    const before = this.chainMessages()[c.id]
+    // It's about to be the old one: it isn't drawn again while the new one is on its way.
+    if (before) this.keepChain(c, before)
+    const view = ui.chainNewsView({ ...n, chain: c }, this.noticeContext())
+    const msg = await this.deliver(chat, view)
+    if (!msg) return
+    this.keepChain(c, { messageId: msg.message_id, news: ui.chainNewsLines(n), open: { picked: [] } })
+    if (before && before.messageId !== msg.message_id) await this.unbutton(chat, before.messageId)
+  }
+
+  /** Answered in an app or the terminal, stopped, merged: the chain's message says so too. */
+  private async tidyChains(chat: number): Promise<void> {
+    const chains = this.o.chains
+    if (!chains) return
+    for (const [id, m] of Object.entries(this.chainMessages())) {
+      const c = chains.get(Number(id))
+      if (c && chainState(c, this.o.now()) === m.shown) continue
+      if (!c) {
+        const { [id]: _gone, ...rest } = this.chainMessages()
+        this.o.store.kvSet('telegram.chains', rest)
+        continue
+      }
+      const open = { picked: m.open.picked }
+      this.keepChain(c, { ...m, open })
+      await this.edit(chat, m.messageId, ui.chainView(c, open, this.noticeContext(), c.stage === 'ended' ? [] : m.news)).catch(err => this.o.log(`telegram: couldn't bring chain ${id}'s message up to date: ${errorText(err)}`))
+    }
+  }
+
+  /**
+   * ch:new · ch:k|f|d|ds|w|wx|set|go   the card for a new one: kind, focus, folder (find it), your words, settings, start
+   * ch:v|s:<id>                        a chain in a new message, or again in this one
+   * ch:t|p|a|m|g|n|l|i:<id>:<round>…   tick an idea, start the picked, all, other ideas, go ahead, skip, the list, in full
+   * ch:x|xa|xn:<id>                    stop: how, after this one, now
+   * ch:o|ow|oz:<id>[:<focus>]          what to look for: the focus, your words, without them
+   */
+  private async onChainButton(chat: number, message: TgMessage | undefined, op: string, args: string[]): Promise<string | undefined> {
+    const chains = this.o.chains
+    if (!chains) return 'Not here.'
+    const at = message?.message_id
+    const card = async (patch: Partial<ui.ChainDraft>) => {
+      this.setChainDraft(patch)
+      await this.showChainCard(chat, at)
+    }
+    switch (op) {
+      case 'new':
+        this.chainCardAt = null
+        await this.showChainCard(chat)
+        return
+      case 'k':
+        await card({ kind: args[0] === 'u' ? 'uncontrolled' : 'controlled' })
+        return
+      case 'f':
+        await card({ focus: args[0] as ChainFocus })
+        return
+      case 'd': {
+        if (args[0] === undefined) return void (await this.showChainCard(chat, at, null))
+        const folder = this.state.folderPath(Number(args[0]))
+        if (!folder || !existsSync(folder)) return 'That folder is gone.'
+        await card({ folder })
+        return
+      }
+      case 'dx':
+        await this.showChainCard(chat, at)
+        return
+      case 'ds':
+        this.setPending({ kind: 'chainfolder' })
+        await this.ask(chat, 'Send the folder’s name, or a part of it.', 'A folder')
+        return 'Waiting for the name.'
+      case 'w':
+        this.setPending({ kind: 'chainwords' })
+        await this.ask(chat, 'What should it look for? For example: make the checkout quicker to use.', 'What to look for')
+        return 'Waiting for your words.'
+      case 'wx':
+        await card({ direction: '' })
+        return
+      case 'set':
+        await this.send(chat, this.chainSettings(null))
+        return
+      case 'go': {
+        const d = this.chainDraft()
+        if (!d.folder) return 'Pick a folder first.'
+        const r = await chains.start({ folder: d.folder, kind: d.kind, focus: d.focus, direction: d.direction, source: 'telegram' })
+        if (!r.ok) return r.text
+        // Your words were for this one; the rest is where the next one starts from.
+        this.setChainDraft({ ...d, direction: '' })
+        this.chainCardAt = null
+        await this.showChain(chat, r.chain, { at })
+        return 'Started.'
+      }
+    }
+
+    const c = chains.get(Number(args[0]))
+    if (!c) return 'That chain reaction is gone.'
+    const show = (open?: ui.ChainOpen) => this.showChain(chat, chains.get(c.id) ?? c, { at, open })
+    const kept = this.chainMessages()[c.id]
+    // Ticks belong to the message they're on.
+    const picked = kept && kept.messageId === at ? kept.open.picked : []
+    const current = Number(args[1]) === c.round && c.stage !== 'finding' && c.stage !== 'ended'
+    switch (op) {
+      case 'v':
+        await this.showChain(chat, c)
+        return
+      case 's':
+        await show()
+        return
+      case 't': {
+        const idea = c.ideas.find(i => i.n === Number(args[2]))
+        if (!current || !idea || idea.job !== null) {
+          await show()
+          return 'That list has moved on.'
+        }
+        const had = picked.includes(idea.n)
+        await show({ ...kept?.open, picked: had ? picked.filter(n => n !== idea.n) : [...picked, idea.n].sort((a, b) => a - b) })
+        return `${had ? 'Unticked' : 'Ticked'} ${idea.n}. ${idea.title}`
+      }
+      case 'l':
+        await show({ picked, list: current })
+        return current ? 'Tap the numbers you want.' : 'That list has moved on.'
+      case 'i':
+        await this.send(chat, ui.chainIdeasView(c, this.noticeContext()))
+        return
+      case 'p':
+      case 'a':
+      case 'm':
+      case 'g':
+      case 'n': {
+        if (op === 'p' && current && picked.length === 0) return 'Tap the numbers you want first.'
+        const answer = ({ p: 'pick', a: 'all', m: 'more', g: 'go', n: 'skip' } as const)[op]
+        const r = await chains.answer(c.id, { round: Number(args[1]), answer, ideas: picked, n: Number(args[2]) })
+        await show()
+        return r.text
+      }
+      case 'x':
+        if (c.stage === 'ended') {
+          await show()
+          return 'It’s over already.'
+        }
+        await show({ picked, stop: true })
+        return
+      case 'xa':
+      case 'xn': {
+        const r = await chains.stop(c.id, { now: op === 'xn' })
+        await show()
+        return r.text
+      }
+      case 'o':
+      case 'oz': {
+        const r = op === 'oz' ? await chains.direct(c.id, { direction: '' }) : args[1] ? await chains.direct(c.id, { focus: args[1] as ChainFocus }) : null
+        if (at !== undefined && c.stage !== 'ended') await this.edit(chat, at, ui.chainFocusView(chains.get(c.id) ?? c, this.noticeContext()))
+        else await show()
+        return r?.text
+      }
+      case 'ow':
+        this.setPending({ kind: 'chainwords', chain: c.id })
+        await this.ask(chat, 'What should it look for from now on?', 'What to look for')
+        return 'Waiting for your words.'
+    }
+    return undefined
+  }
+
+  /** Settings → Chain reactions, with one of its tabs open. */
+  private chainSettings(tab: ui.ChainTab | null): ui.View {
+    const config = this.o.config()
+    return ui.chainSettingsView(config.chain, tab, { models: offeredModels(config), model: config.defaults.model, effort: config.defaults.effort })
+  }
+
+  /** A choice on that screen, saved: what it is, its value, and the tab it's on. */
+  private setChainSetting(what: string, value: string): ui.ChainTab | null {
+    const config = this.o.config()
+    const s = config.chain
+    const some = value === '-' ? null : value
+    const change = {
+      w: ['w', { wait: Number(value) }],
+      b: ['f', { build: value as ChainSettings['build'] }],
+      fm: ['f', { features: { ...s.features, model: some } }],
+      fe: ['f', { features: { ...s.features, effort: some as Effort | null } }],
+      s: ['i', { scout: value as ChainSettings['scout'] }],
+      n: ['i', { count: Number(value) }],
+      im: ['i', { ideas: { ...s.ideas, model: some } }],
+      ie: ['i', { ideas: { ...s.ideas, effort: some as Effort | null } }],
+    }[what] as [ui.ChainTab, Partial<ChainSettings>] | undefined
+    if (!change) return null
+    this.o.saveConfig({ ...config, chain: { ...s, ...change[1] } })
+    this.o.log(`chain reactions: ${what} is ${value} (from Telegram)`)
+    return change[0]
   }
 
   /** A digest's Retry (dg:r:<job>) and Merge (dg:m:<n>, the n-th pull request it listed; tapped twice). */
@@ -2041,9 +2343,13 @@ export class TelegramBridge {
         const git = this.o.git
         if (!git) return `Not here: settle the branch on the ${this.word}.`
         // Throwing a branch away, and a pull request (which pushes it out of this computer), ask twice.
-        if (op === 'discard' && !(await this.secondTap(chat, message, 'Yes, discard'))) return `Tap again to throw away #${id}'s branch.`
+        // The features of a chain reaction share one branch, so they go together.
+        const together = inChain(job) ? this.o.store.onBranch(job).filter(inChain).length : 1
+        if (op === 'discard' && !(await this.secondTap(chat, message, together > 1 ? `Yes, all ${together}` : 'Yes, discard'))) {
+          return together > 1 ? `Tap again to throw away all ${together} features on this chain reaction’s branch.` : `Tap again to throw away #${id}'s branch.`
+        }
         if (op === 'pr' && !(await this.secondTap(chat, message, 'Yes, push it'))) return `Tap again to push #${id}'s branch and open a pull request.`
-        const r = await settleBranch(this.o.store, git, id, op)
+        const r = await settleBranch(this.o.store, git, id, op, { chains: this.o.chains, all: true })
         await this.sendText(chat, r.text)
         return r.ok ? (op === 'merge' ? 'Merged.' : op === 'pr' ? 'Pull request opened.' : 'Thrown away.') : "It didn't work."
       }
@@ -2066,7 +2372,7 @@ export class TelegramBridge {
   }
 
   private noticeContext(): ui.NoticeContext {
-    return { ...this.uiContext(), now: this.o.now(), stackFrom: job => stackBelow(this.o.store, job).at(-1)?.id ?? null }
+    return { ...this.uiContext(), now: this.o.now(), stackFrom: job => stackBelow(this.o.store, job).at(-1)?.id ?? null, chainOf: job => this.o.chains?.of(job)?.id ?? null }
   }
 
   private async showChats(chat: number, page: number, messageId?: number): Promise<void> {
@@ -2265,6 +2571,16 @@ export class TelegramBridge {
         if (at) await this.edit(chat, at, view)
         else await this.send(chat, view)
         return choice ? (this.o.config().digest.at ? `Every day at ${this.o.config().digest.at}.` : 'Digest off.') : undefined
+      }
+      case 'ch': {
+        // Settings → Chain reactions: t opens a tab, everything else sets something (a model's name may have a ":").
+        const what = parts[1]
+        const value = parts.slice(2).join(':')
+        const tab = what === undefined ? null : what === 't' ? (value as ui.ChainTab) : this.setChainSetting(what, value)
+        const view = this.chainSettings(tab)
+        if (at) await this.edit(chat, at, view)
+        else await this.send(chat, view)
+        return what === undefined || what === 't' ? undefined : 'Saved.'
       }
       case 'acct': {
         const acct = this.o.account

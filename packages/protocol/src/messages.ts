@@ -328,6 +328,98 @@ export type PlaybookStep = z.infer<typeof PlaybookStep>
 export const Playbook = z.object({ id: z.string(), name: z.string(), steps: z.array(PlaybookStep), updatedAt: z.number() })
 export type Playbook = z.infer<typeof Playbook>
 
+/** What a chain reaction looks for. */
+export const ChainFocus = z.enum(['any', 'ui', 'features', 'bugs', 'speed'])
+export type ChainFocus = z.infer<typeof ChainFocus>
+
+/** `controlled`: one list, then it's over. `uncontrolled`: new lists again and again, until it's stopped. */
+export const ChainKind = z.enum(['controlled', 'uncontrolled'])
+export type ChainKind = z.infer<typeof ChainKind>
+
+/** One feature a chain reaction came up with, and what became of it. */
+export const ChainIdea = z.object({
+  round: z.number().int(),
+  /** Its number in its round's list, from 1. */
+  n: z.number().int(),
+  title: z.string(),
+  why: z.string(),
+  what: z.string(),
+  /** `idea`: nobody has decided yet. `picked`: built when its turn comes. `skipped`: left out. */
+  state: z.enum(['idea', 'picked', 'building', 'done', 'failed', 'skipped']),
+  /** The task that builds (or built) it. */
+  job: z.number().int().nullable(),
+  /** What it changed, or why it failed or was left out. */
+  note: z.string().nullable(),
+})
+export type ChainIdea = z.infer<typeof ChainIdea>
+
+/** What a chain reaction asks: which ideas to build (`pick`), or whether the next one (`n`) goes ahead (`next`). */
+export const ChainAsk = z.object({
+  kind: z.enum(['pick', 'next']),
+  n: z.number().int().nullable(),
+  /** When it goes ahead without an answer; null while the queue is paused, which stops the clock… */
+  until: z.number().nullable(),
+  /** …with this much left (ms). */
+  left: z.number().nullable(),
+})
+export type ChainAsk = z.infer<typeof ChainAsk>
+
+/** A chain reaction: Claude finds features to add, you pick (or it goes ahead), and they're built one after another on one branch. */
+export const ChainInfo = z.object({
+  id: z.number().int(),
+  kind: ChainKind,
+  folder: z.string(),
+  focus: ChainFocus,
+  /** What to look for, in the user's own words; empty for none. */
+  direction: z.string(),
+  stage: z.enum(['finding', 'asking', 'building', 'ended']),
+  /** It stops once the feature being built is done. */
+  stopping: z.boolean(),
+  round: z.number().int(),
+  /** The task at work for it now: looking for ideas, or building one. */
+  job: z.number().int().nullable(),
+  /** The task that looked for this round's ideas. */
+  scout: z.number().int().nullable(),
+  /** This round's list. */
+  ideas: z.array(ChainIdea),
+  /** Earlier rounds' (the newest last), where the whole chain is asked for (`chains`). */
+  earlier: z.array(ChainIdea).optional(),
+  ask: ChainAsk.nullable(),
+  built: z.number().int(),
+  failed: z.number().int(),
+  skipped: z.number().int(),
+  startedAt: z.number(),
+  endedAt: z.number().nullable(),
+  /** Why it ended, in a sentence. */
+  ending: z.string().nullable(),
+  branch: z.string().nullable(),
+  /** The finished task that stands for the work not merged yet: `branch` merges it or opens a pull request with it. */
+  settle: z.number().int().nullable(),
+  /** How many finished features that is. */
+  open: z.number().int(),
+  /** What became of the last of its work: "Merged … into main", or the pull request's link. */
+  outcome: z.string().nullable(),
+})
+export type ChainInfo = z.infer<typeof ChainInfo>
+
+/** Null: the machine's defaults for tasks. */
+const ChainModel = z.object({ model: z.string().max(80).nullable(), effort: Effort.nullable() })
+
+/** One set of settings for every chain reaction on the machine. */
+export const ChainSettings = z.object({
+  /** Minutes it waits for an answer before it goes ahead; 0: it doesn't ask. */
+  wait: z.number().int().min(0).max(24 * 60),
+  /** Each feature plans first (approved by itself), or goes straight to work. */
+  build: z.enum(['plan', 'auto']),
+  /** Looking for ideas only reads the project, or may also run it and try it out. */
+  scout: z.enum(['plan', 'auto']),
+  ideas: ChainModel,
+  features: ChainModel,
+  /** At most this many ideas a round; 0: as many as it finds worth it. */
+  count: z.number().int().min(0).max(12),
+})
+export type ChainSettings = z.infer<typeof ChainSettings>
+
 /** The answer to `log`: `screen` is null where screens aren't allowed. */
 export const TaskLog = z.object({ job: z.number().int(), lines: z.array(z.string()), screen: z.array(z.string()).nullable() })
 export type TaskLog = z.infer<typeof TaskLog>
@@ -394,6 +486,12 @@ export const Notice = z.discriminatedUnion('type', [
   z.object({ type: z.literal('stalled'), job: JobInfo, reason: z.string(), since: z.number(), lines: z.array(z.string()) }),
   /** The daily digest, at the time the owner set (`settings.digest`). */
   z.object({ type: z.literal('digest'), digest: Digest }),
+  /**
+   * A chain reaction moved on: it has ideas and asks which to build (`ideas`), a feature ended or
+   * the next one began (`step`), or it's over (`ended`). `last`: the feature that just ended.
+   * `waited`: nobody answered in time, so it went ahead by itself.
+   */
+  z.object({ type: z.literal('chain'), event: z.enum(['ideas', 'step', 'ended']), chain: ChainInfo, last: ChainIdea.nullable(), waited: z.boolean() }),
   /** The Mac is going to sleep, after quitting `quit`; `failed`: it was meant to and couldn't, and why. */
   z.object({ type: z.literal('sleeping'), by: z.string().nullable(), quit: z.array(z.string()), failed: z.string().optional() }),
   /** The machine moves to another relay: save its address (as with the snapshot's `relay`) and follow. */
@@ -562,6 +660,37 @@ export const Request = z.discriminatedUnion('type', [
   withId({ type: z.literal('playbook.remove'), playbook: z.string().max(64) }),
   /** Queues every step at once, each after the one before (data: { jobs: number[] }). */
   withId({ type: z.literal('playbook.run'), playbook: z.string().max(64) }),
+  /** The machine's chain reactions, the newest first, with their earlier rounds (data: { chains: ChainInfo[] }). */
+  withId({ type: z.literal('chains') }),
+  /** Starts a chain reaction in a folder (data: { chain: ChainInfo }). One at a time in a folder. */
+  withId({ type: z.literal('chain.start'), folder: z.string().max(4096), kind: ChainKind, focus: ChainFocus.optional(), direction: Text(2000).optional() }),
+  /**
+   * What to build of this round's list (data: { chain: ChainInfo }). `pick`: these `ideas`, and
+   * the others are left out; `all`: every one; `go`: number `n` as soon as it can; `skip`: `n` is
+   * left out; `more`: none of the rest, look for other ideas. Whatever has started stays.
+   */
+  withId({
+    type: z.literal('chain.answer'),
+    chain: z.number().int(),
+    round: z.number().int(),
+    answer: z.enum(['pick', 'all', 'go', 'skip', 'more']),
+    ideas: z.array(z.number().int()).max(12).optional(),
+    n: z.number().int().optional(),
+  }),
+  /** Another focus or direction for a running chain, from its next list on (data: { chain: ChainInfo }). */
+  withId({ type: z.literal('chain.direct'), chain: z.number().int(), focus: ChainFocus.optional(), direction: Text(2000).optional() }),
+  /** Stops a chain: once the feature being built is done, or `now`, which drops its unfinished changes (data: { chain: ChainInfo }). */
+  withId({ type: z.literal('chain.stop'), chain: z.number().int(), now: z.boolean() }),
+  /** Owners: what every chain reaction on the machine goes by (what's left out stays). */
+  withId({
+    type: z.literal('settings.chain'),
+    wait: ChainSettings.shape.wait.optional(),
+    build: ChainSettings.shape.build.optional(),
+    scout: ChainSettings.shape.scout.optional(),
+    ideas: ChainModel.partial().optional(),
+    features: ChainModel.partial().optional(),
+    count: ChainSettings.shape.count.optional(),
+  }),
   /** Today's digest, built now (data: Digest). */
   withId({ type: z.literal('digest') }),
   /** Merges an open pull request a task opened (one the digest lists). */
@@ -628,8 +757,11 @@ export const Request = z.discriminatedUnion('type', [
   withId({ type: z.literal('upload'), name: z.string().min(1).max(200), data: z.string().min(1).max(7_000_000) }),
   /** The slash commands and skills a folder's tasks can use, the project's and yours. */
   withId({ type: z.literal('commands'), folder: z.string().min(1).max(4096) }),
-  /** A finished task's own branch: merge it into the checkout, throw it away, or open a pull request. */
-  withId({ type: z.literal('branch'), job: z.number().int(), action: z.enum(['merge', 'discard', 'pr']) }),
+  /**
+   * A finished task's own branch: merge it into the checkout, throw it away, or open a pull request.
+   * The features of a chain reaction share one: they're thrown away together, so that needs `all`.
+   */
+  withId({ type: z.literal('branch'), job: z.number().int(), action: z.enum(['merge', 'discard', 'pr']), all: z.boolean().optional() }),
   /** Opens a task's or a chat's conversation on the machine's screen, in VS Code. */
   withId({ type: z.literal('open'), job: z.number().int().optional(), session: z.string().max(64).optional() }),
   /**
@@ -704,6 +836,9 @@ export const State = z.object({
   models: z.array(z.string()).optional(),
   /** What each is called ("claude-opus-5-6" → "Opus 5.6"). Missing from older machines. */
   modelNames: z.record(z.string(), z.string()).optional(),
+  /** The chain reactions under way, and what every one goes by. Missing: the machine has none to offer. */
+  chains: z.array(ChainInfo).optional(),
+  chainSettings: ChainSettings.optional(),
 })
 export type State = z.infer<typeof State>
 
@@ -769,6 +904,9 @@ export const Snapshot = z.object({
   modelNames: z.record(z.string(), z.string()).optional(),
   /** When the daily digest comes ("21:00"), or null when it's off. Missing: the machine has none. */
   digestAt: z.string().nullable().optional(),
+  /** The chain reactions under way, and what every one goes by. Missing: the machine has none to offer. */
+  chains: z.array(ChainInfo).optional(),
+  chainSettings: ChainSettings.optional(),
   /** What this machine can do beyond the first version: `transcript`, `diff`… Apps hide the rest. */
   features: z.array(z.string()).optional(),
   /** The relay address this machine gives apps now (wss://…): apps keep it, so a move doesn't need pairing again. */

@@ -88,6 +88,15 @@ describe('what the digest says', () => {
     expect(text).toContain('Limits left: 5-hour 65% (resets 11:00 PM) · weekly 26%')
   })
 
+  test('a chain reaction’s features are listed by their titles; its search for ideas isn’t something done', () => {
+    const s = store()
+    const scout = job(s, { status: 'done', finishedAt: NOW - HOUR }, { source: 'scout', prompt: 'Find features to add\n\nFind what…' })
+    const feature = job(s, { status: 'done', finishedAt: NOW - HOUR }, { source: 'chain', prompt: 'Dark mode\n\nA switch in Settings' })
+    const d = buildDigest({ now: NOW, since: NOW - 24 * HOUR, finished: [scout, feature], current: [], approvals: [], limits: {}, prs: [], prsNote: null, label })
+    expect(d.counts.done).toBe(1)
+    expect(d.done.map(t => t.prompt)).toEqual(['Dark mode'])
+  })
+
   test('a stalled task is waiting on you, with why', () => {
     const s = store()
     const j = job(s, { status: 'running', stalledAt: NOW - HOUR, stallReason: 'no events for 11m' })

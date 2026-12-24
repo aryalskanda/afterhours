@@ -1,5 +1,5 @@
 import { basename } from 'node:path'
-import type { ExecMode, Job } from '../shared/types'
+import { inChain, type ExecMode, type Job } from '../shared/types'
 
 export const EXEC_LABEL: Record<ExecMode, string> = {
   auto: 'auto',
@@ -28,6 +28,11 @@ export function excerpt(text: string | null | undefined, max: number): string {
 
 export function oneLine(text: string, max: number): string {
   return excerpt(text.replace(/\s+/g, ' '), max)
+}
+
+/** What a task is about: its prompt. A chain reaction's task has that in its first line; the rest tells Claude how to go about it. */
+export function taskTitle(job: Pick<Job, 'prompt' | 'source'>): string {
+  return inChain(job) ? job.prompt.split('\n', 1)[0]! : job.prompt
 }
 
 export function duration(ms: number): string {

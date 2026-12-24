@@ -80,6 +80,8 @@ export interface PowerDeps {
   canInhibitLid?: boolean
   /** Holding off idle sleep right now (platform/desktop.ts KeepAwake). */
   holdingAwake?: () => boolean
+  /** A chain reaction is under way: it queues its next task by itself, so an empty queue isn't the end. */
+  chained?: () => boolean
 }
 
 export class PowerControl {
@@ -256,7 +258,7 @@ export class PowerControl {
 
   /** Nothing is running, and nothing in the queue can start now. */
   private queueDone(): boolean {
-    if (this.d.store.running().length > 0) return false
+    if (this.d.store.running().length > 0 || this.d.chained?.()) return false
     if (this.d.runner.paused) return true
     const now = this.d.now()
     return this.d.store.queued().every(j => j.onHold || (j.notBefore !== null && j.notBefore > now))
@@ -264,7 +266,7 @@ export class PowerControl {
 
   /** Why sleep-when-done hasn't slept yet. */
   private waitingFor(): string | null {
-    if (!this.queueDone()) return 'the queue'
+    if (!this.queueDone()) return this.d.store.running().length === 0 && this.d.chained?.() ? 'the chain reaction' : 'the queue'
     if (this.someoneThere) return `someone is using the ${this.word}`
     return null
   }

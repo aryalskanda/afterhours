@@ -39,6 +39,7 @@ bot  #14 done in 48m · 6 files changed, 212 insertions(+)
 | **Never stalls on you** | You get permission requests and questions on your phone. If you don't answer, the request is denied, or Claude uses its best judgment and lists its assumptions. |
 | **Your checkout stays clean** | Each new conversation runs on its own branch in a git worktree, and its work is committed there for you to review and merge. |
 | **Every chat, from your phone** | **💬 Chats** lists your recent chats from every project, VS Code ones included. Open one and type: your messages go into that same conversation. A chat in VS Code that hits a usage limit continues by itself at the reset, inside VS Code. |
+| **Comes up with features itself** | A [chain reaction](#chain-reactions): Claude lists what it would add to a project, you pick, and it builds them one after another on one branch. If you don't answer, it goes ahead by itself: once, or on and on until you stop it. |
 | **Your phone, your bot** | Afterhours talks to a Telegram bot you create, straight from your computer. No servers, accounts or open ports. |
 
 ## Isn't this what the Claude app does?
@@ -183,7 +184,7 @@ The keys under the text box:
 - **Tasks**: finished tasks, with **Search**. A number opens one: follow up, new task in its folder, merge, pull request, discard.
 - **Chats**: your recent chats from every project, newest first. Open one to see your last prompt and Claude's last reply, then **Write here**: everything you type goes into that chat until you tap **Leave chat** (the first key, while you're in a chat). Photos, screenshots and files go in too, with their caption as the message; an album goes in as one message.
 - **Mac** (**PC** or **Computer** elsewhere): stay awake and sleep, [below](#stay-awake-and-sleep).
-- **Settings**: how much the bot messages you (all, important, or off), tasks at once, whether it watches your other chats for usage limits and continues them by itself, and rescanning your folders.
+- **Settings**: how much the bot messages you (all, important, or off), tasks at once, whether it watches your other chats for usage limits and continues them by itself, how [chain reactions](#chain-reactions) go about it, and rescanning your folders.
 
 **Messages from the bot come with buttons.** A list (folders, chats, a question's options) is numbered in the message, every line in full, and its buttons are only the numbers, so nothing is cut off:
 
@@ -197,6 +198,7 @@ The keys under the text box:
 | A task paused or failed | **Screen**, **Continue** (or **Retry**), **Kill** |
 | A task's chat is open in VS Code | **Take over**, **Use a copy**, **Kill** |
 | Your chat in VS Code hit a usage limit | **Don't continue**, **Continue here instead**, **Follow up…** |
+| A [chain reaction](#chain-reactions) has a list of ideas | Every idea by number, to tick the ones you want, then **Start the picked**; or **Start all**, **Other ideas**, **Stop** |
 | A task is done | Claude's final answer, formatted and in full (a few messages, or a file when it's very long), then **Follow up** (the next prompt for the same conversation) and **New task here** (a fresh one in its folder). On its own branch: **Merge**, **Pull request** and **Discard branch**. |
 
 A task's screen (**Screen**, or `/peek`) has **Type** (type into it) and **Keys**, which opens a keypad on the screen itself (1, 2, 3, Enter, Esc, Tab, arrows) for a screen Afterhours can't answer; the screen shows again after each key.
@@ -212,7 +214,7 @@ Keeping it tidy:
 
 If Telegram can't be reached, messages wait on the computer and arrive in order once it can.
 
-Commands in the menu: `/new /status /queue /tasks /chats /mac /sleep /settings /kill /peek /pause /resume /leave /cancel /help`. Typing `q myapp plan opus max>low: …` fills in a card too.
+Commands in the menu: `/new /status /queue /tasks /chats /mac /sleep /settings /account /today /chain /playbooks /kill /finish /peek /pause /resume /leave /cancel /help`. Typing `q myapp plan opus max>low: …` fills in a card too.
 
 ## Continue a VS Code chat from your phone
 
@@ -252,6 +254,44 @@ opus max plan: Write the release notes
 - Options are the same as for a task: a model (`opus`, `sonnet`, `haiku`…), an effort (`low` … `max`), `plan`, `review`, `auto`, `ask`, `new` for a fresh conversation.
 - A line the bot can't read is named in its reply, and nothing is saved. Sending `/playbook Release` again with new lines replaces it.
 - `/playbooks` lists them with **Run** (tap twice) and **Show**; `/playbook Release` on its own shows that one, with **Run** and **Delete**.
+
+## Chain reactions
+
+A chain reaction comes up with the features itself. Claude looks through a project and comes back with a numbered list of what it would add. You pick the ones you want, and each is built by a task of its own, one after another. If you don't answer, it goes ahead by itself.
+
+| | Controlled | Uncontrolled |
+| --- | --- | --- |
+| Lists | One | A new one whenever the last is done |
+| You pick some | Those are built | Those are built, then it looks for new ideas |
+| You don't answer | **All** of them are built | The **first** is built. Meanwhile it asks about the next one; with no answer that one is built too, and so on |
+| It ends | When its list is done | When you stop it, or when three features in a row fail |
+
+**From Telegram**, `/chain` opens a card: the folder, **Controlled** or **Uncontrolled**, and what to look for (anything, UI, new features, bugs and tests, or speed, with your own words added if you like). Then **Start**.
+
+- **The list** has every idea with why it's worth it. Tap the numbers you want, then **Start the picked**; or **Start all**, or **Other ideas** for a new list. It says when it goes ahead without you.
+- **The next one**, when you didn't pick: **Go ahead**, **Skip it** or **Pick from the list**, while the one before is being built.
+- **What to look for** changes the direction while it runs, from the next list on.
+- **Stop** asks how: **After this one**, or **Stop now**, which drops what the current feature hasn't finished. The ones before it stay.
+- Once it's over: **Merge all**, **Pull request** or **Throw them all away**.
+
+How it works:
+
+- **One branch, one commit per feature.** They're built in one worktree, each on top of the one before, and your checkout stays as you left it. Merge while it runs if you like: what's finished goes in, and it carries on from there. After a pull request, what follows goes on a new branch. In a folder that isn't a git repo, it works in the folder itself.
+- **Your own tasks go first.** The next feature is only queued when the one before is done. One chain reaction runs per project at a time.
+- **Usage limits don't end it.** It waits for the reset and goes on, so an uncontrolled one keeps using your plan until you stop it. The computer stays awake for it, as it does for the queue. While the queue is paused, the time to answer stands still too.
+- **A feature that fails doesn't stop the rest.** It's marked, its unfinished changes are dropped (you can still see them in that task), and the next one starts. A task that's paused on something only you can settle is given up after a while in the same way, unless you paused it yourself or it asks whether to trust the folder: those wait for you.
+
+**Settings → Chain reactions** counts for all of them:
+
+| Setting | Choices | At first |
+| --- | --- | --- |
+| Wait for your answer | Don't wait, 5, 10, 15, 30 or 60 minutes | 10 minutes |
+| Features | **Plan first** (the plan is approved by itself) or **Auto** (straight to work) | Plan first |
+| Ideas | **Plan**: it only reads the project. **Auto**: it may also run the app and try it, never in your checkout | Plan |
+| Ideas in a list | As many as it finds (12 at most), or at most 3, 5 or 10 | As many as it finds |
+| Model and effort | Any, set separately for ideas and for features | Your task defaults |
+
+From the terminal, `cq chain myapp ui: calmer colours` starts one, `cq chain forever myapp` starts an uncontrolled one, and `cq chain` shows where it stands ([all of them](#text-commands)).
 
 ## The Today digest
 
@@ -389,6 +429,8 @@ The words before the first colon count as options only if every one of them is a
 | `ls` · `st` · `peek [lines]` · `plan [#]` | Queue · status · screen · latest plan |
 | `chats [project]` | The folder's recent Claude Code chats from anywhere, with the ids `q @<id>:` takes |
 | `pause` / `go` | Stop starting new tasks / resume. `go` also retries a paused task |
+| `chain [forever] [ui\|features\|bugs\|speed] <project>: <what to look for>` · `chain` | Start a [chain reaction](#chain-reactions), once or (`forever`) until you stop it · where it stands |
+| `chain pick 1 3` · `chain all` · `chain more` · `chain go` · `chain skip` · `chain stop [now]` | Answer it: build those · all of them · other ideas · the next one · not the next one · stop after this feature, or now |
 | `parallel 1\|2\|3` | How many tasks may run at once ([more](#run-tasks-side-by-side)) |
 | `sleep` · `sleep done` · `sleep cancel` | Put the computer to sleep now · once the queue is done · never mind |
 | `awake 2h` · `awake stop` | Stay awake that long (30m to 24h), tasks or not · sleep as usual again |
@@ -426,6 +468,10 @@ The words before the first colon count as options only if every one of them is a
 | `reopenInVsCode` | `true` | When a task that took a chat from VS Code ends, open the chat there again |
 | `takeOverVsCode` | `true` | A task whose chat is open in VS Code closes it there and carries on, without asking. A chat open in a terminal still asks |
 | `digest.at` | `"21:00"` | When the Today digest comes each day (local time); `null` for never |
+| `chain.wait` | `10` | Minutes a [chain reaction](#chain-reactions) waits for your answer before it goes ahead by itself; `0` builds without asking |
+| `chain.build` / `chain.scout` | `"plan"` | How its features are built, and how it looks for ideas: `"plan"` or `"auto"` |
+| `chain.features` / `chain.ideas` | your defaults | The `model` and `effort` for each |
+| `chain.count` | `0` | The most ideas a list may have; `0` is as many as it finds, 12 at most |
 | `telegram` | set by `cq telegram` | The bot token and your paired account |
 | `aliases`, `trustedDirs` | | Project names for text commands, and folders whose trust prompt Afterhours may accept |
 | `port`, `claudePath`, `tmuxPath` | 7787, from `PATH` | |
@@ -489,6 +535,7 @@ Where things are:
 - `src/daemon/runner.ts`: the task lifecycle.
 - `src/daemon/launch.ts`: the `claude` command line and per-session settings.
 - `src/daemon/screens.ts`: the screens answered with keystrokes.
+- `src/daemon/chains.ts`: the chain reactions; `chain-ideas.ts` is what Claude is told, and how its list is read (`bun run e2e:chains` checks them with the real Claude Code).
 - `src/daemon/commands.ts`: the text commands.
 - `src/telegram/`: the bot.
 - `src/platform/`: what differs by system: the background service, staying awake and sleeping, Full Disk Access, and Windows' own APIs (`win32.ts`: pseudo consoles, the process list).

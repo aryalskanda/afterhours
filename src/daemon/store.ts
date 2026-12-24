@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite'
+import { samePath } from '../shared/paths'
 import type { Approval, ApprovalKind, ApprovalStatus, Job, JobSpec, JobStatus } from '../shared/types'
 
 const SCHEMA = `
@@ -276,8 +277,8 @@ export class Store {
         `INSERT INTO jobs (position, status, project_dir, prompt, plan, review, exec_mode, model, effort,
                            session_policy, session_id, takeover_at, isolate, source, created_at,
                            not_before, after_job, repeat_daily, max_minutes, attachments, job_group, work_model,
-                           work_effort)
-         VALUES (?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+                           work_effort, work_dir, branch, stacked_on)
+         VALUES (?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
       .get(
         position,
@@ -304,6 +305,9 @@ export class Store {
         spec.plan && spec.workModel && spec.workModel !== spec.model ? spec.workModel : null,
         // Only with a plan, and only when it's another effort.
         spec.plan && spec.workEffort && spec.workEffort !== spec.effort ? spec.workEffort : null,
+        spec.workDir ?? null,
+        spec.branch ?? null,
+        spec.stackedOn ?? null,
       )
     if (!row) throw new Error('failed to insert job')
     return toJob(row)
@@ -366,6 +370,16 @@ export class Store {
       .query<Row, []>(`SELECT * FROM jobs WHERE status = 'done' AND branch IS NOT NULL AND branch_note IS NULL ORDER BY finished_at DESC, id DESC LIMIT 50`)
       .all()
       .map(toJob)
+  }
+
+  /** The finished tasks that share this one's branch and still have it open, the newest first. */
+  onBranch(job: Pick<Job, 'branch' | 'projectDir'>): Job[] {
+    if (!job.branch) return []
+    return this.db
+      .query<Row, [string]>(`SELECT * FROM jobs WHERE branch = ? AND status = 'done' AND branch_note IS NULL ORDER BY finished_at DESC, id DESC`)
+      .all(job.branch)
+      .map(toJob)
+      .filter(j => samePath(j.projectDir, job.projectDir))
   }
 
   /** The tasks that build on task `id`'s branch. */
@@ -689,5 +703,9 @@ export class Store {
         'INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
       )
       .run(key, JSON.stringify(value))
+  }
+
+  kvDelete(key: string): void {
+    this.db.query<Row, [string]>('DELETE FROM kv WHERE key = ?').run(key)
   }
 }

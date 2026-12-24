@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
+import type { ChainSettings } from '@afterhours/protocol'
 import { BRAND } from './brand'
 import type { Effort, ExecMode } from './types'
 
@@ -107,6 +108,8 @@ export interface Config {
   takeOverVsCode: boolean
   /** The daily "Today" digest: when it comes ("21:00", local time), or null for never. */
   digest: { at: string | null }
+  /** What every chain reaction goes by (the bot's Settings, or an owner in an app). */
+  chain: ChainSettings
   /**
    * How many tasks may run at once (1 to 3). Another starts beside the running ones only when it
    * can't collide with them: another folder, its own branch, or a task that only answers.
@@ -197,6 +200,7 @@ export const DEFAULT_CONFIG: Config = {
   reopenInVsCode: true,
   takeOverVsCode: true,
   digest: { at: '21:00' },
+  chain: { wait: 10, build: 'plan', scout: 'plan', ideas: { model: null, effort: null }, features: { model: null, effort: null }, count: 0 },
   parallel: 1,
   keepAwake: true,
   keepAwakeLidClosed: false,
@@ -233,6 +237,12 @@ export function loadConfig(): Config {
     remote: { ...DEFAULT_CONFIG.remote, ...raw.remote, allowedRoots: [...(raw.remote?.allowedRoots ?? [])] },
     network: { ...DEFAULT_CONFIG.network, ...raw.network, prefer: [...(raw.network?.prefer ?? [])] },
     digest: { ...DEFAULT_CONFIG.digest, ...raw.digest },
+    chain: {
+      ...DEFAULT_CONFIG.chain,
+      ...raw.chain,
+      ideas: { ...DEFAULT_CONFIG.chain.ideas, ...raw.chain?.ideas },
+      features: { ...DEFAULT_CONFIG.chain.features, ...raw.chain?.features },
+    },
   }
 }
 

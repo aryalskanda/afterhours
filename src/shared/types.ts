@@ -147,7 +147,21 @@ export interface JobSpec {
   workModel?: string | null
   /** The effort that carries out the approved plan, when it isn't `effort`. */
   workEffort?: Effort | null
+  /**
+   * Where it runs, its branch and the task it builds on, when that's settled before it starts: a
+   * chain reaction builds feature after feature in one worktree.
+   */
+  workDir?: string | null
+  branch?: string | null
+  stackedOn?: number | null
 }
+
+/** `source` of the tasks a chain reaction queues: the ones that build its features, and the ones that look for ideas. */
+export const CHAIN = 'chain'
+export const SCOUT = 'scout'
+
+/** Whether a chain reaction queued this task: then the chain speaks for it. */
+export const inChain = (job: Pick<Job, 'source'>): boolean => job.source === CHAIN || job.source === SCOUT
 
 export type ApprovalKind = 'permission' | 'question' | 'review' | 'trust'
 export type ApprovalStatus = 'pending' | 'allowed' | 'denied' | 'answered' | 'expired'
