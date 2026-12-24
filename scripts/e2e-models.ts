@@ -1,11 +1,9 @@
 #!/usr/bin/env bun
-// End-to-end check, with the real Claude Code, of two things only a real run shows:
-//   - plan with one model, work with another: Sonnet writes the plan, and once it's approved the
-//     same conversation resumes on Haiku, which does the work;
-//   - a live link: at the end, Claude publishes a claude.ai artifact and the link is kept.
-// A private daemon (throwaway home, port and tmux socket) runs one small task in a scratch git
-// repo. Uses your Claude sign-in (a little of your plan's usage), and publishes one private
-// artifact to your claude.ai account. `--keep` keeps the scratch folder.
+// End-to-end check, with the real Claude Code, of planning with one model and working with another:
+// Sonnet writes the plan, and once it's approved the same conversation resumes on Haiku, which does
+// the work. A private daemon (throwaway home, port and tmux socket) runs one small task in a
+// scratch git repo. Uses your Claude sign-in (a little of your plan's usage). `--keep` keeps the
+// scratch folder.
 
 import { Database } from 'bun:sqlite'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -99,12 +97,12 @@ try {
   await until(() => log().includes('listening on'), 'the daemon', 30)
   console.log(`scratch: ${root}`)
   const reply = await command(
-    `q ${repo} plan sonnet>haiku link: Create hello.html: a small page that says "Hello from Afterhours" in big friendly letters, centered on a warm background. Keep it to one file.`,
+    `q ${repo} plan sonnet>haiku: Create hello.html: a small page that says "Hello from Afterhours" in big friendly letters, centered on a warm background. Keep it to one file.`,
   )
   const id = Number(/#(\d+)/.exec(reply)?.[1])
   check(Number.isInteger(id), 'queued', reply)
   const queued = job(id)!
-  check(queued.model === 'sonnet' && queued.work_model === 'haiku' && queued.want_link === 1, 'plans with Sonnet, works with Haiku, ends with a live link', `${queued.model}>${queued.work_model}`)
+  check(queued.model === 'sonnet' && queued.work_model === 'haiku', 'plans with Sonnet, works with Haiku', `${queued.model}>${queued.work_model}`)
 
   // The plan, then the handover to Haiku.
   await until(() => log().includes(`#${id}: plan approved; haiku carries it out`), 'the plan to be approved and handed over', TIMEOUT_SEC)
@@ -118,17 +116,13 @@ try {
   check(argv.includes('--resume'), 'resumed, not a new conversation')
   check(argv[argv.indexOf('--permission-mode') + 1] === 'auto', 'in the task’s own mode (auto)')
 
-  // The work, then the live link.
+  // The work.
   const done = await until(() => {
     const j = job(id)
     return j && ['done', 'failed', 'cancelled'].includes(String(j.status)) ? j : j?.status === 'held' ? j : null
   }, 'the task to end', TIMEOUT_SEC)
   check(done.status === 'done', 'it finished', `${done.status}${done.hold_reason ? ` (${done.hold_reason})` : ''}`)
   check(existsSync(join(repo, 'hello.html')), 'Haiku made hello.html')
-  const links = done.links ? (JSON.parse(String(done.links)) as { url: string; title: string | null }[]) : []
-  check(links.length > 0 && links[0]!.url.startsWith('https://claude.ai/'), 'a live link came back', links[0]?.url ?? String(done.link_note ?? 'no link, no note'))
-  check(!String(done.last_message ?? '').includes('claude.ai/'), "the task's answer stayed Claude's answer", String(done.last_message ?? '').slice(0, 120))
-  console.log(`\n${links[0] ? `Live link: ${links[0].url}${links[0].title ? ` (${links[0].title})` : ''}` : 'No live link.'}`)
 } catch (err) {
   failures++
   console.log(`✗ ${err instanceof Error ? err.message : err}`)

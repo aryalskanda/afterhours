@@ -76,7 +76,6 @@ export type Notice =
   | { type: 'recovered'; job: Job }
   /** You ended a task (Kill, Skip): Claude and everything it started stopped. `by`: which device. */
   | { type: 'killed'; job: Job; by: string | null }
-  /** A live link Claude made for the task (a claude.ai artifact); `url` null: it couldn't, `note` says why. */
   /** Something in the setup needs you (shown once a day at most). */
   | { type: 'setup_warning'; message: string }
   /** The Mac is going to sleep (after quitting `quit`); `failed`: it was meant to and couldn't. */
