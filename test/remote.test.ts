@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { AppClient, newIdentity, parsePairingLink, peerId, type Event, type HostSession, type MacInfo, type MachineConnection, type Request, type Role, type Snapshot } from '@afterhours/protocol'
+import { AppClient, newIdentity, parsePairingLink, peerId, type Event, type HostSession, type MacInfo, type MachineConnection, type Request, type Role, type Snapshot, type State } from '@afterhours/protocol'
 import { testRelay, type TestRelay } from '../relay/test/target'
 import type { Chat, ChatSource } from '../src/daemon/chats'
 import { runCommand } from '../src/daemon/commands'
@@ -20,8 +20,10 @@ import { Store } from '../src/daemon/store'
 import type { RouterDeps } from '../src/daemon/remote/router'
 import type { SwitchState } from '../src/daemon/account'
 import { git } from '../src/daemon/system'
+import { Chains } from '../src/daemon/chains'
 import { Playbooks } from '../src/daemon/playbooks'
 import { codeRoots, DEFAULT_CONFIG, type Config } from '../src/shared/config'
+import type { Job } from '../src/shared/types'
 import { FakePower, FakeTmux } from './fakes'
 
 let relay: TestRelay
@@ -70,7 +72,7 @@ const chats: ChatSource = {
   },
 }
 
-function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; account?: RouterDeps['account']; digest?: RouterDeps['digest']; playbooks?: boolean } = {}) {
+function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; account?: RouterDeps['account']; digest?: RouterDeps['digest']; playbooks?: boolean; chains?: boolean } = {}) {
   const projects = join(dir, 'projects')
   const project = join(projects, 'shop')
   const outside = join(dir, 'elsewhere')
@@ -111,8 +113,10 @@ function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; accou
   const mac = o.mac
     ? new PowerControl({ system: o.mac, store, runner, config: () => config, saveConfig: c => (config = c), notify: n => remote?.notice(n.type, n), now: Date.now, log: () => {}, later: () => {} })
     : null
+  const chains = o.chains ? new Chains({ store, runner, git, config: () => config, notify: n => remote?.notice(n.type, n), now: Date.now, log: () => {} }) : undefined
   remote = new Remote({
     account: o.account,
+    chains,
     digest: o.digest,
     playbooks: o.playbooks ? new Playbooks({ store, runner, now: Date.now, log: () => {}, isolate: () => false }) : undefined,
     mac,
@@ -150,6 +154,7 @@ function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; accou
   })
   return {
     remote,
+    chains: chains!,
     store,
     runner,
     project,
@@ -427,6 +432,55 @@ describe('remote access', () => {
     // Audited, the viewer's refused try included.
     const audit = (await owner.conn.request({ type: 'audit', limit: 20 })).data as { entries: { action: string; detail: string | null; ok: boolean }[] }
     expect(audit.entries.filter(e => e.action === 'pr.merge').map(e => `${e.detail}${e.ok ? '' : ' (refused)'}`).sort()).toEqual(['me/shop/pull/7', 'me/shop/pull/7 (refused)'])
+  })
+
+  test('chain reactions: an operator starts, answers and stops one; every app sees it live; its settings are the owner’s', async () => {
+    const m = machine({ chains: true })
+    const owner = await pairedApp(m)
+    expect(owner.snapshots[0]).toMatchObject({ features: expect.arrayContaining(['chains']), chains: [], chainSettings: { wait: 10, build: 'plan', scout: 'plan', count: 0 } })
+    const viewer = await pairedApp(m, { role: 'viewer', name: 'TV' })
+    const operator = await pairedApp(m, { role: 'operator', name: 'Tablet' })
+    m.remote.tick()
+    const states: State[] = []
+    viewer.conn.on('state', s => states.push(s))
+
+    expect(await viewer.conn.request({ type: 'chain.start', folder: m.project, kind: 'controlled' })).toMatchObject({ ok: false, code: 'forbidden' })
+    expect(await operator.conn.request({ type: 'chain.start', folder: m.outside, kind: 'controlled' })).toMatchObject({ ok: false, code: 'policy' })
+    const started = await operator.conn.request({ type: 'chain.start', folder: m.project, kind: 'controlled', focus: 'ui', direction: 'keep this quiet' })
+    expect(started).toMatchObject({ ok: true, data: { chain: { id: 1, kind: 'controlled', focus: 'ui', stage: 'finding', round: 1 } } })
+    m.remote.tick()
+    await until(() => states.some(s => s.chains?.length === 1))
+
+    // Its list: an event for every app, and the whole of it in the live state.
+    const scout = m.chains.running()[0]!.job!
+    m.store.updateJob(scout, { status: 'done', finishedAt: Date.now(), lastMessage: 'IDEAS\n1. Dark mode\nWhy: Nights\nWhat: A switch in Settings\n2. Search\nWhy: Speed\nWhat: A field' })
+    await m.chains.tick()
+    m.remote.tick()
+    await until(() => viewer.events.some(e => e.notice.type === 'chain'))
+    expect(viewer.events.find(e => e.notice.type === 'chain')!.notice).toMatchObject({ event: 'ideas', waited: false, last: null, chain: { stage: 'asking', ask: { kind: 'pick' }, ideas: [{ n: 1, title: 'Dark mode', why: 'Nights', what: '' }, { n: 2 }] } })
+    await until(() => states.some(s => s.chains?.[0]?.ideas[0]?.what === 'A switch in Settings'))
+
+    expect(await viewer.conn.request({ type: 'chain.answer', chain: 1, round: 1, answer: 'all' })).toMatchObject({ ok: false, code: 'forbidden' })
+    expect(await operator.conn.request({ type: 'chain.answer', chain: 1, round: 1, answer: 'pick', ideas: [2] })).toMatchObject({ ok: true, text: 'Building 2. Search.', data: { chain: { stage: 'building' } } })
+    expect(await owner.conn.request({ type: 'chain.answer', chain: 1, round: 7, answer: 'all' })).toMatchObject({ ok: false, code: 'gone' })
+    expect(await operator.conn.request({ type: 'chain.direct', chain: 1, focus: 'speed' })).toMatchObject({ ok: true, data: { chain: { focus: 'speed' } } })
+
+    expect(await operator.conn.request({ type: 'settings.chain', wait: 5 })).toMatchObject({ ok: false, code: 'forbidden' })
+    expect(await owner.conn.request({ type: 'settings.chain', wait: 5000 })).toMatchObject({ ok: false })
+    expect(await owner.conn.request({ type: 'settings.chain', wait: 5, features: { model: 'sonnet', effort: null } })).toMatchObject({ ok: true, data: { wait: 5, build: 'plan', features: { model: 'sonnet', effort: null }, ideas: { model: null, effort: null } } })
+    expect(m.config().chain).toMatchObject({ wait: 5, scout: 'plan', features: { model: 'sonnet', effort: null } })
+    m.remote.tick()
+    await until(() => states.some(s => s.chainSettings?.wait === 5))
+
+    expect(await operator.conn.request({ type: 'chain.stop', chain: 1, now: true })).toMatchObject({ ok: true, data: { chain: { stage: 'ended', ending: 'You stopped it.' } } })
+    expect(await operator.conn.request({ type: 'chain.stop', chain: 9, now: true })).toMatchObject({ ok: false, code: 'not-found' })
+    expect(await viewer.conn.request({ type: 'chains' })).toMatchObject({ ok: true, data: { chains: [{ id: 1, stage: 'ended', earlier: [] }] } })
+    m.remote.tick()
+    await until(() => states.at(-1)!.chains?.length === 0)
+    // Audited, without what was typed.
+    const audit = (await owner.conn.request({ type: 'audit', limit: 30 })).data as { entries: { action: string; detail: string | null; ok: boolean }[] }
+    expect(audit.entries.filter(e => e.action.includes('chain') && e.ok).map(e => `${e.action} ${e.detail}`).reverse()).toEqual([`chain.start controlled in ${m.project}`, 'chain.answer #1 pick 2', 'chain.direct #1 speed', 'settings.chain wait, features', 'chain.stop #1 now'])
+    expect(JSON.stringify(audit)).not.toContain('keep this quiet')
   })
 
   test("a task's log: the engine's lines about it, and its terminal only where screens are allowed", async () => {
@@ -1085,6 +1139,39 @@ describe('steering', () => {
     expect(await owner.conn.request({ type: 'branch', job: three.id, action: 'pr' })).toMatchObject({ ok: false, code: 'failed' })
     const plain = m.store.addJob({ ...base, projectDir: m.project, prompt: 'In place' }, Date.now())
     expect(await owner.conn.request({ type: 'branch', job: plain.id, action: 'merge' })).toMatchObject({ ok: false, code: 'invalid' })
+  })
+
+  test('the features of a chain reaction share a branch: thrown away only when that was said, merged together', async () => {
+    const m = machine({ chains: true })
+    sh(m.project, 'init', '-q', '-b', 'main')
+    sh(m.project, 'config', 'user.email', 't@example.com')
+    sh(m.project, 'config', 'user.name', 'T')
+    require('node:fs').writeFileSync(join(m.project, 'app.js'), 'console.log(1)\n')
+    sh(m.project, 'add', '-A')
+    sh(m.project, 'commit', '-q', '-m', 'init')
+    const features = async (id: number) => {
+      const wt = (await git.worktree(m.project, id, 'chain reaction'))!
+      const jobs: Job[] = []
+      for (const name of ['Dark mode', 'Search']) {
+        const job = m.store.addJob({ ...base, projectDir: m.project, prompt: `${name}\n\nBuild it in ${m.project}`, group: 'chain-1', source: 'chain', stackedOn: jobs.at(-1)?.id }, Date.now())
+        require('node:fs').writeFileSync(join(wt.dir, `${name}-${id}.txt`), 'x\n')
+        await git.commitAll(wt.dir, `Afterhours #${job.id}: ${name}`)
+        jobs.push(m.store.updateJob(job.id, { status: 'done', branch: wt.branch, workDir: wt.dir, finishedAt: Date.now() }))
+      }
+      return { wt, jobs }
+    }
+    const operator = await pairedApp(m, { role: 'operator' })
+    const one = await features(201)
+    // An app that doesn't know they go together only throws one away in its own mind: nothing happens, and it's told why.
+    expect(await operator.conn.request({ type: 'branch', job: one.jobs[0]!.id, action: 'discard' })).toMatchObject({ ok: false, code: 'invalid', error: expect.stringContaining('thrown away together') })
+    expect(sh(m.project, 'branch', '--list', one.wt.branch)).not.toBe('')
+    expect(await operator.conn.request({ type: 'branch', job: one.jobs[0]!.id, action: 'discard', all: true })).toMatchObject({ ok: true, text: `Threw away ${one.wt.branch}, with the work of 2 tasks.` })
+    expect(sh(m.project, 'branch', '--list', one.wt.branch)).toBe('')
+
+    const two = await features(202)
+    expect(await operator.conn.request({ type: 'branch', job: two.jobs[0]!.id, action: 'merge' })).toMatchObject({ ok: true })
+    expect(['Dark mode-202.txt', 'Search-202.txt', 'Search-201.txt'].map(f => require('node:fs').existsSync(join(m.project, f)))).toEqual([true, true, false])
+    expect(two.jobs.map(j => m.store.getJob(j.id)!.branchNote)).toEqual([`Merged with #${two.jobs[1]!.id}`, expect.stringContaining('Merged')])
   })
 
   test('opening a conversation on the computer needs a screen there', async () => {

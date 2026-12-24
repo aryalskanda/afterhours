@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { PushPrefs } from '@afterhours/protocol'
+import type { ChainInfo, PushPrefs } from '@afterhours/protocol'
 import type { Notice } from '../src/daemon/notify'
 import { inQuietHours, localMinutes, pushesFor, PushSender, type PushMessage } from '../src/daemon/remote/push'
 import { appendReport } from '../src/daemon/remote/router'
@@ -58,6 +58,24 @@ describe('what is pushed', () => {
     ])
     const setup = pushesFor(targets, { machine, notice: { type: 'setup_warning', message: 'Full Disk Access is off' }, text: '⚠️ Full Disk Access is off', now: at })
     expect(setup.map(m => m.body)).toEqual(['Full Disk Access is off', 'The machine needs a look.'])
+  })
+
+  test('a chain reaction: its question rings as one, the rest is news, and its tasks say nothing themselves', () => {
+    const targets = [
+      { device: 'd1', token: 'a', prefs: prefs() },
+      { device: 'd2', token: 'b', prefs: prefs({ details: false, events: { ...all, done: false } }) },
+    ]
+    const chain = { id: 3, ask: { kind: 'pick', n: null, until: at + 10 * 60_000, left: null } } as ChainInfo
+    const asks = pushesFor(targets, { machine, notice: { type: 'chain', event: 'ideas', chain, last: null, waited: false }, text: '💡 shop: 3 ideas. Which ones?', now: at })
+    expect(asks.map(m => [m.to, m.body, m.channelId, m.ttl, m.data])).toEqual([
+      ['a', 'shop: 3 ideas. Which ones?', 'requests', 600, { machine: 'm1', type: 'chain', job: null, code: null, chain: 3 }],
+      ['b', 'A chain reaction has new ideas.', 'requests', 600, { machine: 'm1', type: 'chain', job: null, code: null, chain: 3 }],
+    ])
+    const step = pushesFor(targets, { machine, notice: { type: 'chain', event: 'step', chain, last: null, waited: true }, text: '▶️ shop: No answer, so it goes ahead.', now: at })
+    expect(step.map(m => [m.to, m.body, m.channelId])).toEqual([['a', 'shop: No answer, so it goes ahead.', 'updates']])
+    const mine = { ...job, source: 'chain' } as Job
+    expect(pushesFor(targets, { machine, notice: { type: 'done', job: mine, diff: null, next: null }, text: '✅ #14 done', now: at })).toEqual([])
+    expect(pushesFor(targets, { machine, notice: { ...permission, job: mine } as Notice, text: '🔐 #14 wants to use Bash', now: at })).toHaveLength(2)
   })
 
   test('quiet hours, in the device’s own time zone, across midnight', () => {

@@ -77,6 +77,7 @@ export interface RemoteDeps {
   /** The daily digest, and merging its pull requests. */
   digest?: RouterDeps['digest']
   playbooks?: RouterDeps['playbooks']
+  chains?: RouterDeps['chains']
 }
 
 const RELAY_MOVE_MS = 3000
@@ -118,12 +119,13 @@ export class Remote {
   constructor(private readonly d: RemoteDeps) {
     this.db = new RemoteDb(d.store.db)
     this.pusher = new PushSender({ ...d.push, gone: token => this.db.dropPushToken(token), log: d.log, now: d.now })
-    this.feed = new Feed({ db: this.db, store: d.store, runner: d.runner, host: () => this.host, resolvedBy: this.resolvedBy, now: d.now, config: d.config })
+    this.feed = new Feed({ db: this.db, store: d.store, runner: d.runner, host: () => this.host, resolvedBy: this.resolvedBy, now: d.now, config: d.config, chains: d.chains })
     this.router = new Router({
       mac: d.mac ?? null,
       account: d.account,
       digest: d.digest,
       playbooks: d.playbooks,
+      chains: d.chains,
       runner: d.runner,
       store: d.store,
       chats: d.chats,

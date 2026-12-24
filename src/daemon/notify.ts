@@ -1,6 +1,7 @@
 import { BRAND } from '../shared/brand'
-import type { Approval, Job } from '../shared/types'
-import { duration, excerpt, jobLine, oneLine, projectLabel } from './format'
+import { inChain, type Approval, type Job } from '../shared/types'
+import { chainText, type ChainNews } from './chain-text'
+import { duration, excerpt, jobLine, oneLine, projectLabel, taskTitle } from './format'
 import { formatClock, modelLabel, windowLabel } from './limits'
 import type { Conversation } from './sessions'
 import type { Digest } from '@afterhours/protocol'
@@ -85,9 +86,21 @@ export type Notice =
   | { type: 'stalled'; job: Job; reason: string; since: number; lines: string[] }
   /** The daily "Today" digest. */
   | { type: 'digest'; digest: Digest }
+  /** A chain reaction has ideas, moved on to the next one, or is over. */
+  | ({ type: 'chain' } & ChainNews)
+
+/**
+ * News of a task that its chain reaction tells instead: one message a feature, not one for every
+ * start and end. What needs you (a request, a paused task, a usage limit) still comes from the task.
+ */
+export function toldByChain(n: Notice): boolean {
+  if (!('job' in n) || !inChain(n.job)) return false
+  return n.type === 'started' || n.type === 'plan_approved' || n.type === 'done' || n.type === 'killed' || (n.type === 'failed' && n.job.status !== 'held')
+}
 
 const IMPORTANT = new Set<Notice['type']>([
   'digest',
+  'chain',
   'stalled',
   'prompt_default',
   'plan_review',
@@ -170,7 +183,7 @@ function formatQuestions(questions: Question[]): string {
 export function formatNotice(n: Notice, aliases: Record<string, string>, now: number): string {
   switch (n.type) {
     case 'started':
-      return `▶️ ${jobLine(n.job, aliases)}\n“${oneLine(n.job.prompt, 140)}”`
+      return `▶️ ${jobLine(n.job, aliases)}\n“${oneLine(taskTitle(n.job), 140)}”`
     case 'plan_approved':
       return `📝 #${n.job.id} plan approved (${n.choice}):\n${excerpt(n.job.planText, 700)}`
     case 'plan_review':
@@ -265,6 +278,8 @@ export function formatNotice(n: Notice, aliases: Record<string, string>, now: nu
       return '🏁 Queue empty.'
     case 'digest':
       return digestText(n.digest, now)
+    case 'chain':
+      return chainText(n, aliases, now)
     case 'stalled':
       return `⚠️ #${n.job.id} stalled: ${n.reason}${n.lines.length ? `\n${n.lines.slice(-6).join('\n')}` : ''}\nReply go to retry, kill ${n.job.id} to end it.`
   }

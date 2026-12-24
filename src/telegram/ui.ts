@@ -4,11 +4,13 @@ import type { Approval, Effort, ExecMode, Job, LimitState } from '../shared/type
 import type { AuthStatus, SwitchState } from '../daemon/account'
 import { chatState, type Chat } from '../daemon/chats'
 import type { FolderEntry, SearchHit } from '../daemon/folders'
-import { duration } from '../daemon/format'
+import { FOCUS_LABEL } from '../daemon/chain-ideas'
+import { named, outcomeOf, plural, tally, withoutAnswer, type ChainNews } from '../daemon/chain-text'
+import { duration, taskTitle } from '../daemon/format'
 import { formatClock, modelFamilies, modelFamily, modelLabel, windowLabel } from '../daemon/limits'
 import { labelFromId } from '../daemon/models'
 import { clockLabel, countsLine, limitsLine } from '../daemon/digest'
-import type { Digest } from '@afterhours/protocol'
+import type { ChainFocus, ChainIdea, ChainInfo, ChainKind, ChainSettings, Digest } from '@afterhours/protocol'
 import type { Playbook } from '../daemon/playbooks'
 import type { PowerStatus } from '../daemon/power'
 import { machineWord } from '../platform/power'
@@ -32,6 +34,7 @@ import { LATER } from './when'
 //   w:<session>:c|f|x        one of your other chats (it hit a usage limit)
 //   c:l:<page> · c:o|w|r:<session> · c:x   your chats: a page, open one, write in it, its full reply, leave it
 //   m:<op>                   this computer: awake and asleep
+//   ch:<op>[:<chain>[:<round>[:<idea>]]]   chain reactions (g:ch for their settings)
 // Data ending in ! is the second tap of something that asks twice.
 
 export interface View {
@@ -664,7 +667,7 @@ export function queuedView(job: Job, when: string, ctx: UiContext, o: { changed?
 export function tasksView(jobs: Job[], o: { query: string; more: boolean }, ctx: NoticeContext): View {
   const state = (j: Job) => (j.status === 'done' ? 'done' : j.status === 'failed' ? 'failed' : 'stopped')
   const lines = jobs.map((j, i) =>
-    numbered(i + 1, `<b>#${j.id}</b> ${state(j)} · ${esc(ctx.label(j.projectDir))} · ${esc(oneLine(j.prompt, 70))}${j.finishedAt ? ` · <i>${esc(formatClock(j.finishedAt, ctx.now))}</i>` : ''}`),
+    numbered(i + 1, `<b>#${j.id}</b> ${state(j)} · ${esc(ctx.label(j.projectDir))} · ${esc(oneLine(taskTitle(j), 70))}${j.finishedAt ? ` · <i>${esc(formatClock(j.finishedAt, ctx.now))}</i>` : ''}`),
   )
   const last = jobs.at(-1)
   return {
@@ -749,7 +752,7 @@ function taskButtons(job: Job): InlineButton[] {
 /** A task's card: sent when it starts, then edited as its plan is approved and when it ends. */
 export function taskCard(job: Job, card: Card, ctx: UiContext): View {
   const ended = job.status === 'done' || job.status === 'failed' || job.status === 'cancelled'
-  const lines = [`<b>#${job.id} started</b> · ${esc(ctx.label(job.projectDir))}`, quote(job.prompt, 600), esc(setupLine(job))]
+  const lines = [`<b>#${job.id} started</b> · ${esc(ctx.label(job.projectDir))}`, quote(taskTitle(job), 600), esc(setupLine(job))]
   if (card.plan !== undefined) lines.push(`Plan approved (${esc(card.plan)})${job.planText ? `\n${quote(markdownToPlain(job.planText), 500)}` : ''}`)
   if (ended) {
     const took = job.startedAt && job.finishedAt ? ` in ${duration(job.finishedAt - job.startedAt)}` : ''
@@ -851,6 +854,8 @@ export interface NoticeContext extends UiContext {
   now: number
   /** The first task a stacked task's branch carries (the bottom of its open stack); null if it isn't stacked. */
   stackFrom?: (job: Job) => number | null
+  /** The chain reaction a task belongs to: its branch is settled there, with the other features on it. */
+  chainOf?: (job: Job) => number | null
 }
 
 export function noticeView(n: Notice, ctx: NoticeContext): View {
@@ -925,7 +930,8 @@ export function noticeView(n: Notice, ctx: NoticeContext): View {
         .join('\n')
       const from = ctx.stackFrom?.(n.job) ?? n.job.stackedOn
       const range = from !== null ? ` #${from}–#${n.job.id}` : ''
-      const branch = n.job.branch && !n.job.branchNote ? [[btn(`Merge${range}`, `j:${n.job.id}:merge`), btn(`Pull request${range ? ` for${range}` : ''}`, `j:${n.job.id}:pr`)], [btn('Discard branch', `j:${n.job.id}:discard`)]] : []
+      const chain = ctx.chainOf?.(n.job) ?? null
+      const branch = chain !== null ? [[btn('Its chain reaction', `ch:v:${chain}`)]] : n.job.branch && !n.job.branchNote ? [[btn(`Merge${range}`, `j:${n.job.id}:merge`), btn(`Pull request${range ? ` for${range}` : ''}`, `j:${n.job.id}:pr`)], [btn('Discard branch', `j:${n.job.id}:discard`)]] : []
       // Answer only (Ask): it couldn't act, so carrying its proposal out is one tap.
       const doIt = n.job.execMode === 'plan' && !n.job.plan && n.job.sessionId ? [[btn('Do it', `j:${n.job.id}:do`)]] : []
       return longView(head, n.job.lastMessage, [...doIt, [btn('Follow up', `j:${n.job.id}:fu`), btn('New task here', `j:${n.job.id}:new`)], ...branch], {
@@ -1010,6 +1016,8 @@ export function noticeView(n: Notice, ctx: NoticeContext): View {
       return { html: 'Queue empty.', silent: true }
     case 'digest':
       return digestView(n.digest, ctx.now)
+    case 'chain':
+      return chainNewsView(n, ctx)
     case 'stalled':
       return {
         html:
@@ -1054,6 +1062,243 @@ export function taskLogView(id: number, lines: string[], screen: string | null):
   const log = lines.length ? lines.map(l => l.replace(/^\S+Z /, '')).join('\n') : 'Nothing about it in the log.'
   return {
     html: [`<b>#${id}'s log</b>`, `<pre>${esc(clip(log, 2500))}</pre>`, ...(screen ? ['<b>Its terminal</b>', `<pre>${esc(clip(screen, 1200))}</pre>`] : [])].join('\n'),
+  }
+}
+
+// --- Chain reactions -----------------------------------------------------------------------------
+
+/** What /chain starts: kept while you set it, and as your choices for the next one. */
+export interface ChainDraft {
+  folder: string | null
+  kind: ChainKind
+  focus: ChainFocus
+  /** What to look for, in your own words. */
+  direction: string
+}
+
+const FOCUSES = Object.keys(FOCUS_LABEL) as ChainFocus[]
+const focusRows = (current: ChainFocus, data: (f: ChainFocus) => string): InlineKeyboard => rows(FOCUSES.map(f => btn(chosen(f === current, FOCUS_LABEL[f]), data(f))), 3)
+
+const minutesText = (n: number): string => (n === 60 ? 'an hour' : plural(n, 'minute'))
+
+/** How the two kinds differ, with the wait that's set. */
+function kindText(kind: ChainKind, wait: number): string {
+  if (kind === 'controlled') return `<b>Controlled</b>: one list of ideas. ${wait === 0 ? 'It builds all of them without asking.' : `You pick; without an answer in ${minutesText(wait)}, all of them are built.`}`
+  return `<b>Uncontrolled</b>: new ideas again and again, until you stop it. ${wait === 0 ? 'It builds them one after another without asking.' : `You pick; without an answer in ${minutesText(wait)}, it builds the first one and asks about the next.`}`
+}
+
+/** Setting a chain reaction up. `folders`: the open list of folders, by number. */
+export function chainCard(d: ChainDraft, wait: number, ctx: UiContext, folders?: { paths: string[]; query: string | null }): View {
+  const list = folders
+    ? [
+        '',
+        folders.query === null ? '<b>Recent folders</b>' : `<b>Folders matching “${esc(folders.query)}”</b>`,
+        ...(folders.paths.length > 0 ? folders.paths.map((p, i) => numbered(i + 1, esc(ctx.label(p)))) : ['<i>None. Try another name.</i>']),
+      ]
+    : []
+  return {
+    html: [
+      '<b>New chain reaction</b>',
+      '<i>Claude looks for features to add, you pick the ones you want, and they’re built one after another on one branch.</i>',
+      '',
+      `Folder: <b>${d.folder ? esc(ctx.label(d.folder)) : 'pick one'}</b>`,
+      kindText(d.kind, wait),
+      `Look for: <b>${esc(FOCUS_LABEL[d.focus].toLowerCase())}</b>${d.direction ? `, and in your words: “${esc(clip(d.direction, 500))}”` : ''}`,
+      ...list,
+    ].join('\n'),
+    keyboard: [
+      [btn(chosen(d.kind === 'controlled', 'Controlled'), 'ch:k:c'), btn(chosen(d.kind === 'uncontrolled', 'Uncontrolled'), 'ch:k:u')],
+      ...focusRows(d.focus, f => `ch:f:${f}`),
+      [btn(opened(folders !== undefined, 'Folder'), folders ? 'ch:dx' : 'ch:d'), btn(d.direction ? 'Change your words' : 'In your own words', 'ch:w'), ...(d.direction ? [btn('Remove them', 'ch:wx')] : [])],
+      ...(folders ? [...numberRows(folders.paths.map(p => ({ data: `ch:d:${ctx.folderId(p)}`, chosen: p === d.folder }))), [btn('Find by name', 'ch:ds')]] : []),
+      [btn('Start', 'ch:go'), btn('Settings', 'ch:set')],
+    ],
+  }
+}
+
+const IDEA_MARK: Record<ChainIdea['state'], string> = { idea: '▫️', picked: '▪️', building: '🔨', done: '✅', failed: '❌', skipped: '⏭' }
+
+/** What a chain's message has open: the numbers ticked, the list to pick from while it builds, how to stop. */
+export interface ChainOpen {
+  picked: number[]
+  list?: boolean
+  stop?: boolean
+}
+
+/** The ideas in full: the title, why, and what it would build when there's room for all of it. */
+function ideaLines(ideas: ChainIdea[], room: number): string {
+  const render = (what: boolean, whyMax: number) =>
+    ideas.map(i => [`\n${numbered(i.n, `<b>${esc(i.title)}</b>`)}`, i.why ? esc(clip(i.why, whyMax)) : '', what && i.what ? `<blockquote expandable>${esc(i.what)}</blockquote>` : ''].filter(Boolean).join('\n')).join('\n')
+  const size = (html: string) => htmlToText(html).length
+  const full = render(true, 1000)
+  if (size(full) <= room) return full
+  const short = render(false, 1000)
+  if (size(short) <= room) return short
+  return render(false, Math.max(60, Math.floor((room - size(render(false, 0))) / Math.max(1, ideas.length))))
+}
+
+/** Whether a list says more about its ideas than its message has room for. */
+const cutShort = (ideas: ChainIdea[], html: string): boolean => ideas.some(i => i.what && !html.includes(esc(i.what)))
+
+/**
+ * A chain reaction as it stands, with the buttons that apply now. Every message about one is this,
+ * under a line of news; the last one is kept up to date, so what it shows is always true.
+ */
+export function chainView(c: ChainInfo, open: ChainOpen, ctx: NoticeContext, news: string[] = []): View {
+  if (c.stage === 'ended') return chainEndedView(c, ctx)
+  const id = c.id
+  const at = `${id}:${c.round}`
+  const building = c.ideas.find(i => i.state === 'building')
+  const asked = c.ask?.kind === 'next' ? c.ideas.find(i => i.n === c.ask!.n) : undefined
+  const free = c.ideas.filter(i => i.job === null)
+  const picking = c.ask?.kind === 'pick' || (open.list === true && free.length > 0 && !c.stopping)
+  const lines = [`<b>${esc(ctx.label(c.folder))}</b> · ${c.kind} chain reaction${c.round > 1 ? ` · round ${c.round}` : ''}`, ...news]
+  const keyboard: InlineKeyboard = []
+
+  if (c.stage === 'finding') lines.push(`#${c.job} looks for ${c.round > 1 ? 'new ' : ''}ideas${c.focus === 'any' ? '' : ` (${esc(FOCUS_LABEL[c.focus].toLowerCase())})`}. The list comes here.`)
+  if (building) lines.push(`<b>Now:</b> ${esc(named(building))} (#${building.job})`)
+  if (c.stopping) lines.push('<i>It stops once this one is done.</i>')
+
+  if (picking) {
+    if (c.ask?.kind === 'pick') lines.push(`<b>${plural(free.length, 'idea')}. Which ones?</b>`)
+    const after = `<i>Tap the numbers you want, then Start the picked.${c.ask ? ` ${esc(withoutAnswer(c, ctx.now))}` : ''}</i>`
+    const list = ideaLines(free, PART - htmlToText([...lines, after].join('\n')).length)
+    lines.push(list, '', after)
+    const picked = open.picked.filter(n => free.some(i => i.n === n))
+    keyboard.push(
+      ...rows(free.map(i => btn(chosen(picked.includes(i.n), String(i.n)), `ch:t:${at}:${i.n}`)), NUMBERS_PER_ROW),
+      [btn(free.length === 1 ? 'Start it' : 'Start all', `ch:a:${at}`), btn(picked.length > 0 ? `Start the picked (${picked.length})` : 'Start the picked', `ch:p:${at}`)],
+      [btn('Other ideas', `ch:m:${at}`), ...(cutShort(free, list) ? [btn('In full', `ch:i:${at}`)] : []), ...(c.ask?.kind === 'pick' ? [] : [btn('Back', `ch:s:${id}`)])],
+    )
+  } else if (asked) {
+    lines.push(`<b>Next:</b> ${esc(named(asked))}`, ...(asked.why ? [quote(asked.why, 600)] : []), `<i>${esc(withoutAnswer(c, ctx.now))}</i>`)
+    keyboard.push([btn('Go ahead', `ch:g:${at}:${asked.n}`), btn('Skip it', `ch:n:${at}:${asked.n}`)], ...(free.length > 1 ? [[btn('Pick from the list', `ch:l:${at}`)]] : []))
+  } else if (!c.stopping) {
+    const then = c.ideas.filter(i => i.state === 'picked')
+    if (then.length > 0) lines.push(`<b>Then:</b> ${esc(then.map(named).join(', '))}`)
+  }
+
+  if (c.built + c.failed + c.skipped > 0) lines.push(`<i>${esc(tally(c))} so far.</i>`)
+  if (open.stop) {
+    lines.push('', building ? '<b>Stop it now, or once this one is done?</b> Now drops what this one hasn’t finished; the ones before stay.' : '<b>Stop it?</b>')
+    return { html: lines.join('\n'), keyboard: [[...(building && !c.stopping ? [btn('After this one', `ch:xa:${id}`)] : []), btn('Stop now', `ch:xn:${id}`)], [btn('Never mind', `ch:s:${id}`)]] }
+  }
+  if (!picking && c.kind === 'uncontrolled' && !c.stopping) keyboard.push([btn('What to look for', `ch:o:${id}`), btn('Stop', `ch:x:${id}`)])
+  else keyboard.push([btn('Stop', `ch:x:${id}`)])
+  return { html: lines.join('\n'), keyboard }
+}
+
+/** What has just happened to a chain, in a line: the feature that ended, or that nobody answered. */
+export function chainNewsLines(n: ChainNews): string[] {
+  if (n.last) return [`${IDEA_MARK[n.last.state]} ${esc(outcomeOf(n.last))}`]
+  return n.waited ? ['No answer, so it goes ahead.'] : []
+}
+
+/** A chain's news, then where it stands. Quiet when it asks nothing. */
+export function chainNewsView(n: ChainNews, ctx: NoticeContext): View {
+  if (n.event === 'ended') return chainEndedView(n.chain, ctx, n.last)
+  return { ...chainView(n.chain, { picked: [] }, ctx, chainNewsLines(n)), silent: n.chain.ask === null }
+}
+
+/** How many of a finished chain's features its message names. */
+const ENDED_SHOWN = 25
+
+/** A chain that's over: what it built, and what to do with the branch it's on. */
+export function chainEndedView(c: ChainInfo, ctx: NoticeContext, last: ChainIdea | null = null): View {
+  const all = [...(c.earlier ?? []), ...c.ideas].filter(i => i.state === 'done' || i.state === 'failed')
+  const shown = all.slice(-ENDED_SHOWN)
+  const more = c.built + c.failed - shown.length
+  const lines = [
+    `<b>🏁 ${esc(ctx.label(c.folder))}: the ${c.kind} chain reaction is over</b>`,
+    last?.state === 'failed' ? `❌ ${esc(outcomeOf(last))}` : '',
+    `${esc(tally(c).replace(/^./, x => x.toUpperCase()))}.${c.ending ? ` ${esc(c.ending)}` : ''}`,
+    ...(more > 0 ? [`<i>${more} earlier, then:</i>`] : []),
+    ...shown.map(i => `${IDEA_MARK[i.state]} ${esc(i.title)}${i.job ? ` · #${i.job}` : ''}`),
+    c.outcome ? `<i>${esc(c.outcome)}</i>` : c.open > 0 && c.branch ? `<i>On branch</i> <code>${esc(c.branch)}</code><i>, one commit a feature.</i>` : '',
+  ]
+  const keyboard: InlineKeyboard = []
+  if (c.settle !== null && c.open > 0) {
+    keyboard.push([btn(c.open === 1 ? 'Merge it' : `Merge all ${c.open}`, `j:${c.settle}:merge`), btn('Pull request', `j:${c.settle}:pr`)], [btn(c.open === 1 ? 'Throw it away' : 'Throw them all away', `j:${c.settle}:discard`)])
+  }
+  keyboard.push([btn('New chain reaction', 'ch:new')])
+  return { html: lines.filter(Boolean).join('\n'), keyboard }
+}
+
+/** The list in full, for one that didn't fit its message. */
+export function chainIdeasView(c: ChainInfo, ctx: NoticeContext): View {
+  const md = c.ideas.map(i => `**${i.n}. ${i.title}**\n${i.why}\n${i.what}`).join('\n\n')
+  return longView(`<b>${esc(ctx.label(c.folder))}: the ideas in full</b>`, md, undefined, { name: `ideas-${c.id}-${c.round}.md`, caption: 'The ideas in full' }, { silent: true })
+}
+
+/** Another focus or your own words for one that's under way. */
+export function chainFocusView(c: ChainInfo, ctx: NoticeContext): View {
+  return {
+    html: [
+      `<b>What to look for</b> · ${esc(ctx.label(c.folder))}`,
+      `Now: <b>${esc(FOCUS_LABEL[c.focus].toLowerCase())}</b>${c.direction ? `, and in your words: “${esc(clip(c.direction, 500))}”` : ''}`,
+      '<i>A change counts from the next list of ideas on.</i>',
+    ].join('\n'),
+    keyboard: [...focusRows(c.focus, f => `ch:o:${c.id}:${f}`), [btn(c.direction ? 'Change your words' : 'In your own words', `ch:ow:${c.id}`), ...(c.direction ? [btn('Remove them', `ch:oz:${c.id}`)] : [])], [btn('Back', `ch:s:${c.id}`)]],
+  }
+}
+
+/** /chain with several under way: which one. */
+export function chainPickerView(list: ChainInfo[], ctx: NoticeContext): View {
+  return {
+    html: ['<b>Chain reactions</b>', ...list.map((c, i) => numbered(i + 1, `<b>${esc(ctx.label(c.folder))}</b> · ${c.kind} · ${esc(chainNow(c))}`)), '<i>Tap a number to open it.</i>'].join('\n'),
+    keyboard: [...numberRows(list.map(c => ({ data: `ch:v:${c.id}` }))), [btn('New chain reaction', 'ch:new')]],
+  }
+}
+
+/** What a chain is doing, in a few words. */
+export function chainNow(c: ChainInfo): string {
+  const building = c.ideas.find(i => i.state === 'building')
+  if (c.ask?.kind === 'pick') return `${plural(c.ideas.length, 'idea')} to pick from`
+  return building ? `building ${building.title}` : c.stage === 'finding' ? 'looking for ideas' : 'waits for your word on the next one'
+}
+
+export const CHAIN_WAITS = [0, 5, 10, 15, 30, 60]
+export const CHAIN_COUNTS = [0, 3, 5, 10]
+export type ChainTab = 'w' | 'f' | 'i'
+
+/** Settings → Chain reaction: one set for every chain. A button opens its choices, and closes them again. */
+export function chainSettingsView(s: ChainSettings, tab: ChainTab | null, o: { models: string[]; model: string; effort: Effort }): View {
+  const uses = (m: ChainSettings['ideas']) =>
+    !m.model && !m.effort ? `your task defaults (${modelEffort(o.model, o.effort)})` : `${modelEffort(m.model ?? o.model, m.effort ?? o.effort)}`
+  const waitLabel = (n: number) => (n === 0 ? 'Don’t wait' : n === 60 ? '1 hour' : `${n} min`)
+  // Tapping the open one closes it.
+  const tabOf = (t: ChainTab, label: string) => btn(opened(tab === t, label), tab === t ? 'g:ch' : `g:ch:t:${t}`)
+  const tabs = [tabOf('w', 'Wait'), tabOf('f', 'Features'), tabOf('i', 'Ideas')]
+  const modelRows = (m: ChainSettings['ideas'], op: 'f' | 'i'): InlineKeyboard => {
+    const families = modelFamilies([...o.models, ...(m.model ? [m.model] : [])], m.model)
+    const mine = m.model ? families.find(f => f.family === modelFamily(m.model!)) : undefined
+    return [
+      ...rows([btn(chosen(!m.model, 'Default model'), `g:ch:${op}m:-`), ...families.map(f => btn(chosen(f === mine, f.label), `g:ch:${op}m:${f === mine ? m.model : f.model}`))], 3),
+      ...(mine && mine.versions.length > 1 ? rows(mine.versions.map(v => btn(chosen(v.model === m.model, v.label), `g:ch:${op}m:${v.model}`)), 3) : []),
+      ...rows([btn(chosen(!m.effort, 'Default effort'), `g:ch:${op}e:-`), ...EFFORTS.map(e => btn(chosen(e === m.effort, effortLabel(e)), `g:ch:${op}e:${e}`))], 3),
+    ]
+  }
+  const choices: InlineKeyboard =
+    tab === 'w'
+      ? rows([...new Set([...CHAIN_WAITS, s.wait])].sort((a, b) => a - b).map(n => btn(chosen(s.wait === n, waitLabel(n)), `g:ch:w:${n}`)), 3)
+      : tab === 'f'
+        ? [[btn(chosen(s.build === 'plan', 'Plan first'), 'g:ch:b:plan'), btn(chosen(s.build === 'auto', 'Auto'), 'g:ch:b:auto')], ...modelRows(s.features, 'f')]
+        : tab === 'i'
+          ? [
+              [btn(chosen(s.scout === 'plan', 'Plan: only read'), 'g:ch:s:plan'), btn(chosen(s.scout === 'auto', 'Auto: try the app'), 'g:ch:s:auto')],
+              CHAIN_COUNTS.map(n => btn(chosen(s.count === n, n === 0 ? 'All it finds' : `${n} at most`), `g:ch:n:${n}`)),
+              ...modelRows(s.ideas, 'i'),
+            ]
+          : []
+  return {
+    html: [
+      '<b>Chain reactions</b>',
+      '<i>These count for every one, from its next step on.</i>',
+      `Wait: <b>${s.wait === 0 ? 'it doesn’t ask' : minutesText(s.wait)}</b>${s.wait === 0 ? ', and builds what it finds.' : ' for your answer, then it goes ahead by itself.'}`,
+      `Features: <b>${s.build === 'plan' ? 'plan first' : 'auto'}</b>${s.build === 'plan' ? ', and the plan is approved by itself' : ', straight to work'}. With ${esc(uses(s.features))}.`,
+      `Ideas: <b>${s.scout === 'plan' ? 'plan' : 'auto'}</b>, ${s.scout === 'plan' ? 'it only reads the project' : 'it may also run the app and try it'}. ${s.count === 0 ? 'As many as it finds, 12 at most' : `${s.count} at most`}. With ${esc(uses(s.ideas))}.`,
+    ].join('\n'),
+    keyboard: [tabs, ...choices, [btn('New chain reaction', 'ch:new'), btn('Back', 'g:set')]],
   }
 }
 
@@ -1125,6 +1370,8 @@ export function digestSettingsView(at: string | null): View {
 // --- Status -------------------------------------------------------------------------------------
 
 export interface StatusInfo {
+  /** The chain reactions under way. */
+  chains?: ChainInfo[]
   /** Every task running, oldest first, each with its last tool and when it ran. */
   running: { job: Job; lastTool: { tool: string; at: number } | null }[]
   /** How many may run at once. */
@@ -1174,7 +1421,7 @@ export function statusView(s: StatusInfo, ctx: NoticeContext): View {
   else lines.push('<b>Running</b>')
   for (const { job: a, lastTool } of s.running) {
     const since = a.startedAt ? ` · ${duration(ctx.now - a.startedAt)}` : ''
-    lines.push(`<b>#${a.id}</b> · ${esc(ctx.label(a.projectDir))} · ${esc(phaseText(a))}${since}`, `“${esc(oneLine(a.prompt, 140))}”`)
+    lines.push(`<b>#${a.id}</b> · ${esc(ctx.label(a.projectDir))} · ${esc(phaseText(a))}${since}`, `“${esc(oneLine(taskTitle(a), 140))}”`)
     const waiting = waitingLine(a, ctx.now)
     if (waiting) lines.push(`<i>${waiting}</i>`)
     else if (lastTool) lines.push(`<i>Last step: ${esc(lastTool.tool)}, ${duration(ctx.now - lastTool.at)} ago</i>`)
@@ -1184,9 +1431,11 @@ export function statusView(s: StatusInfo, ctx: NoticeContext): View {
     lines.push('', '<b>Waiting on you</b>')
     for (const ap of s.approvals) lines.push(`#${ap.jobId}: ${WAITING[ap.kind]}`)
   }
+  const chains = s.chains ?? []
+  if (chains.length > 0) lines.push('', '<b>Chain reactions</b>', ...chains.map(c => `${esc(ctx.label(c.folder))}: ${esc(chainNow(c))}`))
   if (s.queued.length > 0) {
     lines.push('', `<b>Next</b>${s.queued.length > 3 ? ` (${s.queued.length} waiting)` : ''}`)
-    for (const j of s.queued.slice(0, 3)) lines.push(`#${j.id} · ${esc(ctx.label(j.projectDir))}: “${esc(oneLine(j.prompt, 70))}”`)
+    for (const j of s.queued.slice(0, 3)) lines.push(`#${j.id} · ${esc(ctx.label(j.projectDir))}: “${esc(oneLine(taskTitle(j), 70))}”`)
   }
   const blocked = s.limits.blockedUntil && s.limits.blockedUntil > ctx.now ? `New tasks wait for the limit reset at ${esc(formatClock(s.limits.blockedUntil, ctx.now))}.` : ''
   const atLimit = Object.entries(s.limits.models ?? {})
@@ -1210,6 +1459,7 @@ export function statusView(s: StatusInfo, ctx: NoticeContext): View {
       keyboard.push([btn(ap.kind === 'question' ? (promptOf(ap) ? `Answer #${ap.jobId}'s terminal` : `Answer #${ap.jobId}'s question`) : `Review #${ap.jobId}'s plan`, `a:${ap.code}:show`)])
     }
   }
+  for (const c of chains.slice(0, 3)) keyboard.push([btn(`${c.ask?.kind === 'pick' ? 'Pick for' : 'Chain reaction:'} ${clip(ctx.label(c.folder), 30)}`, `ch:v:${c.id}`)])
   // Each running task has its own buttons, named by its number.
   for (const { job: a } of s.running) keyboard.push(taskButtons(a).map(b => ({ ...b, text: `${b.text} #${a.id}` }) as InlineButton))
   keyboard.push([btn('Refresh', 'g:st'), s.paused ? btn('Resume', 'g:resume') : btn('Pause', 'g:pause')])
@@ -1225,11 +1475,11 @@ export function statusView(s: StatusInfo, ctx: NoticeContext): View {
  */
 export function queueView(running: Job[], queued: Job[], ctx: UiContext, paused: boolean, selected: number | null = null): View {
   const lines: string[] = ['<b>Queue</b>']
-  for (const active of running) lines.push(`Running: <b>#${active.id}</b> · ${esc(ctx.label(active.projectDir))} · “${esc(oneLine(active.prompt, 90))}”`)
+  for (const active of running) lines.push(`Running: <b>#${active.id}</b> · ${esc(ctx.label(active.projectDir))} · “${esc(oneLine(taskTitle(active), 90))}”`)
   const shown = queued.slice(0, 20)
   shown.forEach((job, i) =>
     lines.push(
-      numbered(i + 1, `<b>#${job.id}</b>${job.onHold ? ' · <i>on hold</i>' : ''}${changing(job, ctx.now) ? ' · <i>being changed</i>' : ''} · ${esc(ctx.label(job.projectDir))} · ${esc(setupLine(job))}\n   “${esc(oneLine(job.prompt, 90))}”`),
+      numbered(i + 1, `<b>#${job.id}</b>${job.onHold ? ' · <i>on hold</i>' : ''}${changing(job, ctx.now) ? ' · <i>being changed</i>' : ''} · ${esc(ctx.label(job.projectDir))} · ${esc(setupLine(job))}\n   “${esc(oneLine(taskTitle(job), 90))}”`),
     ),
   )
   if (queued.length > shown.length) lines.push(`<i>And ${queued.length - shown.length} more.</i>`)
@@ -1289,7 +1539,7 @@ export function killPickerView(running: Job[], ctx: NoticeContext): View {
   return {
     html:
       '<b>Kill which task?</b>\n' +
-      running.map((j, i) => numbered(i + 1, `<b>#${j.id}</b> · ${esc(ctx.label(j.projectDir))}\n   “${esc(oneLine(j.prompt, 120))}”`)).join('\n') +
+      running.map((j, i) => numbered(i + 1, `<b>#${j.id}</b> · ${esc(ctx.label(j.projectDir))}\n   “${esc(oneLine(taskTitle(j), 120))}”`)).join('\n') +
       '\n<i>Tap its number, then again to confirm: Claude and everything it started stop.</i>',
     keyboard: numberRows(running.map(j => ({ data: `j:${j.id}:kill` }))),
   }
@@ -1301,7 +1551,7 @@ export function runningPickerView(running: Job[], verb: 'peek' | 'type' | 'keys'
   return {
     html:
       `<b>${what}</b>\n` +
-      running.map((j, i) => numbered(i + 1, `<b>#${j.id}</b> · ${esc(ctx.label(j.projectDir))}\n   “${esc(oneLine(j.prompt, 120))}”`)).join('\n') +
+      running.map((j, i) => numbered(i + 1, `<b>#${j.id}</b> · ${esc(ctx.label(j.projectDir))}\n   “${esc(oneLine(taskTitle(j), 120))}”`)).join('\n') +
       '\n<i>Tap its number.</i>',
     keyboard: numberRows(running.map(j => ({ data: verb === 'keys' ? `g:pk:${j.id}` : `g:${verb}:${j.id}` }))),
   }
@@ -1341,6 +1591,7 @@ export function settingsView(o: {
       [btn(`Watch chats: ${onOff(o.watch)}`, 'g:watch'), btn(`Auto-continue: ${onOff(o.watch && o.autoContinue)}`, 'g:auto')],
       [btn('Project folders', 'g:pf'), btn('Rescan folders', 'g:rescan')],
       [btn('Claude account', 'g:acct'), btn('Today digest', 'g:dg')],
+      [btn('Chain reactions', 'g:ch')],
     ],
   }
 }
@@ -1554,11 +1805,12 @@ export function helpHtml(machine: string): string {
     '',
     'Lists are numbered: every line is written out in full in the message, and the buttons are only the numbers. A ✓ marks what is chosen.',
     '<b>Screenshots.</b> Send them here with 📎 (Photo or File), one or several at once, before or after the prompt. They go on the task card you have open (or a new one; a caption becomes the prompt), up to 10, and Claude sees them. Inside a chat (Write here) they go into that chat.',
+    '<b>Chain reactions.</b> /chain: Claude looks for features to add, you pick the ones you want (or it goes ahead when you don’t answer), and they’re built one after another on one branch. Once, or on and on until you stop it.',
     'Kill, Sleep now and Clear ask for a second tap on the same button.',
     '',
     "I message you when a plan is ready, when Claude needs permission or asks something, when a usage limit pauses work, and when a task ends. News that needs nothing from you arrives silently.",
     '',
-    'Commands: /new /status /queue /tasks /chats /mac /sleep /settings /account /kill /finish /pause /resume /cancel /help',
+    'Commands: /new /status /queue /tasks /chats /mac /sleep /settings /account /chain /playbooks /today /kill /finish /pause /resume /cancel /help',
     'Typing <code>q myapp plan opus max&gt;low: …</code> works too.',
   ].join('\n')
 }

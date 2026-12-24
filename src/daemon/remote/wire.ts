@@ -136,6 +136,11 @@ export function wireNotice(n: Notice, o: { screens?: boolean } = {}): WireNotice
       return { type: n.type }
     case 'digest':
       return { type: n.type, digest: n.digest }
+    case 'chain': {
+      // Every event is kept for apps that were away: what to build is in the live state, not in each one.
+      const chain = { ...n.chain, ideas: n.chain.ideas.map(i => ({ ...i, what: '' })) }
+      return { type: n.type, event: n.event, chain, last: n.last && { ...n.last, what: '' }, waited: n.waited }
+    }
     default:
       // Every other notice is a job plus fields that are already plain data.
       return { ...n, job: jobInfo(n.job) } as WireNotice

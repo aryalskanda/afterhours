@@ -23,6 +23,7 @@
     "relay": "bun relay/src/main.ts",
     "e2e:remote": "bun scripts/e2e-remote.ts",
     "e2e:models": "bun scripts/e2e-models.ts",
+    "e2e:chains": "bun scripts/e2e-chains.ts",
     "client": "bun scripts/remote-client.ts",
     "e2e:docker": "bun scripts/e2e-docker.ts"
   },
