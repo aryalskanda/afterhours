@@ -6,9 +6,9 @@ Afterhours runs natively on **Windows 10 (version 1809 or newer) and Windows 11*
 
 - **Windows 10 1809+ or Windows 11**, 64-bit. Windows on Arm works too: it runs the x64 build.
 - **A Claude account** with a Pro or Max plan, or an API key.
-- **Git for Windows**. Claude Code on Windows runs its commands with Git Bash. If it's missing, the installer offers to install it with `winget`.
-- **Claude Code**. If it's missing, the installer offers to install it with Anthropic's own installer.
 - **Telegram** on your phone.
+
+Git for Windows (Claude Code on Windows runs its commands with Git Bash) and Claude Code itself, the installer adds if they're missing.
 
 ## Install
 
@@ -18,21 +18,23 @@ Open **PowerShell** or **Windows Terminal**. A normal window is fine; you don't 
 irm https://github.com/aryalskanda/afterhours/releases/latest/download/install.ps1 | iex
 ```
 
-It asks before it installs anything. Step by step:
+It stops only for what needs you: signing in to Claude, making your bot and tapping **Start**. Step by step:
 
-1. **Git for Windows**, if it isn't installed (`winget install Git.Git`).
+1. **Git for Windows**, if it isn't installed (`winget install Git.Git`; Windows may ask you to allow it).
 2. **Claude Code**, if it isn't installed (`irm https://claude.ai/install.ps1 | iex`, Anthropic's installer).
 3. **Afterhours itself**: it downloads `cq.exe`, checks it against the release's checksums, puts it in `%USERPROFILE%\.afterhours\bin` and adds that folder to your Path.
-4. **`cq setup`**, which walks you through the rest:
-   - signing Claude Code in, if you haven't;
-   - **the folder that holds your projects**: you browse for it, like a file picker. You start in your home folder; type a number to open a folder, `u` to go up (all the way to your drives, `C:\`, `D:\`…), and press Enter to choose the one you're in. Shortcuts to places setup found are offered too, and you can still type a path such as `D:\Projects`, or `"D:\My Projects"` when it has spaces;
-   - new tasks start with the recommended settings (change them on any task from your phone);
+4. **`cq setup`**, which does the rest:
+   - **signing in to Claude**, if you haven't: your browser opens for it, and setup goes on once you're signed in;
+   - **the folder Claude works in**: it takes the best one it finds (where you've used Claude Code, or a folder full of git projects). Your bot shows it once it's paired, with **Change folder**, your other drives included;
    - **starting in the background**: Afterhours is added to your startup apps, so it runs whenever you sign in to Windows, with no window;
-   - **your Telegram bot**: setup opens BotFather in Telegram. Send it `/newbot`, pick a name and a username ending in "bot", tap the token it sends to copy it, and press Enter in the terminal (setup reads it from your clipboard). Then send your bot the `/start <code>` message that `cq setup` shows.
+   - **your Telegram bot**: setup opens BotFather in Telegram with `/newbot` already typed. Send it, pick a name and a username ending in "bot", tap the token it sends to copy it, and press Enter in the terminal (setup reads it from your clipboard). No Telegram app on the PC? Do this at [web.telegram.org](https://web.telegram.org);
+   - **pairing**: setup opens your new bot and shows a QR code for your phone. Tap **Start**, and only you can use the bot.
+
+   New tasks start with the recommended settings, which you change on any task from your phone. `cq setup --custom` lets you browse for the folder and choose these in the terminal instead.
 
 When it's done, open a **new** terminal window (so it picks up the new Path) and run `cq doctor`. Every line should have a ✔ or a •.
 
-To install a particular version, set `$env:AFTERHOURS_VERSION = 'v0.6.0'` before the line. To answer yes to every question, set `$env:AFTERHOURS_YES = '1'`.
+To install a particular version, set `$env:AFTERHOURS_VERSION = 'v0.6.0'` before the line.
 
 ### Install by hand
 
@@ -78,7 +80,7 @@ Use **PowerShell** or **Windows Terminal**:
 | `cq restart` | Restarts the background service; running tasks keep going |
 | `cq st`, `cq ls`, `cq q …` | The queue from the terminal, as in the [README](../README.md#text-commands) |
 
-- **Folders.** Setup lets you browse for the folder, your other drives included. To change it later, use the bot's **Settings → Project folders** (**Change folder** or **Add another**, with Up, Next and Previous to move around), or type a Windows path anywhere: `cq folders add "D:\My Projects"`, or `q D:\Code\shop plan: …` in the bot or the terminal.
+- **Folders.** Setup takes the folder it finds your projects in. To change it, use the bot's **Settings → Project folders** (**Change folder** or **Add another**, with Up, Next and Previous to move around, your other drives included), or type a Windows path anywhere: `cq folders add "D:\My Projects"`, or `q D:\Code\shop plan: …` in the bot or the terminal.
 - **Staying awake.** While tasks run, Afterhours asks Windows not to sleep. When the work is done, the PC sleeps as usual.
 - **Lid closed (laptops).** Run `cq awake lid on` (or switch **Lid closed** on in the bot). While tasks run, Afterhours sets Windows' "When I close the lid" to **Do nothing**, for plugged in and on battery, and puts your own setting back when they're done, when you turn it off, or when the battery is below 20%. It needs no administrator rights. If your PC is managed and refuses, set **Do nothing** yourself in Control Panel → Power Options → "Choose what closing the lid does".
 - **Sleeping from your phone.** **Sleep now** in the bot (or `/sleep`) puts the PC to sleep. It can't wake it again: open the lid or press a key.

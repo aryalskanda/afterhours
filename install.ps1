@@ -3,18 +3,18 @@
 #
 #   irm https://github.com/{{repo}}/releases/latest/download/install.ps1 | iex
 #
-# What it does, asking before it installs anything:
+# What it does:
 #   1. Git for Windows, if it's missing (Claude Code runs its commands with Git Bash), with winget;
 #   2. Claude Code, if it's missing, with Anthropic's own installer;
 #   3. cq.exe, checked against the release's checksums, in %USERPROFILE%\.afterhours\bin, and that
 #      folder on your Path;
-#   4. `cq setup`: signing Claude in, your code folders, the defaults, starting Afterhours in the
-#      background whenever you sign in to Windows, and your Telegram bot.
+#   4. `cq setup`: signing Claude in, starting Afterhours in the background whenever you sign in to
+#      Windows, and connecting your Telegram bot.
 #
 # Settings, as environment variables:
 #   AFTERHOURS_REPO=owner/repo      where releases come from
 #   AFTERHOURS_VERSION=v0.6.0       install that release instead of the latest
-#   AFTERHOURS_YES=1                answer yes to every question
+#   AFTERHOURS_YES=1                remove the scheduled task of an old install in WSL without asking
 #   AFTERHOURS_BINARY=C:\...\cq.exe install this file instead of downloading one (for testing a build)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest is many times slower with its progress bar
@@ -65,10 +65,9 @@ if (-not [Environment]::Is64BitOperatingSystem) { Fail 'Afterhours needs 64-bit 
 # --- 1. Git for Windows ----------------------------------------------------------------------------
 Step '1. Git for Windows'
 if (-not (Find-GitBash)) {
-  Say 'Claude Code on Windows runs its commands with Git Bash, which comes with Git for Windows.'
+  Say 'Claude Code on Windows runs its commands with Git Bash, which comes with Git for Windows. Installing it (Windows may ask you to allow it)...'
   $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
   if (-not $winget) { Fail 'Install Git for Windows from https://git-scm.com/downloads/win, open a new PowerShell window, and run this again.' }
-  if (-not (Ask 'Install Git for Windows now (winget install Git.Git)?')) { Fail 'Afterhours needs Git for Windows. Run this again when you are ready.' }
   & winget.exe install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements
   Refresh-Path
   if (-not (Find-GitBash)) { Fail 'Git did not install. Install it from https://git-scm.com/downloads/win, then run this again.' }
@@ -78,8 +77,7 @@ Say "Git Bash: $(Find-GitBash)"
 # --- 2. Claude Code ----------------------------------------------------------------------------------
 Step '2. Claude Code'
 if (-not (Find-Claude)) {
-  Say 'Afterhours runs Claude Code, Anthropic''s coding assistant, with your own Claude account.'
-  if (-not (Ask 'Install Claude Code now (its official installer, from claude.ai)?')) { Fail 'Install Claude Code (https://claude.com/claude-code), then run this again.' }
+  Say 'Afterhours runs Claude Code, Anthropic''s coding assistant, with your own Claude account. Installing it with its official installer, from claude.ai...'
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command 'irm https://claude.ai/install.ps1 | iex'
   Refresh-Path
   if (-not (Find-Claude)) { Fail 'Claude Code did not install. See https://claude.com/claude-code, then run this again.' }

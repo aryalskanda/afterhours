@@ -186,6 +186,12 @@ describe('the checks', () => {
     expect(found([down], '1').title).toBe('One thing to fix')
     expect(found([ok, telegram], '1')).toMatchObject({ level: 'ok', title: 'Everything’s fine' })
   })
+
+  test('BotFather opens with /newbot typed, except where that isn’t what to send', () => {
+    expect(found([telegram], '1').html).toContain('href="https://t.me/BotFather?text=/newbot"')
+    const refused: Check = { level: 'bad', text: 'Telegram: Unauthorized', fix: [{ say: 'Ask @BotFather for the token again (/mybots):', run: 'cq telegram', blank: 'token' }] }
+    expect(found([refused], '1').html).toContain('href="https://t.me/BotFather"')
+  })
 })
 
 const INFO: PageInfo = { env: MAC, system: 'macOS 26.1', version: '1.0.0', standalone: false }

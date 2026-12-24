@@ -5,8 +5,9 @@ Afterhours runs the same on Linux as on a Mac: the queue, plans, permissions, us
 ## What you need
 
 - Linux on x64 or arm64: Ubuntu 22.04 or newer, Debian 12 or newer, Fedora, Amazon Linux 2023, and the like. On Windows, Afterhours runs natively: see [windows.md](windows.md). It also still runs inside WSL2 as on any Linux.
-- tmux, git and curl: `sudo apt-get install -y tmux git curl` (or `dnf`, `pacman`…).
-- Claude Code: `curl -fsSL https://claude.ai/install.sh | bash`, then sign in (see below).
+- A Claude account with a Pro or Max plan (or an API key), and Telegram.
+
+What Afterhours runs on (tmux, git, curl and Claude Code), the installer adds if it's missing.
 
 ## Install
 
@@ -15,20 +16,23 @@ curl -fsSL https://github.com/aryalskanda/afterhours/releases/latest/download/in
 ```
 
 The script:
-- checks that tmux, git, curl and Claude Code are there;
+- installs tmux, git and curl with your package manager (`sudo` may ask for your password) and Claude Code with Anthropic's installer, where they're missing;
 - downloads the build for your machine and checks it against the release's checksums;
-- runs `cq install`, which puts `cq` in `~/.afterhours/bin`, links it into `~/.local/bin`, and starts it as a **systemd user service**.
+- runs `cq install`, which puts `cq` in `~/.afterhours/bin`, links it into `~/.local/bin`, and starts it as a **systemd user service**;
+- runs `cq setup`, which stops for two things: signing in to Claude, and your Telegram bot. It opens BotFather with `/newbot` typed and takes the token from your clipboard, or you paste it. Then it opens your new bot and shows a QR code for your phone: tap **Start**, and it's paired.
 
 It also turns on lingering, so the service keeps running after you log out and starts at boot. Where your system doesn't allow that without `sudo`, it shows the command to run.
 
 From source instead, with [Bun](https://bun.sh): `git clone … && cd afterhours && bun install && bun src/cli/cq.ts install`.
 
-Then connect your Telegram bot and check everything (`cq setup`, which the installer runs for you, does this too):
+After that from source, or if you stopped before the end, run `cq setup`: it goes on with what's left. To connect a bot without it, and to check everything:
 
 ```sh
 cq telegram <token>   # the token from @BotFather: send it /newbot in Telegram
 cq doctor
 ```
+
+`cq telegram` on its own shows the link and the QR code again, for as long as your bot isn't paired.
 
 Day to day:
 - `cq web` shows whether everything works and has every handy command to copy, in your browser. On a server without a screen it prints an `ssh -L` line to run on your own computer, and the address to open there.
@@ -38,7 +42,7 @@ Day to day:
 
 ## Signing Claude Code in on a server
 
-- **Over SSH:** run `claude` and pick how to sign in. It shows a link; open it on any device, sign in, and paste the code back into the terminal.
+- **Over SSH:** run `claude auth login` (`cq setup` does it for you). It shows a link; open it on any device, sign in, and paste the code back into the terminal. To pay for API use instead of a plan, it's `claude auth login --console`.
 - **Without a browser on the server, or for many servers:**
   1. On your own computer, run `claude setup-token` (needs a Claude Pro or Max plan). It shows a long-lived token.
   2. Put it on the server, readable only by you:
@@ -55,19 +59,19 @@ Day to day:
 
 - **Network:** Afterhours only connects out (to Anthropic, Telegram and GitHub), so the server needs no inbound ports. Keep SSH for setup, or use your cloud's console session (AWS Systems Manager, say).
 - **User:** run it as an ordinary user, not root. Claude Code won't skip permission prompts as root anyway.
-- **Folders:** `cq setup` asks which folders hold your projects; the bot only browses those.
+- **Setup over SSH:** there's no browser to open there, so `cq setup` shows each link (Claude's sign-in, BotFather, your new bot) to open on the computer or phone you're at.
+- **Folders:** `cq setup` takes the folder it finds your projects in, or your home folder when there are none yet. The bot shows it once it's paired, with **Change folder**, and only browses that.
 - **Sleep:** a server doesn't sleep. On a Linux laptop, `cq awake lid on` keeps it working with the lid closed (no password), and `/sleep` in the bot suspends it.
 
-This cloud-init (Ubuntu 24.04) sets everything up at first boot; you then sign in and connect Telegram over SSH (`claude`, then `cq setup`):
+This cloud-init (Ubuntu 24.04) installs everything at first boot; you then run `cq setup` over SSH, to sign in and connect Telegram:
 
 ```yaml
 #cloud-config
 package_update: true
 packages: [tmux, git, curl]
 runcmd:
-  # A user service manager for "ubuntu" that runs without a login, and the tools as that user.
+  # A user service manager for "ubuntu" that runs without a login, and Afterhours and Claude Code as that user.
   - loginctl enable-linger ubuntu
-  - sudo -iu ubuntu bash -lc 'curl -fsSL https://claude.ai/install.sh | bash'
   - sudo -iu ubuntu env XDG_RUNTIME_DIR=/run/user/1000 bash -lc 'curl -fsSL https://github.com/aryalskanda/afterhours/releases/latest/download/install.sh | sh'
 ```
 
@@ -84,7 +88,7 @@ The engine image has Claude Code, tmux and git, and runs as a non-root user:
 ```sh
 docker build -f packaging/docker/Dockerfile -t afterhours .
 docker run -d --name afterhours --hostname build-box --restart unless-stopped -v afterhours:/home/afterhours afterhours
-docker exec -it afterhours claude              # sign in once
+docker exec -it afterhours claude auth login    # sign in once
 docker exec -it afterhours cq telegram <token>  # connect your Telegram bot
 ```
 

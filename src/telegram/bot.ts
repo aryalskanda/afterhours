@@ -841,7 +841,7 @@ export class TelegramBridge {
     if (tries >= MAX_PAIR_ATTEMPTS) return
     const typed = (/^\/start\s+(\d{6})$/.exec(text) ?? /^(\d{6})$/.exec(text))?.[1]
     if (!typed) {
-      if (text.startsWith('/start')) await this.sendText(m.chat.id, `Send /start followed by the pairing code that \`cq telegram\` printed on your ${this.word}.`)
+      if (text.startsWith('/start')) await this.sendText(m.chat.id, `To pair, open the link that \`cq telegram\` shows on your ${this.word}, or scan its QR code, and tap Start. Sending /start and the code at its end works too.`)
       return
     }
     if (typed !== this.pairCode()) {

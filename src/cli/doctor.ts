@@ -68,7 +68,7 @@ export async function claudeStatus(config: Config = loadConfig()): Promise<Claud
 }
 
 /** How to call a program found at `path`: by its name where that's enough, else by the path (just installed, say). */
-function called(name: string, path: string): string {
+export function called(name: string, path: string): string {
   if (Bun.which(name)) return name
   const quoted = shellQuote(path, isWindows)
   if (quoted !== path) return isWindows ? `& ${quoted}` : quoted
@@ -117,7 +117,7 @@ export async function checks(o: { health?: Health | null } = {}): Promise<Check[
 
   const claude = await claudeStatus(config)
   if (!claude.path) bad('Claude Code not found', { hint: ': install it from https://claude.com/claude-code', fix: [{ say: 'Its own installer, from Anthropic:', run: CLAUDE_INSTALLER }] })
-  else if (!claude.loggedIn) bad(`Claude Code ${claude.version} is not signed in`, { hint: ': run `claude` and sign in', fix: [{ run: `${called('claude', claude.path)} auth login` }] })
+  else if (!claude.loggedIn) bad(`Claude Code ${claude.version} is not signed in`, { hint: ': run `claude auth login`', fix: [{ run: `${called('claude', claude.path)} auth login` }] })
   else ok(`Claude Code: ${claude.version}, signed in${claude.authMethod ? ` (${claude.authMethod})` : ''}`)
 
   // Without Claude Code, or tmux, it doesn't start: those come first.
@@ -170,7 +170,7 @@ export async function checks(o: { health?: Health | null } = {}): Promise<Check[
     else if (r?.enabled) bad(`Remote access: not connected to ${r.relay}${r.error ? ` (${r.error})` : ''}${relayAnswers && !relayAnswers.ok ? `; it doesn't answer (${relayAnswers.error})` : answers}`, { fix: [{ say: 'It keeps trying by itself. To see how it’s set up:', run: `${cq} remote` }] })
     const tg = health.telegram
     if ('bot' in tg && tg.ok && tg.paired) ok(`Telegram: ${tg.bot} · paired with ${tg.owner ?? 'you'}`)
-    else if ('bot' in tg && tg.ok) bad(`Telegram: ${tg.bot} is running but not paired yet`, { hint: ' (cq telegram shows the code)', fix: [{ say: 'This shows the code to send your bot:', run: `${cq} telegram` }] })
+    else if ('bot' in tg && tg.ok) bad(`Telegram: ${tg.bot} is running but not paired yet`, { hint: ' (cq telegram shows the link to open)', fix: [{ say: 'This shows a link to open on your phone. Tap Start there:', run: `${cq} telegram` }] })
     else if (config.telegram.enabled) {
       // Telegram's words for a token that was revoked, or mistyped.
       const refused = /unauthorized|not found/i.test(tg.error ?? '')

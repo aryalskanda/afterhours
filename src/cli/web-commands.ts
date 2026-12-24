@@ -133,12 +133,12 @@ function everyDay(env: Env): Card[] {
 function settingUp(env: Env): Card[] {
   const { cq } = env
   return [
-    { title: 'Set it up, step by step', say: 'Claude Code, your project folder, your phone. Safe to repeat.', lines: [{ run: `${cq} setup` }] },
+    { title: 'Set it up, step by step', say: 'Claude Code, the background service, your phone. Safe to repeat.', lines: [{ run: `${cq} setup` }] },
     {
       title: 'Connect Telegram',
       lines: [
         { say: 'Send /newbot to @BotFather and paste the token it gives you:', run: `${cq} telegram`, blank: 'token' },
-        { say: 'Then this shows the code to pair, or who it’s paired with:', run: `${cq} telegram` },
+        { say: 'Then this shows the link that pairs your phone, or who it’s paired with:', run: `${cq} telegram` },
       ],
     },
     {

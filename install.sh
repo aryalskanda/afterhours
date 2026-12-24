@@ -16,7 +16,6 @@
 #   AFTERHOURS_BINARY=./cq      install this binary instead of downloading one
 #   AFTERHOURS_REPO=owner/repo  where releases come from
 #   AFTERHOURS_BASE_URL=…       download from here instead (for tests)
-#   AFTERHOURS_YES=1            answer yes to every question (for scripts and cloud-init)
 #   AFTERHOURS_NO_SETUP=1       stop after installing; run `cq setup` yourself later
 set -eu
 
@@ -30,15 +29,8 @@ fail() {
 }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# Questions go to the terminal even when this script arrives through a pipe (curl … | sh).
+# Setup talks to the terminal even when this script arrives through a pipe (curl … | sh).
 tty_ok() { [ -r /dev/tty ] && [ -w /dev/tty ] && (: </dev/tty) 2>/dev/null; }
-yes_to() {
-  [ "${AFTERHOURS_YES:-}" = 1 ] && return 0
-  tty_ok || return 1
-  printf '%s [Y/n] ' "$1" >/dev/tty
-  read -r answer </dev/tty || answer=n
-  case "$answer" in '' | y | Y | yes | YES | Yes) return 0 ;; *) return 1 ;; esac
-}
 
 case "$(uname -s)" in
   Darwin) os=darwin ;;
@@ -108,13 +100,9 @@ claude_path() {
 }
 if ! claude_path >/dev/null; then
   step "2. Claude Code"
-  say "Afterhours runs Claude Code, Anthropic's coding assistant, with your own Claude account."
-  if yes_to "Install Claude Code now (its official installer, from claude.ai)?"; then
-    curl -fsSL https://claude.ai/install.sh | bash
-    claude_path >/dev/null || fail "Claude Code didn't install. See https://claude.com/claude-code, then run this again."
-  else
-    fail "Install Claude Code (https://claude.com/claude-code), then run this again."
-  fi
+  say "Afterhours runs Claude Code, Anthropic's coding assistant, with your own Claude account. Installing it with its official installer, from claude.ai…"
+  curl -fsSL https://claude.ai/install.sh | bash
+  claude_path >/dev/null || fail "Claude Code didn't install. See https://claude.com/claude-code, then run this again."
 fi
 
 # --- 3. Afterhours ----------------------------------------------------------------------------
@@ -180,5 +168,5 @@ if [ "${AFTERHOURS_NO_SETUP:-}" = 1 ] || ! tty_ok; then
   say "  cq web"
   exit 0
 fi
-step "4. Setting up (Claude Code, your folders, your Telegram bot)"
+step "4. Setting up (signing Claude in, your Telegram bot)"
 "$cq" setup </dev/tty

@@ -138,6 +138,9 @@ export function systemdUnit(program: string): string {
 Description=${BRAND.name}: queue Claude Code tasks and run them while you're away
 After=network-online.target
 Wants=network-online.target
+# Every start you ask for happens: setup, run again right after you stopped it, would soon reach
+# systemd's limit of 5 in 10 seconds. A crash loop stays slow all the same (RestartSec below).
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=${quote(program)} daemon

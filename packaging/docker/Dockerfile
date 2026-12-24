@@ -4,7 +4,7 @@
 # Run it, keeping its home (sign-in, settings, queue, your projects) in a volume:
 #   docker run -d --name afterhours --restart unless-stopped -v afterhours:/home/afterhours afterhours
 # Then, once:
-#   docker exec -it afterhours claude            sign Claude Code in (or pass CLAUDE_CODE_OAUTH_TOKEN, see docs/linux.md)
+#   docker exec -it afterhours claude auth login   sign Claude Code in (or pass CLAUDE_CODE_OAUTH_TOKEN, see docs/linux.md)
 #   docker exec -it afterhours cq pair --relay wss://relay.example.com
 # Projects go in /home/afterhours/projects (clone them there, or mount a folder over it).
 # It only makes outbound connections: no ports to publish.

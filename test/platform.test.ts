@@ -17,6 +17,8 @@ describe('the background service', () => {
     expect(unit).toContain('WantedBy=default.target')
     // systemd refuses a quoted WorkingDirectory ("path is not absolute").
     expect(unit).toMatch(/^WorkingDirectory=\/[^"\n]*$/m)
+    // Setup run a few times in a row starts it each time, instead of leaving it stopped.
+    expect(unit.split('[Service]')[0]).toContain('\nStartLimitIntervalSec=0\n')
   })
 
   test("systemd: paths with % or spaces don't break the unit", () => {

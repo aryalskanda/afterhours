@@ -1,3 +1,4 @@
+import { renderUnicodeCompact } from 'uqr'
 import type { Health } from '../daemon/main'
 import { DEFAULT_CONFIG, loadConfig, readToken, searchPath } from '../shared/config'
 import { installCommand } from '../platform/os'
@@ -105,6 +106,16 @@ export function ask(question: string, fallback = ''): string {
 
 export function confirmYes(question: string): boolean {
   return /^y(es)?$/i.test(ask(`${question} (Y/n)`, 'y'))
+}
+
+/** A link as a QR code for a phone's camera: white on black whatever the terminal's colours, so phones read it on light themes too. */
+export function qr(text: string): string {
+  const art = renderUnicodeCompact(text, { ecc: 'L', border: 2 })
+  if (!process.stdout.isTTY) return art
+  return art
+    .split('\n')
+    .map(line => `  \x1b[97;40m${line}\x1b[0m`)
+    .join('\n')
 }
 
 /**

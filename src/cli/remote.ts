@@ -2,11 +2,10 @@
 
 import { fingerprint, type OfferView } from '@afterhours/protocol'
 import { resolve } from 'node:path'
-import { renderUnicodeCompact } from 'uqr'
 import type { RemoteStatus } from '../daemon/remote'
 import { BRAND } from '../shared/brand'
 import { expandHome, loadConfig, readToken, saveConfig } from '../shared/config'
-import { daemonUrl } from './util'
+import { daemonUrl, qr } from './util'
 
 type Role = 'owner' | 'operator' | 'viewer'
 
@@ -91,16 +90,6 @@ export function relayAddress(text: string): string | null {
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name)
   return i >= 0 ? args[i + 1] : undefined
-}
-
-/** White on black whatever the terminal's colours, so phones read it on light themes too. */
-function qr(text: string): string {
-  const art = renderUnicodeCompact(text, { ecc: 'L', border: 2 })
-  if (!process.stdout.isTTY) return art
-  return art
-    .split('\n')
-    .map(line => `  \x1b[97;40m${line}\x1b[0m`)
-    .join('\n')
 }
 
 /** `cq pair [--relay wss://…] [--role owner|operator|viewer] [--name <this machine>] [--yes]` */

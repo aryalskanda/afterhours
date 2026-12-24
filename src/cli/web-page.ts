@@ -4,6 +4,7 @@
 
 import { BRAND } from '../shared/brand'
 import type { Check, Line } from './doctor'
+import { BOTFATHER } from './telegram'
 import { shellQuote } from './util'
 import { groups, type Card, type Env } from './web-commands'
 
@@ -128,9 +129,9 @@ function command(l: Line): string {
   return `<div class="command"><code>${esc(l.run)}</code>${blank}<button class="copy" type="button" aria-label="Copy ${esc(l.run)}">Copy</button></div>`
 }
 
-/** Telegram's own bot for making bots is a tap away. */
+/** Telegram's own bot for making bots is a tap away, with /newbot typed where that's what to send it. */
 function linked(text: string): string {
-  return esc(text).replace('@BotFather', '<a href="https://t.me/BotFather" target="_blank" rel="noreferrer">@BotFather</a>')
+  return esc(text).replace('@BotFather', `<a href="${text.includes('/newbot') ? BOTFATHER : 'https://t.me/BotFather'}" target="_blank" rel="noreferrer">@BotFather</a>`)
 }
 
 export function esc(text: string): string {

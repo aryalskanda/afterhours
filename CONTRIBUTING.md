@@ -67,7 +67,7 @@ To try the bot, make a second bot with [@BotFather](https://t.me/BotFather), bec
 { "port": 7797, "telegram": { "enabled": true, "token": "<your test bot's token>" } }
 ```
 
-Then restart the daemon and run `bun src/cli/cq.ts telegram` in the same shell. It prints the code to send to the bot.
+Then restart the daemon and run `bun src/cli/cq.ts telegram` in the same shell. It shows the link that pairs your phone, as a QR code too.
 
 ## Where things are
 

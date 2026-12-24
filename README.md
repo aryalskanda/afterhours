@@ -61,7 +61,7 @@ The question people ask most: *can I, straight from my phone, start Claude in a 
 | **Your local files, `.env`, databases, local services** | Yes | Not by default (untracked files and local services aren't there) | Yes |
 | **Permission requests and questions on your phone** | Yes | Yes | Yes (unanswered ones are denied, or Claude uses its judgment, after a timeout) |
 | **Computer must stay on** | Yes | No | Yes (and it keeps the computer awake while there's work) |
-| **Setup** | Built in | Built in | Install it, make a Telegram bot (about five minutes) |
+| **Setup** | Built in | Built in | Install it, make a Telegram bot, tap Start |
 | **Cost** | Your Claude plan | Your Claude plan (counts toward its limits) | Your Claude plan; Afterhours is free |
 
 Use the **Claude app** to talk to one live session, or when the work is in a GitHub repo and your computer is off. Use **Afterhours** to hand off a list of tasks for your own machine: tonight's refactor in one project, then tests in another, then a fix that waits for the limit reset. They work together, too: every task Afterhours runs is an ordinary Claude Code conversation you can open in VS Code, the terminal or, with Remote Control, the Claude app.
@@ -72,11 +72,11 @@ This comparison is from Anthropic's docs for Claude Code 2.1 ([Remote Control](h
 
 You need three things before you start:
 
-1. **A Claude account** with a Pro or Max plan (or an API key). Afterhours uses Claude Code with it; the installer can install Claude Code for you.
+1. **A Claude account** with a Pro or Max plan (or an API key). Afterhours uses Claude Code with it, and installs Claude Code if you don't have it.
 2. **Telegram** on your phone. You make a bot in it during setup (it takes a minute, and the setup tells you how).
 3. **A computer that stays on**: a Mac, a Windows PC, a Linux machine or a cloud server. The tasks run there.
 
-Then paste **one** line into a terminal. It asks before it installs anything, and shows you what it's doing.
+Then paste **one** line into a terminal. It installs what's missing, shows you what it's doing, and stops only for what needs you: signing in to Claude, making your bot and tapping **Start** (on a Mac, one switch too).
 
 ### macOS
 
@@ -94,7 +94,7 @@ Afterhours runs natively on Windows: no WSL, and no administrator rights. Open *
 irm https://github.com/aryalskanda/afterhours/releases/latest/download/install.ps1 | iex
 ```
 
-It installs Git for Windows and Claude Code if they're missing (it asks first), puts `cq` on your Path and runs `cq setup`. More in [docs/windows.md](docs/windows.md).
+It installs Git for Windows and Claude Code if they're missing (Windows may ask you to allow it), puts `cq` on your Path and runs `cq setup`. More in [docs/windows.md](docs/windows.md).
 
 ### Linux, and servers in the cloud
 
@@ -107,16 +107,19 @@ Works on Ubuntu 22.04+, Debian 12+, Fedora, Arch, Amazon Linux 2023 and the like
 ### What the installer does
 
 1. Installs `tmux`, `git` and `curl` with your system's package manager if they're missing, without asking (Homebrew on a Mac; `apt`, `dnf`, `yum`, `pacman`, `zypper`, `apk` or `xbps` on Linux, with `sudo`, which may ask for your password). `cq setup` and `cq install` do the same for `tmux`, so there's nothing to install first. On Windows it needs only Git for Windows (with `winget`): tasks run in Windows' own terminals instead of tmux.
-2. Installs Claude Code with Anthropic's own installer if it isn't there.
+2. Installs Claude Code with Anthropic's own installer if it isn't there, without asking either.
 3. Downloads Afterhours, checks it against the release's checksums, and puts `cq` on your PATH.
 4. Starts it in the background, so it runs whenever you're signed in (a LaunchAgent on a Mac, a systemd service on Linux, a startup app on Windows).
-5. Runs **`cq setup`**, which walks you through:
-   - signing Claude Code in, if you haven't;
-   - **the folder that holds your projects**: you browse for it like in a file picker, starting in your home folder. Type a number to open a folder, `u` to go up (as far as the top of the disk; on Windows, to your drives), Enter to choose the folder you're in. Setup also offers shortcuts to places it found (where you've used Claude Code, folders full of git projects). You can change it later, or add another, from Telegram (**Settings → Project folders**) or the Afterhours app;
-   - new tasks start with the recommended settings (Claude plans first, Sonnet, high effort, on its own git branch), which you change on any task from your phone. `cq setup --custom` asks about them instead;
-   - **Full Disk Access** (Mac only): it opens the right System Settings pane and tells you what to add. The Claude sessions Afterhours starts need it to work in folders like `~/Documents` while nobody is there to click "Allow". The permission goes to a tiny launcher that never changes, so updates keep it;
-   - whether this is a laptop you want to keep working with its lid closed;
-   - **your Telegram bot**: setup opens **BotFather** (Telegram's official bot for making bots) for you. Send it `/newbot`, pick a name and a username ending in "bot", and tap the token it sends back to copy it. Press Enter in the terminal and setup picks the token up from your clipboard (pasting works too). Then send your bot the `/start <code>` message setup shows you.
+5. Runs **`cq setup`**, which stops only for what needs you:
+   - **signing in to Claude**, if you haven't: your browser opens for it, and setup goes on once you're signed in;
+   - **Full Disk Access** (Mac only): it opens the right System Settings pane, with the path to add already copied. The Claude sessions Afterhours starts need it to work in folders like `~/Documents` while nobody is there to click "Allow". The permission goes to a tiny launcher that never changes, so updates keep it;
+   - **your Telegram bot**: setup opens **BotFather** (Telegram's official bot for making bots) with `/newbot` already typed. Send it, pick a name and a username ending in "bot", and tap the token it sends back to copy it. Press Enter in the terminal and setup picks the token up from your clipboard (pasting works too). No Telegram app on the computer? Do this at [web.telegram.org](https://web.telegram.org);
+   - **pairing**: setup opens your new bot and shows a QR code for your phone. Tap **Start**, and only you can use the bot.
+
+The rest it decides for you, and you can change it later:
+- **The folder Claude works in** is the best one it finds: where you've used Claude Code, or a folder full of git projects. Your bot shows it as soon as it's paired, with **Change folder**. Later it's in **Settings → Project folders**, or in the Afterhours app.
+- **New tasks** start with the recommended settings (Claude plans first, Sonnet, high effort, on its own git branch), which you change on any task from your phone. `cq setup --custom` lets you browse for the folder and choose these in the terminal instead.
+- **A laptop** stays awake while tasks run. To keep it working with its lid closed too, switch on **Lid closed** in the bot, or run `cq awake lid on` (a Mac needs your password for it once).
 
 Setup shows "Step 2 of 6" as it goes, so you can see the end. After it, you don't need commands: **everything else happens in Telegram** (the folders, the settings, sleeping the computer). If you do want the terminal, there's nothing to remember: **`cq web`** opens a page in your browser that shows whether everything works, with the command that fixes what doesn't, and every handy command with a **Copy** button. Or type **`cq`** on its own for a short numbered menu (check everything, choose folders, connect Telegram again, update, restart). Run `cq setup` again whenever you like; it is safe to repeat.
 
@@ -450,7 +453,7 @@ The words before the first colon count as options only if every one of them is a
 
 | Key | Default | |
 | --- | --- | --- |
-| `folders.roots` | chosen in `cq setup` | The project folders the folder browser and search cover. Change them with `cq folders add\|remove <path>`. The map stays current: a watch updates it within seconds of a folder being made, renamed or removed, and the whole tree is checked every 15 minutes. It goes as deep as your folders do, and two levels inside a project (a git repo, a package…) |
+| `folders.roots` | the best folder `cq setup` finds | The project folders the folder browser and search cover. Change them with `cq folders add\|remove <path>`. The map stays current: a watch updates it within seconds of a folder being made, renamed or removed, and the whole tree is checked every 15 minutes. It goes as deep as your folders do, and two levels inside a project (a git repo, a package…) |
 | `defaults` | plan → auto, `sonnet`, `high` | Used for your first task; after that, new cards start with your last choices |
 | `isolate` | `true` | New conversations run on their own branch |
 | `models` | none | Extra model buttons. The models Claude Code offers your account, older versions included, are found on their own (asked every hour, after a Claude Code update and after an account switch) and come first; add a pinned version here (`claude-opus-4-8`) |

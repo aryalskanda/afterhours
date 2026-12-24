@@ -82,13 +82,13 @@ describe('install.sh', () => {
     }
   })
 
-  // What a friend on a fresh machine has: no tmux, and nobody to ask (a pipe, ssh without a tty).
-  describe.skipIf(process.platform === 'win32')('with tmux missing', () => {
-    const hidden = new Set(['tmux', 'sudo', 'apt-get', 'dnf', 'yum', 'pacman', 'zypper', 'apk', 'xbps-install', 'brew'])
+  // What a friend on a fresh machine has: no tmux or no Claude Code, and nobody to ask (a pipe, ssh without a tty).
+  describe.skipIf(process.platform === 'win32')('with something missing', () => {
+    const hidden = new Set(['tmux', 'claude', 'sudo', 'apt-get', 'dnf', 'yum', 'pacman', 'zypper', 'apk', 'xbps-install', 'brew'])
     const mac = process.platform === 'darwin'
 
-    /** A machine without tmux: every tool in /usr/bin and /bin but the installers and tmux, plus stubs. */
-    function machine(o: { manager: boolean }) {
+    /** A machine without tmux: every tool in /usr/bin and /bin but the installers and tmux, plus stubs. Or with tmux, and without Claude Code. */
+    function machine(o: { manager: boolean; claude?: boolean }) {
       const root = mkdtempSync(join(tmpdir(), 'cq-install-'))
       const home = join(root, 'home')
       const bin = join(root, 'bin')
@@ -110,7 +110,13 @@ describe('install.sh', () => {
         writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
         chmodSync(join(bin, name), 0o755)
       }
-      stub('claude', 'exit 0')
+      if (o.claude === false) {
+        stub('tmux', 'exit 0')
+        // Anthropic's installer, without going online: it puts a claude where the real one does.
+        const installer = 'mkdir -p "$HOME/.local/bin"; printf "#!/bin/sh\\nexit 0\\n" > "$HOME/.local/bin/claude"; chmod +x "$HOME/.local/bin/claude"'
+        rmSync(join(bin, 'curl'), { force: true })
+        stub('curl', `case "$*" in *claude.ai*) echo "curl $*" >> "${calls}"; echo '${installer}' ;; *) exec /usr/bin/curl "$@" ;; esac`)
+      } else stub('claude', 'exit 0')
       if (o.manager) {
         // The package manager "installs" tmux by putting one on the path.
         const manager = mac ? 'brew' : 'apt-get'
@@ -160,6 +166,20 @@ describe('install.sh', () => {
         if (mac) expect(calls).toEqual(['brew install tmux'])
         else if (process.getuid?.() === 0) expect(calls.some(c => c.startsWith('apt-get install -y tmux'))).toBe(true)
         else expect(calls).toContain('sudo apt-get install -y tmux')
+      } finally {
+        rmSync(m.root, { recursive: true, force: true })
+      }
+    })
+
+    test('Claude Code is installed with its own installer, without asking, and the install goes on', async () => {
+      const m = machine({ manager: false, claude: false })
+      try {
+        const r = await install(m)
+        expect(r.err).toBe('')
+        expect(r.code).toBe(0)
+        expect(readFileSync(m.calls, 'utf8')).toBe('curl -fsSL https://claude.ai/install.sh\n')
+        expect(existsSync(join(m.home, '.local', 'bin', 'claude'))).toBe(true)
+        expect(r.out).toContain('stub-installed')
       } finally {
         rmSync(m.root, { recursive: true, force: true })
       }

@@ -6,14 +6,13 @@
 // website can point its own at 127.0.0.1). `cq web` opens it with a key that works once and becomes a
 // cookie. It only shows commands: nothing on it runs anything, and the daemon's token isn't in it.
 
-import { spawn } from 'node:child_process'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { userInfo } from 'node:os'
-import { hasDisplay, inContainer, isMac, isWindows, isWsl, osLabel } from '../platform/os'
+import { inContainer, isWsl, osLabel } from '../platform/os'
 import { BRAND } from '../shared/brand'
 import { DEFAULT_CONFIG, loadConfig, machineName, readToken, type Config } from '../shared/config'
 import { VERSION } from '../shared/self'
-import { linkCommand } from './clipboard'
+import { canOpenLinks, openLink } from './clipboard'
 import { checks, doctor, type Check } from './doctor'
 import { cqCommand } from './install'
 import { daemonPort } from './util'
@@ -187,32 +186,16 @@ export async function web(): Promise<void> {
   const end = 'This terminal serves the page: leave it open, and paste the commands in another one. Ctrl-C ends it.'
 
   // Signed in from elsewhere, or no desktop here at all: the browser is on another computer.
-  const remote = Boolean(process.env.SSH_CONNECTION || process.env.SSH_TTY)
-  if (remote || !(hasDisplay() || isWsl())) {
+  if (!canOpenLinks()) {
     console.log(tunnelHelp({ port, path, user: process.env.USER || process.env.USERNAME || userInfo().username, connection: process.env.SSH_CONNECTION }))
     if (!daemon) console.log(`\n${end}`)
     return
   }
   // Windows passes localhost on to WSL, but not 127.0.0.1.
   const url = `http://${isWsl() ? 'localhost' : '127.0.0.1'}:${port}${path}`
-  const opened = await openPage(url)
+  const opened = await openLink(url)
   console.log(`${opened ? 'It’s open in your browser. If you don’t see it, open this there' : 'Open this in your browser'} (it works once, for 10 minutes):\n  ${url}`)
   if (!daemon) console.log(`\n${end}`)
-}
-
-/** Opens the page in the browser; false when nothing here can. */
-async function openPage(url: string): Promise<boolean> {
-  const argv = linkCommand(url)
-  if (!argv) return false
-  // On its own: a browser that wasn't running yet can start inside xdg-open, and Ctrl-C here isn't meant for it.
-  const child = spawn(argv[0]!, argv.slice(1), { stdio: 'ignore', windowsHide: true, detached: !isWindows && !isMac })
-  child.unref()
-  const failed = new Promise<boolean>(resolve => {
-    child.on('error', () => resolve(true))
-    child.on('exit', code => resolve(code !== 0))
-  })
-  // Still going after a moment: that's a browser.
-  return !(await Promise.race([failed, Bun.sleep(3000).then(() => false)]))
 }
 
 /** The port a tunnel starts at: not 7787, as the computer you're at may run Afterhours too. */

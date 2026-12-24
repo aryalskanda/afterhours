@@ -25,7 +25,7 @@ import { ask, daemonUrl, restartAgent } from './util'
 const CLI_HELP = `${BRAND.name} ${VERSION}: queue Claude Code tasks from your phone; they run on this computer while you're away.
 
 Getting started:
-  cq setup             guided setup: folders, defaults, background service, permissions, Telegram
+  cq setup             sign in to Claude, make your Telegram bot and tap Start; it does the rest (--custom asks about folders and defaults)
   cq web               a page in your browser: whether everything works, and every handy command to copy
 
 Setup and service:
@@ -210,7 +210,7 @@ async function menu(): Promise<void> {
       },
     ],
     ['Keep working with the lid closed', async () => void (await awakeCommand(['lid', 'on']))],
-    ['Connect my Telegram bot again', () => telegramStep()],
+    ['Connect my Telegram bot again', async () => void (await telegramStep())],
     ['Update to the newest version', () => update()],
     ['Restart it', () => console.log(restartAgent() ? `Restarted ${BRAND.name}.` : `Couldn't restart: ${BRAND.name} isn't installed. Run cq setup.`)],
     ['Show what it has been doing', () => logs(false)],

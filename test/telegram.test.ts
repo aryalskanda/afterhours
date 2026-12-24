@@ -10,6 +10,7 @@ import { Runner, windowName } from '../src/daemon/runner'
 import type { LiveSession } from '../src/daemon/sessions'
 import { Store } from '../src/daemon/store'
 import { DEFAULT_CONFIG, type Config } from '../src/shared/config'
+import { pairLink } from '../src/cli/telegram'
 import { TelegramError, type BotApi, type InlineKeyboard, type Markup, type MenuButton, type TgMessage, type TgUpdate, type TgUser } from '../src/telegram/api'
 import { COMMANDS, TelegramBridge, type TelegramOptions } from '../src/telegram/bot'
 import { Chains } from '../src/daemon/chains'
@@ -310,6 +311,22 @@ async function card(h: Harness, prompt = 'Do the thing') {
 }
 
 describe('pairing', () => {
+  test('the link cq shows takes one tap: its Start button sends the code, and you are paired', async () => {
+    const h = setup()
+    await h.bridge.start()
+    const { bot, pairCode } = h.bridge.status()
+    // Found by its name, its Start button sends no code: the bot says where the link is.
+    await h.say('/start')
+    expect(h.api.last().html).toContain('open the link that `cq telegram` shows')
+    const link = new URL(pairLink(bot!, pairCode!))
+    expect(link.origin + link.pathname).toBe(`https://t.me/${bot!.slice(1)}`)
+    // Telegram's rule for what a Start button can carry.
+    expect(link.searchParams.get('start')).toMatch(/^[\w-]{1,64}$/)
+    await h.say(`/start ${link.searchParams.get('start')}`)
+    expect(h.config().telegram.ownerId).toBe(OWNER)
+    expect(h.bridge.status()).toMatchObject({ paired: true, pairCode: null })
+  })
+
   test('only the right code pairs, and then strangers are ignored', async () => {
     const h = setup()
     await h.bridge.start()
