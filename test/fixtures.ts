@@ -13,6 +13,17 @@ export const TRUST_SCREEN = `─────────────────
 
 export const TRUST_SCREEN_YES = TRUST_SCREEN.replace(' ❯ No, exit', '   No, exit').replace('   Yes, I trust', ' ❯ Yes, I trust')
 
+// Claude Code 2.1.358, started in a new worktree of a repository it doesn't know (Dec 2026).
+export const TRUST_REPO_SCREEN = `────────────────────────────────────────────
+ Trust this repository?
+ /private/tmp/spike/repo
+ Files here can run code without asking. Learn more
+ ❯ No, exit
+   Yes, I trust this repository
+ enter to confirm · esc to cancel`
+
+export const TRUST_REPO_SCREEN_YES = TRUST_REPO_SCREEN.replace(' ❯ No, exit', '   No, exit').replace('   Yes, I trust', ' ❯ Yes, I trust')
+
 // Claude Code 2.1.328, started with --add-dir (Nov 2026).
 export const ADD_DIR_SCREEN = `────────────────────────────────────────────
  Adding a new directory:

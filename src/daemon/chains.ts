@@ -15,7 +15,7 @@ import { againPrompt, featurePrompt, MAX_IDEAS, parseIdeas, sameTitle, scoutProm
 import { named, plural, type ChainNews } from './chain-text'
 import { excerpt, oneLine } from './format'
 import type { Notice } from './notify'
-import { STOPPED, type Runner } from './runner'
+import { STOPPED, UNTRUSTED, type Runner } from './runner'
 import type { Store } from './store'
 import type { git as gitModule } from './system'
 
@@ -379,9 +379,13 @@ export class Chains implements ChainBranches {
     await this.advance(c, { waited: true })
   }
 
-  /** A task paused on something nobody settles is given up after a while, so the chain goes on. One you paused waits for you. */
+  /**
+   * A task paused on something nobody settles is given up after a while, so the chain goes on. One
+   * you paused waits for you, and so does one whose folder you haven't trusted yet: the next task
+   * would only ask the same.
+   */
   private async watch(c: Chain, job: Job): Promise<void> {
-    if (job.status !== 'held' || job.holdReason === STOPPED) {
+    if (job.status !== 'held' || job.holdReason === STOPPED || job.holdReason === UNTRUSTED) {
       if (c.held) {
         c.held = null
         this.save(c)

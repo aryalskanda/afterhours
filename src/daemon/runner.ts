@@ -149,6 +149,8 @@ interface Runtime {
 
 /** Why a task you stopped is paused. */
 export const STOPPED = 'stopped by you'
+/** Why a task is paused when only you can say whether Claude may work in its folder. */
+export const UNTRUSTED = 'waiting for you to trust the folder'
 /** A working task quiet for this long may be at a menu; then its screen is read this often. */
 const PROMPT_QUIET_MS = 10_000
 const PROMPT_LOOK_MS = 5000
@@ -952,7 +954,7 @@ export class Runner {
         return
       } else {
         // Never trusted for you: the task pauses, and the request stays open for when you're back.
-        if (approval && now - rt.trust.since > config.timeouts.approvalSec * 1000 && job.status !== 'held') this.hold(job, 'waiting for you to trust the folder')
+        if (approval && now - rt.trust.since > config.timeouts.approvalSec * 1000 && job.status !== 'held') this.hold(job, UNTRUSTED)
         return
       }
     }

@@ -279,7 +279,7 @@ How it works:
 - **One branch, one commit per feature.** They're built in one worktree, each on top of the one before, and your checkout stays as you left it. Merge while it runs if you like: what's finished goes in, and it carries on from there. After a pull request, what follows goes on a new branch. In a folder that isn't a git repo, it works in the folder itself.
 - **Your own tasks go first.** The next feature is only queued when the one before is done. One chain reaction runs per project at a time.
 - **Usage limits don't end it.** It waits for the reset and goes on, so an uncontrolled one keeps using your plan until you stop it. The computer stays awake for it, as it does for the queue. While the queue is paused, the time to answer stands still too.
-- **A feature that fails doesn't stop the rest.** It's marked, its unfinished changes are dropped (you can still see them in that task), and the next one starts. A task that's paused on something only you can settle is given up after a while in the same way, unless you paused it yourself.
+- **A feature that fails doesn't stop the rest.** It's marked, its unfinished changes are dropped (you can still see them in that task), and the next one starts. A task that's paused on something only you can settle is given up after a while in the same way, unless you paused it yourself or it asks whether to trust the folder: those wait for you.
 
 **Settings → Chain reactions** counts for all of them:
 

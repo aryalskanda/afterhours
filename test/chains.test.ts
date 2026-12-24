@@ -8,7 +8,7 @@ import { chainText } from '../src/daemon/chain-text'
 import { Chains, type ChainGit } from '../src/daemon/chains'
 import { runCommand, type CommandContext } from '../src/daemon/commands'
 import { formatNotice, toldByChain, type Notice } from '../src/daemon/notify'
-import { STOPPED } from '../src/daemon/runner'
+import { STOPPED, UNTRUSTED } from '../src/daemon/runner'
 import { Store } from '../src/daemon/store'
 import { DEFAULT_CONFIG, type Config } from '../src/shared/config'
 import type { Job, JobSpec } from '../src/shared/types'
@@ -349,6 +349,22 @@ describe('when something goes wrong', () => {
       await h.later(0)
     }
     expect(h.see()).toMatchObject({ stage: 'ended', failed: 3, skipped: 1, ending: '3 features in a row didn’t work out.' })
+  })
+
+  test('in a folder you haven’t trusted yet it waits for you, however long: the next task would only ask the same', async () => {
+    const h = setup({ wait: 5 })
+    await h.start('uncontrolled')
+    const scout = h.job()
+    h.store.updateJob(scout.id, { status: 'held', holdReason: UNTRUSTED })
+    await h.later(0)
+    await h.later(12 * 60)
+    await h.later(0)
+    expect(h.see()).toMatchObject({ stage: 'finding', job: scout.id })
+    expect(h.store.getJob(scout.id)!.status).toBe('held')
+    // Trusted in the morning: it goes on where it was.
+    h.store.updateJob(scout.id, { status: 'running', holdReason: null })
+    await h.done(list('A', 'B'))
+    expect(h.see()).toMatchObject({ stage: 'asking', round: 1 })
   })
 
   test('a task you kill counts as turned down, not as a failure, once it is really gone', async () => {
