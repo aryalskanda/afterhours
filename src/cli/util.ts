@@ -1,5 +1,5 @@
 import type { Health } from '../daemon/main'
-import { loadConfig, readToken, searchPath } from '../shared/config'
+import { DEFAULT_CONFIG, loadConfig, readToken, searchPath } from '../shared/config'
 import { installCommand } from '../platform/os'
 import { service } from '../platform/service'
 import type { TelegramStatus } from '../telegram/bot'
@@ -10,6 +10,22 @@ export function run(argv: string[]): { ok: boolean; out: string } {
     return { ok: r.exitCode === 0, out: (r.stdout.toString() + r.stderr.toString()).trim() }
   } catch (err) {
     // A program that isn't there is a failure like any other (Windows throws for it).
+    return { ok: false, out: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/** `run`, without holding anything else up meanwhile (the daemon has hooks to answer); given up on after 20 s. */
+export async function runAsync(argv: string[]): Promise<{ ok: boolean; out: string }> {
+  try {
+    const proc = Bun.spawn(argv, { env: { ...process.env, PATH: searchPath() }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', windowsHide: true })
+    const timer = setTimeout(() => proc.kill(), 20_000)
+    try {
+      const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
+      return { ok: code === 0, out: (out + err).trim() }
+    } finally {
+      clearTimeout(timer)
+    }
+  } catch (err) {
     return { ok: false, out: err instanceof Error ? err.message : String(err) }
   }
 }
@@ -40,9 +56,19 @@ export function daemonUrl(path: string): string {
   return `http://127.0.0.1:${process.env.CQ_PORT ?? loadConfig().port}${path}`
 }
 
+/** The daemon's port; its usual one while config.json can't be read (`cq doctor` says what's wrong with it). */
+export function daemonPort(): number {
+  if (process.env.CQ_PORT) return Number(process.env.CQ_PORT)
+  try {
+    return loadConfig().port
+  } catch {
+    return DEFAULT_CONFIG.port
+  }
+}
+
 export async function daemonHealth(): Promise<Health | null> {
   try {
-    const res = await fetch(daemonUrl('/api/health'), { signal: AbortSignal.timeout(3000) })
+    const res = await fetch(`http://127.0.0.1:${daemonPort()}/api/health`, { signal: AbortSignal.timeout(3000) })
     return (await res.json()) as Health
   } catch {
     return null
@@ -79,4 +105,14 @@ export function ask(question: string, fallback = ''): string {
 
 export function confirmYes(question: string): boolean {
   return /^y(es)?$/i.test(ask(`${question} (Y/n)`, 'y'))
+}
+
+/**
+ * A value as one argument of a command to paste: quoted when it needs to be, for sh (bash, zsh and
+ * fish too) or for PowerShell, where the curly quotes of "Sam’s iPhone" end a string as well. The
+ * page `cq web` opens runs this same function in the browser, so it uses nothing from outside itself.
+ */
+export function shellQuote(value: string, windows: boolean): string {
+  if ((windows ? /^[\w:./\\~+-]+$/ : /^[\w:./~+-]+$/).test(value)) return value
+  return windows ? `'${value.replace(/['\u2018-\u201b]/g, '$&$&')}'` : `'${value.replace(/'/g, `'\\''`)}'`
 }

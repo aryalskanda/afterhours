@@ -142,10 +142,9 @@ if ($old -and $old.Actions.Execute -match 'wsl') {
 
 # --- 4. cq setup -------------------------------------------------------------------------------------
 Step '4. Setting it up (cq setup)'
+# It ends with the page that has every handy command: cq web.
 & $cq setup
-Say ''
-Say 'To check anything later, open PowerShell or Windows Terminal and run: cq doctor'
-Say "(In a window that was already open, run it as: & `"$cq`" doctor)"
+Say "(In a window that was already open, that's: & `"$cq`" web)"
 }
 
 # Inside a function, so that an error (or `return`) never closes the window this was pasted into.

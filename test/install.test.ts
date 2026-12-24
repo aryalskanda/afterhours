@@ -60,6 +60,8 @@ describe('install.sh', () => {
       expect(ok.out).toContain(`Downloading ${asset}…`)
       expect(ok.out).toContain('Installing Afterhours 9.9.9')
       expect(ok.out).toContain('stub-installed')
+      // It ends with where to go on.
+      expect(ok.out).toMatch(/\n {2}cq setup\n.*\n {2}cq web\n$/)
       expect(existsSync(join(home, '.afterhours', 'bin', 'cq'))).toBe(true)
       expect(readFileSync(join(home, '.zshrc'), 'utf8')).toContain('.local/bin')
 

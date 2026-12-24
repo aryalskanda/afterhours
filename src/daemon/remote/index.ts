@@ -4,7 +4,6 @@
 // With `remote.serve` the machine runs the relay itself, on 127.0.0.1.
 
 import { existsSync, readFileSync } from 'node:fs'
-import { hostname } from 'node:os'
 import {
   decodeIdentity,
   encodeIdentity,
@@ -21,7 +20,7 @@ import {
   type SocketFactory,
 } from '@afterhours/protocol'
 import { startRelay, type Relay } from '../../../relay/src/server'
-import { isOwnRelay, paths, writeFileAtomic, type Config } from '../../shared/config'
+import { isOwnRelay, machineName, paths, writeFileAtomic, type Config } from '../../shared/config'
 import type { JobSpec } from '../../shared/types'
 import type { ChatSource } from '../chats'
 import type { FolderMap } from '../folders'
@@ -384,7 +383,7 @@ export class Remote {
   }
 
   private machineName(): string {
-    return (this.d.config().remote.name ?? '').trim() || hostname().replace(/\.local$/, '')
+    return machineName(this.d.config())
   }
 
   private machine(): MachineInfo {

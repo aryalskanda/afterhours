@@ -2,20 +2,78 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import launcherSource from '../../bin/cq-launcher.c' with { type: 'text' }
-import { selfCommand, VERSION } from '../daemon/main'
 import { homebrewLink, isNewer, latestRelease } from '../daemon/updates'
 import { BRAND, LEGACY } from '../shared/brand'
 import { CQ_HOME, ensureHome, findExecutable, LAUNCH_AGENT_LABEL, loadConfig, paths, writeFileAtomic } from '../shared/config'
 import { installHint, isMac, isWindows, isWsl } from '../platform/os'
 import { samePath } from '../shared/paths'
+import { BUILT_FROM, selfCommand, VERSION } from '../shared/self'
 import { launchAgentsDir, launchDomain, service, type Service } from '../platform/service'
 import { migrateLegacy } from './migrate'
-import { installPackage, run } from './util'
+import { installPackage, run, shellQuote } from './util'
 
 /** macOS: the small launcher that holds Full Disk Access, so updates don't undo it. */
 export const launcherPath = join(paths.bin, 'cq-launcher')
 
 export { homebrewLink }
+
+/** How this cq got here, which decides how it's updated and removed. */
+export type InstallKind =
+  | { kind: 'release' }
+  /** `cq` is the link Homebrew keeps pointing at the current version. */
+  | { kind: 'homebrew'; cq: string }
+  /** Run or built from this checkout. */
+  | { kind: 'source'; dir: string }
+
+export function installKind(self = selfCommand(), builtFrom = BUILT_FROM): InstallKind {
+  const dir = self.length > 1 ? checkoutOf(self[1]!) : builtFrom
+  // Built from a checkout that's gone since: there's nothing left to build from, so it's as good as a release.
+  if (dir && existsSync(join(dir, 'src', 'cli', 'cq.ts'))) return { kind: 'source', dir }
+  const brew = homebrewLink(self[0]!)
+  return brew ? { kind: 'homebrew', cq: brew } : { kind: 'release' }
+}
+
+/** <checkout>/src/cli/cq.ts → <checkout> */
+function checkoutOf(entry: string): string {
+  return resolve(entry, '..', '..', '..')
+}
+
+/** The state folder, when it isn't the usual one in your home folder (CQ_HOME). */
+export const customHome: string | null = samePath(CQ_HOME, join(homedir(), BRAND.homeDir)) ? null : CQ_HOME
+
+/**
+ * What runs this cq from any terminal: `cq` once it's installed, until then what started it. With
+ * CQ_HOME set, that goes along: the terminal it's pasted into may not have it.
+ */
+export function cqCommand(self = selfCommand()): string {
+  const [program, entry] = self as [string, string?]
+  const cq = existsSync(paths.binary) || homebrewLink(program) ? 'cq' : entry ? `bun ${shellQuote(entry, isWindows)}` : `${isWindows ? '& ' : ''}${shellQuote(program, isWindows)}`
+  return withHome(cq)
+}
+
+/** The same by its full path, for a terminal that doesn't know `cq` yet, or no longer (`cq uninstall`). */
+export function cqByPath(kind = installKind()): string {
+  if (kind.kind === 'homebrew') return withHome(kind.cq)
+  if (!existsSync(paths.binary)) return cqCommand()
+  if (customHome) return withHome(`${isWindows ? '& ' : ''}${shellQuote(paths.binary, isWindows)}`)
+  return isWindows ? `& "$env:USERPROFILE\\${BRAND.homeDir}\\bin\\cq.exe"` : `~/${BRAND.homeDir}/bin/cq`
+}
+
+/** `command`, for the state folder this cq uses. */
+function withHome(command: string): string {
+  if (!customHome) return command
+  return isWindows ? `$env:CQ_HOME = ${shellQuote(customHome, true)}; ${command}` : `CQ_HOME=${shellQuote(customHome, false)} ${command}`
+}
+
+/** What you paste to update this install, whichever kind it is. */
+export function updateLine(kind = installKind()): string {
+  if (kind.kind !== 'source') return kind.kind === 'homebrew' ? `brew upgrade ${BRAND.formula}` : `${cqCommand()} update`
+  const install = withHome('bun src/cli/cq.ts install')
+  // Windows PowerShell has no &&.
+  return isWindows
+    ? `cd ${shellQuote(kind.dir, true)}; git pull; if ($?) { bun install; ${install} }`
+    : `cd ${shellQuote(kind.dir, false)} && git pull && bun install && ${install}`
+}
 
 /** Moves a pre-rename install over (macOS only). False if it can't happen yet (a job is running). */
 export function migrateIfNeeded(): boolean {
@@ -80,7 +138,9 @@ function placeBinary(): void {
     console.log(`Building ${binary} from ${entry} …`)
     // Windows: built beside it, then swapped in (see replaceBinary); bun wants the .exe there too.
     const out = isWindows ? `${binary}.${process.pid}.new.exe` : binary
-    const build = Bun.spawnSync([self[0]!, 'build', entry, '--compile', '--outfile', out], { stdio: ['inherit', 'inherit', 'inherit'] })
+    // It remembers the checkout, so it can say how to update it (installKind).
+    const define = `AFTERHOURS_CHECKOUT=${JSON.stringify(checkoutOf(entry))}`
+    const build = Bun.spawnSync([self[0]!, 'build', entry, '--compile', '--define', define, '--outfile', out], { stdio: ['inherit', 'inherit', 'inherit'] })
     if (build.exitCode !== 0) process.exit(build.exitCode ?? 1)
     if (isWindows) replaceBinary(out)
   } else {

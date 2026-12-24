@@ -176,6 +176,8 @@ if [ "${AFTERHOURS_NO_SETUP:-}" = 1 ] || ! tty_ok; then
   say ""
   say "Installed. Finish setting up (sign Claude in, connect your Telegram bot) with:"
   say "  cq setup"
+  say "To see in your browser what's left to do, with every handy command ready to copy:"
+  say "  cq web"
   exit 0
 fi
 step "4. Setting up (Claude Code, your folders, your Telegram bot)"

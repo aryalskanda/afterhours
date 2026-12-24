@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import type { ChainSettings } from '@afterhours/protocol'
 import { BRAND } from './brand'
@@ -170,6 +170,11 @@ export function isOwnRelay(remote: Pick<RemoteConfig, 'relay' | 'publicUrl'>): b
   } catch {
     return false
   }
+}
+
+/** What the apps and `cq web` call this computer. */
+export function machineName(config: Config): string {
+  return (config.remote.name ?? '').trim() || hostname().replace(/\.local$/, '')
 }
 
 export const DEFAULT_CONFIG: Config = {

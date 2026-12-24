@@ -10,8 +10,8 @@ import type { Effort, ExecMode } from '../shared/types'
 import { inContainer, installHint, isMac, isWindows, isWsl } from '../platform/os'
 import { awakeCommand } from './awake'
 import { findToken, maskToken, openLink, readClipboard } from './clipboard'
-import { claudeStatus, doctor } from './doctor'
-import { install, migrateIfNeeded, type InstallResult } from './install'
+import { CLAUDE_INSTALLER, claudeStatus, doctor } from './doctor'
+import { cqByPath, cqCommand, install, migrateIfNeeded, type InstallResult } from './install'
 import { detectModels, type DetectedModel } from '../daemon/models'
 import { telegramCommand } from './telegram'
 import { ask, confirmYes, daemonHealth, installPackage, restartAgent, run, runHere } from './util'
@@ -248,7 +248,16 @@ async function askDefaults(config: Config): Promise<void> {
   config.isolate = confirmYes('  Run each new conversation on its own git branch, so your checkout is never touched?')
 }
 
+/** `cq setup`. However it ends, the page of `cq web` says what's left to do, with the commands for it. */
 export async function setup(o: { custom?: boolean } = {}): Promise<void> {
+  await walkThrough(o)
+  if (inContainer()) return
+  // A terminal from before it was installed may not know `cq` yet.
+  const cq = Bun.which('cq') ? cqCommand() : cqByPath()
+  console.log(`\nTo see in your browser whether everything works, with every handy command ready to copy:\n  ${cq} web`)
+}
+
+async function walkThrough(o: { custom?: boolean }): Promise<void> {
   stepNo = 0
   // Steps this run will show: Claude, Git Bash or tmux, folders, (defaults), background, (Mac: disk access), (awake), phone.
   stepTotal = 5 + (o.custom ? 1 : 0) + (isMac ? 1 : 0) + (inContainer() ? 0 : 1)
@@ -257,7 +266,7 @@ export async function setup(o: { custom?: boolean } = {}): Promise<void> {
   if (!migrateIfNeeded()) return
 
   step('Claude Code')
-  let claude = claudeStatus()
+  let claude = await claudeStatus()
   if (!claude.path) {
     console.log('  Afterhours runs Claude Code, Anthropic’s coding assistant, with your own Claude account.')
     if (!confirmYes('  Install it now (its official installer, from claude.ai)?')) {
@@ -265,13 +274,13 @@ export async function setup(o: { custom?: boolean } = {}): Promise<void> {
       return
     }
     const installer = isWindows
-      ? ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex']
-      : ['sh', '-c', 'curl -fsSL https://claude.ai/install.sh | bash']
+      ? ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', CLAUDE_INSTALLER]
+      : ['sh', '-c', CLAUDE_INSTALLER]
     if (!runHere(installer)) {
       console.log('  ✖ The Claude Code installer did not finish. See https://claude.com/claude-code, then run cq setup again.')
       return
     }
-    claude = claudeStatus()
+    claude = await claudeStatus()
     if (!claude.path) {
       console.log('  ✖ Claude Code installed, but cq cannot find it. Open a new terminal and run cq setup again.')
       return
@@ -282,7 +291,7 @@ export async function setup(o: { custom?: boolean } = {}): Promise<void> {
     console.log('  It opens now: sign in (it shows a link to open in a browser), then type /exit to come back here.')
     if (confirmYes('  Sign in now?')) {
       Bun.spawnSync([claude.path, '/login'], { stdio: ['inherit', 'inherit', 'inherit'] })
-      claude = claudeStatus()
+      claude = await claudeStatus()
     }
     if (!claude.loggedIn) {
       console.log('  ✖ Not signed in yet. Run `claude`, sign in, then run cq setup again.')

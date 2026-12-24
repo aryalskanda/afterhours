@@ -118,7 +118,7 @@ Works on Ubuntu 22.04+, Debian 12+, Fedora, Arch, Amazon Linux 2023 and the like
    - whether this is a laptop you want to keep working with its lid closed;
    - **your Telegram bot**: setup opens **BotFather** (Telegram's official bot for making bots) for you. Send it `/newbot`, pick a name and a username ending in "bot", and tap the token it sends back to copy it. Press Enter in the terminal and setup picks the token up from your clipboard (pasting works too). Then send your bot the `/start <code>` message setup shows you.
 
-Setup shows "Step 2 of 6" as it goes, so you can see the end. After it, you don't need commands: **everything else happens in Telegram** (the folders, the settings, sleeping the computer). If you do want the terminal, just type **`cq`** on its own for a short numbered menu (check everything, choose folders, connect Telegram again, update, restart). `cq doctor` checks that everything works. Run `cq setup` again whenever you like; it is safe to repeat.
+Setup shows "Step 2 of 6" as it goes, so you can see the end. After it, you don't need commands: **everything else happens in Telegram** (the folders, the settings, sleeping the computer). If you do want the terminal, there's nothing to remember: **`cq web`** opens a page in your browser that shows whether everything works, with the command that fixes what doesn't, and every handy command with a **Copy** button. Or type **`cq`** on its own for a short numbered menu (check everything, choose folders, connect Telegram again, update, restart). Run `cq setup` again whenever you like; it is safe to repeat.
 
 ### From source
 
@@ -136,6 +136,7 @@ bun src/cli/cq.ts setup
 
 - **Update:** `cq update`. The background service restarts into the new version by itself.
 - **Uninstall:** `cq uninstall` stops it and removes it from login items. Your queue and settings stay in `~/.afterhours`; delete that folder to remove them too.
+- **Remove everything, or start from scratch:** `cq web` has one line to copy for each, in the form your system and install need, and says how to remove tmux and Claude Code as well.
 
 ## Using it from Telegram
 
@@ -383,6 +384,7 @@ Follow-ups continue in the same worktree and branch. Review a branch with `git l
 | Command | What it does |
 | --- | --- |
 | `cq setup` | Guided setup (safe to run again) |
+| `cq web` | Open a page in your browser with whether everything works, what fixes what doesn't, and every handy command to copy: for every day, for setting up and for removing it. It works when Afterhours isn't running, too. On a server without a screen it prints the address and the `ssh -L` line that opens it on your own computer |
 | `cq doctor` | Check Claude Code, tmux (Git Bash and the terminal host on Windows), the background service, Full Disk Access (Mac) and Telegram |
 | `cq telegram <token>` · `cq telegram off` | Connect a different bot · stop using Telegram |
 | `cq` (on its own) | A short numbered menu of what people do after setup |
@@ -491,13 +493,13 @@ Next to it: `state.db` (queue and history), the folder map (in `state.db`), `log
 
 - Afterhours runs entirely on your computer and collects nothing.
 - Your prompts go to Anthropic through Claude Code, as they always would. They also go to Telegram, because bot chats aren't end-to-end encrypted: prompts, plans and Claude's summaries pass through Telegram's servers. The same goes for the titles and last prompts of your other chats when the card's **Chat** tab or **Chats** lists them, or one hits a usage limit; turn the latter off in **Settings**.
-- The background service listens only on `127.0.0.1` and requires a token.
+- The background service listens only on `127.0.0.1` and requires a token. The page `cq web` opens is there too: only the browser it opened in can see it, and it only shows commands, it can't run them.
 - Afterhours writes into your other chats only to continue them after a usage limit (when Auto-continue is on), and closes a chat only when you take it over.
 - See [SECURITY.md](SECURITY.md) for the details and how to report a vulnerability.
 
 ## Troubleshooting
 
-- `cq doctor` first, then `cq logs -f`.
+- `cq web` first: it shows what's wrong and the command that fixes it (`cq doctor` says it in the terminal). Then `cq logs -f`.
 - The bot doesn't answer:
   - `cq telegram` shows whether it's paired;
   - only one Afterhours may use a bot token at a time;
@@ -540,7 +542,7 @@ Where things are:
 - `src/telegram/`: the bot.
 - `src/platform/`: what differs by system: the background service, staying awake and sleeping, Full Disk Access, and Windows' own APIs (`win32.ts`: pseudo consoles, the process list).
 - `src/daemon/winterm.ts`: on Windows, the terminal host the tasks run in (what tmux is elsewhere).
-- `src/cli/`: `cq` and `cq setup`.
+- `src/cli/`: `cq` and `cq setup`. `web.ts` serves the page of `cq web`, `web-commands.ts` has its commands and `web-page.ts` is how it looks; what it says is wrong comes from `doctor.ts`.
 - `bin/cq-launcher.c`: the launcher that holds Full Disk Access.
 
 ## License

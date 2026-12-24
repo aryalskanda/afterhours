@@ -80,11 +80,17 @@ export function pendingUpdate(current: string, file: string = paths.update): str
   return saved && isNewer(saved.latest, current) ? saved.latest : null
 }
 
-/** One sentence for the terminal, or null when there is nothing to update or no way to say how. */
-export function updateNotice(self: string[], current: string, file: string = paths.update): string | null {
+/** "Afterhours 0.8.0 is out (you have 0.7.0)", or null when there is nothing to update to. */
+export function updateNews(current: string, file: string = paths.update): string | null {
   const latest = pendingUpdate(current, file)
+  return latest ? `${BRAND.name} ${latest} is out (you have ${current})` : null
+}
+
+/** The news and how to get it, for the terminal; null when there is nothing to update or no way to say how. */
+export function updateNotice(self: string[], current: string, file: string = paths.update): string | null {
+  const news = updateNews(current, file)
   const command = updateCommand(self)
-  return latest && command ? `${BRAND.name} ${latest} is out (you have ${current}). Run: ${command}` : null
+  return news && command ? `${news}. Run: ${command}` : null
 }
 
 export interface UpdateCheck {

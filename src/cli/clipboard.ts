@@ -33,17 +33,17 @@ export function readClipboard(): string {
   return ''
 }
 
+/** What opens a link in the person's browser here; null when nothing can. */
+export function linkCommand(url: string): string[] | null {
+  if (isMac) return ['open', url]
+  if (isWindows) return ['cmd.exe', '/c', 'start', '', url]
+  if (isWsl()) return [Bun.which('powershell.exe') ?? 'powershell.exe', '-NoProfile', '-Command', `Start-Process '${url}'`]
+  return Bun.which('xdg-open') ? ['xdg-open', url] : null
+}
+
 /** Opens a link in the person's browser (Telegram, for t.me links); false if nothing could. */
 export function openLink(url: string): boolean {
-  const argv = isMac
-    ? ['open', url]
-    : isWindows
-      ? ['cmd.exe', '/c', 'start', '', url]
-      : isWsl()
-        ? [Bun.which('powershell.exe') ?? 'powershell.exe', '-NoProfile', '-Command', `Start-Process '${url}'`]
-        : Bun.which('xdg-open')
-          ? ['xdg-open', url]
-          : null
+  const argv = linkCommand(url)
   if (!argv) return false
   try {
     return Bun.spawnSync(argv, { stdout: 'ignore', stderr: 'ignore', stdin: 'ignore' }).exitCode === 0

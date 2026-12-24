@@ -2,11 +2,12 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { HELP } from '../daemon/commands'
-import { runDaemon, selfCommand, VERSION } from '../daemon/main'
+import { runDaemon } from '../daemon/main'
 import { updateNotice } from '../daemon/updates'
 import { findHost, runTermHost } from '../daemon/winterm'
 import { BRAND } from '../shared/brand'
 import { CQ_HOME, expandHome, findExecutable, loadConfig, paths, readToken, saveConfig, TMUX_SESSION, TMUX_SOCKET } from '../shared/config'
+import { selfCommand, VERSION } from '../shared/self'
 import type { LaunchSpec } from '../shared/types'
 import { doctor, report } from './doctor'
 import { install, nextSteps, uninstall, update } from './install'
@@ -18,12 +19,14 @@ import { chooseFolder, setup, telegramStep } from './setup'
 import { installHint, isWindows } from '../platform/os'
 import { runService } from '../platform/service'
 import { telegramCommand } from './telegram'
+import { web } from './web'
 import { ask, daemonUrl, restartAgent } from './util'
 
 const CLI_HELP = `${BRAND.name} ${VERSION}: queue Claude Code tasks from your phone; they run on this computer while you're away.
 
 Getting started:
   cq setup             guided setup: folders, defaults, background service, permissions, Telegram
+  cq web               a page in your browser: whether everything works, and every handy command to copy
 
 Setup and service:
   cq telegram <token>  connect your Telegram bot (from @BotFather) and pair your account
@@ -195,6 +198,7 @@ async function menu(): Promise<void> {
   // Yellow, where the terminal does colors.
   if (news) console.log(`${process.stdout.isTTY && !process.env.NO_COLOR ? `\x1b[33m${news}\x1b[0m` : news}\n`)
   const items: [string, () => Promise<void> | void][] = [
+    ['Everyday commands to copy, in your browser', () => web()],
     ['Check that everything works', () => doctor()],
     [
       'Choose the folder Claude works in',
@@ -287,6 +291,8 @@ async function main(): Promise<void> {
       )
       return
     }
+    case 'web':
+      return web()
     case 'doctor':
       return doctor()
     case 'report':

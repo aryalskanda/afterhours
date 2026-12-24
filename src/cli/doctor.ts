@@ -2,24 +2,41 @@ import { Database } from 'bun:sqlite'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { selfCommand, VERSION } from '../daemon/main'
-import { updateNotice } from '../daemon/updates'
+import type { Health } from '../daemon/main'
+import { updateCommand, updateNews } from '../daemon/updates'
 import { isTrusted } from '../daemon/sessions'
 import { BRAND } from '../shared/brand'
 import { findHost } from '../daemon/winterm'
-import { codeRoots, findClaude, findExecutable, findGitBash, loadConfig, paths, readToken } from '../shared/config'
-import { installHint, isMac, isWindows, MIN_WINDOWS_BUILD, osLabel, windowsBuild } from '../platform/os'
+import { codeRoots, DEFAULT_CONFIG, findClaude, findExecutable, findGitBash, loadConfig, paths, readToken, type Config } from '../shared/config'
+import { selfCommand, VERSION } from '../shared/self'
+import { installHint, isMac, isWindows, MIN_WINDOWS_BUILD, osLabel, packageLine, windowsBuild } from '../platform/os'
 import { powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
 import { wifiSystem } from '../platform/network'
 import { service } from '../platform/service'
 import { freeBytes, gb, LOW_BYTES } from '../daemon/disk'
-import { launcherPath } from './install'
+import { cqCommand, launcherPath, updateLine } from './install'
 import { relayHealth } from './remote'
-import { daemonHealth, run } from './util'
+import { daemonHealth, run, runAsync, shellQuote } from './util'
+
+/** Something to paste in a terminal, as the page `cq web` opens shows it. */
+export interface Line {
+  run: string
+  /** What it does, or what to do with it. */
+  say?: string
+  /** Something only you know, typed on the page; it goes at the end of `run`. */
+  blank?: 'token' | 'folder' | 'network'
+}
 
 export interface Check {
   level: 'ok' | 'bad' | 'warn' | 'info'
+  /** What was found. */
   text: string
+  /** How to deal with it, in words: what the terminal adds after `text`. */
+  hint?: string
+  /** The same as lines to paste, for the page. */
+  fix?: Line[]
+  /** Another problem's fix deals with this one too, so the page doesn't make a second problem of it. */
+  follows?: boolean
 }
 
 export interface ClaudeStatus {
@@ -29,14 +46,18 @@ export interface ClaudeStatus {
   authMethod: string | null
 }
 
-export function claudeStatus(): ClaudeStatus {
-  const path = findClaude(loadConfig().claudePath)
+/** Claude Code's own installer, to paste in a terminal. */
+export const CLAUDE_INSTALLER = isWindows ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'
+
+export async function claudeStatus(config: Config = loadConfig()): Promise<ClaudeStatus> {
+  const path = findClaude(config.claudePath)
   if (!path) return { path: null, version: null, loggedIn: false, authMethod: null }
-  const version = run([path, '--version']).out.split('\n')[0] ?? null
+  const [about, auth] = await Promise.all([runAsync([path, '--version']), runAsync([path, 'auth', 'status'])])
+  const version = about.out.split('\n')[0] ?? null
   let loggedIn = false
   let authMethod: string | null = null
   try {
-    const status = JSON.parse(run([path, 'auth', 'status']).out) as { loggedIn?: boolean; authMethod?: string }
+    const status = JSON.parse(auth.out) as { loggedIn?: boolean; authMethod?: string }
     loggedIn = status.loggedIn === true
     authMethod = status.authMethod ?? null
   } catch {
@@ -46,19 +67,61 @@ export function claudeStatus(): ClaudeStatus {
   return { path, version, loggedIn, authMethod }
 }
 
-export async function checks(): Promise<Check[]> {
-  const out: Check[] = []
-  const ok = (text: string) => out.push({ level: 'ok', text })
-  const bad = (text: string) => out.push({ level: 'bad', text })
-  const info = (text: string) => out.push({ level: 'info', text })
-  const warn = (text: string) => out.push({ level: 'warn', text })
-  const config = loadConfig()
+/** How to call a program found at `path`: by its name where that's enough, else by the path (just installed, say). */
+function called(name: string, path: string): string {
+  if (Bun.which(name)) return name
+  const quoted = shellQuote(path, isWindows)
+  if (quoted !== path) return isWindows ? `& ${quoted}` : quoted
+  return isWindows ? path : path.replace(homedir() + '/', '~/')
+}
 
-  const claude = claudeStatus()
-  if (!claude.path) bad('Claude Code not found: install it from https://claude.com/claude-code')
-  else if (!claude.loggedIn) bad(`Claude Code ${claude.version} is not signed in: run \`claude\` and sign in`)
+/** What installs a package here, as lines to paste: on a Mac without Homebrew, Homebrew first. */
+function installLines(pkg: string): Line[] | undefined {
+  if (isMac) {
+    const brew = findExecutable('brew')
+    if (brew) return [{ run: `${called('brew', brew)} install ${pkg}` }]
+    return [
+      { say: 'It comes from Homebrew, which isn’t here yet. Install that first:', run: '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"' },
+      { say: `Then ${pkg}:`, run: `${process.arch === 'arm64' ? '/opt/homebrew' : '/usr/local'}/bin/brew install ${pkg}` },
+    ]
+  }
+  const line = packageLine('install', pkg)
+  return line ? [{ run: line }] : undefined
+}
+
+/** What opens config.json to correct it. */
+function editLine(): string {
+  const file = shellQuote(paths.config, isWindows)
+  return isMac ? `open -t ${file}` : isWindows ? `notepad ${file}` : `nano ${file}`
+}
+
+/** `health`: what the daemon says of itself, when it's the one asking; otherwise it's asked. */
+export async function checks(o: { health?: Health | null } = {}): Promise<Check[]> {
+  const out: Check[] = []
+  type More = Omit<Check, 'level' | 'text'>
+  const ok = (text: string) => out.push({ level: 'ok', text })
+  const bad = (text: string, more: More = {}) => out.push({ level: 'bad', text, ...more })
+  const info = (text: string, more: More = {}) => out.push({ level: 'info', text, ...more })
+  const warn = (text: string, more: More = {}) => out.push({ level: 'warn', text, ...more })
+  const cq = cqCommand()
+
+  let config = DEFAULT_CONFIG
+  let readable = true
+  try {
+    config = loadConfig()
+  } catch (err) {
+    // A typo in config.json is a problem like any other. What it says is left out below, the rest is checked.
+    readable = false
+    bad(err instanceof Error ? err.message : String(err), { fix: [{ say: 'Open it and correct it (a comma or a quote too many, or missing):', run: editLine() }] })
+  }
+
+  const claude = await claudeStatus(config)
+  if (!claude.path) bad('Claude Code not found', { hint: ': install it from https://claude.com/claude-code', fix: [{ say: 'Its own installer, from Anthropic:', run: CLAUDE_INSTALLER }] })
+  else if (!claude.loggedIn) bad(`Claude Code ${claude.version} is not signed in`, { hint: ': run `claude` and sign in', fix: [{ run: `${called('claude', claude.path)} auth login` }] })
   else ok(`Claude Code: ${claude.version}, signed in${claude.authMethod ? ` (${claude.authMethod})` : ''}`)
 
+  // Without Claude Code, or tmux, it doesn't start: those come first.
+  let ready = claude.path !== null
   if (isWindows) {
     // No tmux here: tasks run in pseudo consoles in cq's own terminal host, and Claude Code needs Git Bash.
     const build = windowsBuild()
@@ -66,58 +129,86 @@ export async function checks(): Promise<Check[]> {
     else bad(`${osLabel()} is too old: tasks need Windows 10 version 1809 (build ${MIN_WINDOWS_BUILD}) or newer`)
     const bash = findGitBash()
     if (bash) ok(`Git Bash: ${bash}`)
-    else bad(`Git for Windows not found (Claude Code needs its bash): ${installHint('git')}`)
+    else bad('Git for Windows not found (Claude Code needs its bash)', { hint: `: ${installHint('git')}`, fix: installLines('git') })
     const host = await findHost()
     info(host ? `Terminal host: running (pid ${host.pid})` : 'Terminal host: starts with the first task')
   } else {
     const tmux = findExecutable('tmux', config.tmuxPath)
     if (tmux) ok(`tmux: ${run([tmux, '-V']).out}`)
-    else bad(`tmux not found: ${installHint('tmux')}`)
+    else bad('tmux not found', { hint: `: ${installHint('tmux')}`, fix: installLines('tmux') })
+    ready &&= tmux !== null
   }
 
-  const health = await daemonHealth()
+  const svc = service()
+  const health = o.health === undefined ? await daemonHealth() : o.health
   if (!health) {
-    bad(`${BRAND.name} is not running (cq install, or cq daemon to run it in this terminal)`)
+    const first = ready ? 'This' : 'After the above, this'
+    const start: Line =
+      svc.kind === 'none'
+        ? { say: `${first} runs it in a terminal you leave open (there’s no background service here):`, run: `${cq} daemon` }
+        : { say: `${first} starts it in the background:`, run: `${cq} install` }
+    const why: Line[] = existsSync(paths.log) ? [{ say: 'If it doesn’t stay running, its log says why:', run: `${cq} logs` }] : []
+    bad(`${BRAND.name} is not running`, { hint: ' (cq install, or cq daemon to run it in this terminal)', fix: [start, ...why] })
   } else {
     ok(`${BRAND.name} ${health.version} is running (pid ${health.pid}, ${health.home})`)
     if (isMac && health.fullDiskAccess) ok('Full Disk Access: yes (Claude sessions can work in your folders unattended)')
-    else if (isMac) bad(`Full Disk Access: missing. Add ${existsSync(launcherPath) ? launcherPath : paths.binary} in System Settings → Privacy & Security → Full Disk Access, then cq restart`)
+    else if (isMac) {
+      const program = existsSync(launcherPath) ? launcherPath : paths.binary
+      bad('Full Disk Access: missing', {
+        hint: `. Add ${program} in System Settings → Privacy & Security → Full Disk Access, then cq restart`,
+        fix: [
+          { say: 'Without it, a task can stop on a macOS prompt nobody is there to click. Open the list in System Settings:', run: 'open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"' },
+          { say: 'Click +, press ⌘⇧G, paste this and switch it on:', run: program },
+          { say: 'Then restart it:', run: `${cq} restart` },
+        ],
+      })
+    }
     const r = health.remote
     const relayAnswers = r?.enabled && r.relay ? await relayHealth(r.relay) : null
     const answers = relayAnswers?.ok ? `, which answers in ${relayAnswers.ms} ms` : ''
     if (r?.enabled && r.connected) ok(`Remote access: connected to ${r.relay}${answers} · ${r.devices} device(s) paired`)
-    else if (r?.enabled) bad(`Remote access: not connected to ${r.relay}${r.error ? ` (${r.error})` : ''}${relayAnswers && !relayAnswers.ok ? `; it doesn't answer (${relayAnswers.error})` : answers}`)
+    else if (r?.enabled) bad(`Remote access: not connected to ${r.relay}${r.error ? ` (${r.error})` : ''}${relayAnswers && !relayAnswers.ok ? `; it doesn't answer (${relayAnswers.error})` : answers}`, { fix: [{ say: 'It keeps trying by itself. To see how it’s set up:', run: `${cq} remote` }] })
     const tg = health.telegram
     if ('bot' in tg && tg.ok && tg.paired) ok(`Telegram: ${tg.bot} · paired with ${tg.owner ?? 'you'}`)
-    else if ('bot' in tg && tg.ok) bad(`Telegram: ${tg.bot} is running but not paired yet (cq telegram shows the code)`)
-    else if (config.telegram.enabled) bad(`Telegram: ${tg.error ?? 'not running'}`)
-    else info('Telegram: not set up (cq telegram <token>)')
+    else if ('bot' in tg && tg.ok) bad(`Telegram: ${tg.bot} is running but not paired yet`, { hint: ' (cq telegram shows the code)', fix: [{ say: 'This shows the code to send your bot:', run: `${cq} telegram` }] })
+    else if (config.telegram.enabled) {
+      // Telegram's words for a token that was revoked, or mistyped.
+      const refused = /unauthorized|not found/i.test(tg.error ?? '')
+      bad(`Telegram: ${tg.error ?? 'not running'}`, {
+        fix: [refused ? { say: 'Telegram refuses this token. Ask @BotFather for the bot’s token again (/mybots) and paste it here:', run: `${cq} telegram`, blank: 'token' } : { say: 'It keeps trying by itself. Its log says more:', run: `${cq} logs` }],
+      })
+    } else if (readable) info('Telegram: not set up', { hint: ' (cq telegram <token>)', fix: [{ say: 'In Telegram, send /newbot to @BotFather and paste the token it gives you:', run: `${cq} telegram`, blank: 'token' }] })
   }
 
   const power = config.keepAwakeLidClosed ? powerSystem() : null
   if (power?.kind === 'mac' || power?.kind === 'wsl') {
-    const ready = await (power.kind === 'mac' ? systemSleepSwitch : windowsLidSwitch).allowed()
-    if (ready) ok('Awake with the lid closed: on, and set up')
-    else bad(power.kind === 'mac' ? 'Awake with the lid closed is on but not set up, so closing the lid sleeps the Mac: run cq awake lid on (asks for your password once)' : 'Awake with the lid closed is on but Windows wouldn’t let Afterhours change it: set "When I close the lid: Do nothing" in Windows’ power settings')
+    const allowed = await (power.kind === 'mac' ? systemSleepSwitch : windowsLidSwitch).allowed()
+    if (allowed) ok('Awake with the lid closed: on, and set up')
+    else if (power.kind === 'mac') bad('Awake with the lid closed is on but not set up, so closing the lid sleeps the Mac', { hint: ': run cq awake lid on (asks for your password once)', fix: [{ say: 'It asks for your password once:', run: `${cq} awake lid on` }] })
+    else bad('Awake with the lid closed is on but Windows wouldn’t let Afterhours change it: set "When I close the lid: Do nothing" in Windows’ power settings')
   }
 
-  const update = updateNotice(selfCommand(), VERSION)
-  if (update) warn(update)
+  const news = updateNews(VERSION)
+  const update = updateCommand(selfCommand())
+  if (news && update) warn(news, { hint: `. Run: ${update}`, fix: [{ run: updateLine() }] })
 
   const wifi = wifiSystem()
-  if (wifi && (await wifi.device())) info(`Wi-Fi: ${config.network.reconnect ? 'reconnected by itself when it drops' : 'left alone when it drops (cq network reconnect on)'}`)
+  if (readable && wifi && (await wifi.device())) info(`Wi-Fi: ${config.network.reconnect ? 'reconnected by itself when it drops' : 'left alone when it drops (cq network reconnect on)'}`)
   const free = freeBytes(paths.home)
   if (free !== null && free < LOW_BYTES) bad(`Disk: only ${gb(free)} free. When it's full, Claude can't save its conversations and answers go missing: free some space`)
   else if (free !== null) ok(`Disk: ${gb(free)} free`)
 
-  const svc = service()
-  if (!svc.installed()) info(svc.kind === 'none' ? `Not started by itself: there's no service manager here, so run cq daemon (cq install says how)` : 'Not set to start by itself: run cq install')
-  else if (svc.kind === 'launchd') ok('Starts at login')
+  if (!svc.installed()) {
+    if (svc.kind === 'none') info(`Not started by itself: there's no service manager here`, { hint: ', so run cq daemon (cq install says how)' })
+    // While nothing runs, "is not running" above has the same fix. If something does, that's `cq daemon` in a terminal.
+    else info('Not set to start by itself', { hint: ': run cq install', ...(health ? { fix: [{ say: 'First press Ctrl-C where cq daemon runs. Then:', run: `${cq} install` }] } : {}) })
+  } else if (svc.kind === 'launchd') ok('Starts at login')
   else if (svc.kind === 'windows') ok(`Starts when you sign in to Windows (${svc.name}, in Settings → Apps → Startup)`)
   else if (svc.lingers?.()) ok(`Runs in the background (${svc.name}): starts at boot, keeps running after you log out`)
-  else info(`Runs in the background (${svc.name}) while you're logged in. To keep it running after you log out: sudo loginctl enable-linger $USER`)
-  if (!readToken()) bad(`no token at ${paths.token} (the daemon creates it)`)
+  else info(`Runs in the background (${svc.name}) while you're logged in`, { hint: '. To keep it running after you log out: sudo loginctl enable-linger $USER', fix: [{ say: 'To keep it running after you log out:', run: 'sudo loginctl enable-linger $USER' }] })
+  if (!readToken()) bad(`no token at ${paths.token}`, { hint: ' (the daemon creates it)', ...(health ? { fix: [{ say: 'It makes a new one when it starts:', run: `${cq} restart` }] } : { follows: true }) })
 
+  if (!readable) return out
   info(`Project folders: ${codeRoots(config).map(r => r.replace(homedir(), '~')).join(', ')}`)
   for (const [name, dir] of Object.entries(config.aliases)) {
     const trusted = config.trustedDirs.includes(dir) || isTrusted(dir)
@@ -134,7 +225,7 @@ export async function checks(): Promise<Check[]> {
 const SYMBOL = { ok: '✔', bad: '✖', warn: '▲', info: '•' }
 
 export function formatChecks(list: Check[]): string {
-  return list.map(c => `${SYMBOL[c.level]} ${c.text}`).join('\n')
+  return list.map(c => `${SYMBOL[c.level]} ${c.text}${c.hint ?? ''}`).join('\n')
 }
 
 export async function doctor(): Promise<void> {

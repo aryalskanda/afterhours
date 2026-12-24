@@ -90,18 +90,30 @@ export function installCommand(pkg: string, o: { which?: (bin: string) => string
   return null
 }
 
-/** How to install a package here, e.g. "brew install tmux", "sudo apt install tmux" or "winget install --id Git.Git -e". */
+/** Linux's package managers: what you type to install a package with each, and to remove it. */
+const MANAGERS: [bin: string, install: string, remove: string][] = [
+  ['apt-get', 'sudo apt install', 'sudo apt remove'],
+  ['dnf', 'sudo dnf install', 'sudo dnf remove'],
+  ['yum', 'sudo yum install', 'sudo yum remove'],
+  ['pacman', 'sudo pacman -S', 'sudo pacman -R'],
+  ['zypper', 'sudo zypper install', 'sudo zypper remove'],
+  ['apk', 'sudo apk add', 'sudo apk del'],
+  ['xbps-install', 'sudo xbps-install -S', 'sudo xbps-remove'],
+]
+
+/**
+ * What you type here to install a package, or to remove it: "brew install tmux", "sudo apt remove
+ * tmux", "winget install --id Git.Git -e". Null without a package manager it knows.
+ */
+export function packageLine(action: 'install' | 'remove', pkg: string): string | null {
+  const install = action === 'install'
+  if (isMac) return `brew ${install ? 'install' : 'uninstall'} ${pkg}`
+  if (isWindows) return `winget ${install ? 'install' : 'uninstall'} --id ${WINGET_IDS[pkg] ?? pkg} -e`
+  const found = MANAGERS.find(([bin]) => Bun.which(bin))
+  return found ? `${install ? found[1] : found[2]} ${pkg}` : null
+}
+
+/** How to install a package here, in words where there's no command for it. */
 export function installHint(pkg: string): string {
-  if (isMac) return `brew install ${pkg}`
-  if (isWindows) return `winget install --id ${WINGET_IDS[pkg] ?? pkg} -e`
-  const managers: [string, string][] = [
-    ['apt-get', `sudo apt install ${pkg}`],
-    ['dnf', `sudo dnf install ${pkg}`],
-    ['yum', `sudo yum install ${pkg}`],
-    ['pacman', `sudo pacman -S ${pkg}`],
-    ['zypper', `sudo zypper install ${pkg}`],
-    ['apk', `sudo apk add ${pkg}`],
-  ]
-  for (const [bin, hint] of managers) if (Bun.which(bin)) return hint
-  return `install ${pkg} with your package manager`
+  return packageLine('install', pkg) ?? `install ${pkg} with your package manager`
 }

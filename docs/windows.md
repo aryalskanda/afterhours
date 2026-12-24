@@ -71,6 +71,7 @@ Use **PowerShell** or **Windows Terminal**:
 
 | Command | What it does |
 | --- | --- |
+| `cq web` | Opens a page in your browser: whether everything works, what fixes what doesn't, and every handy command to copy (removing everything included) |
 | `cq doctor` | Checks Claude Code, Git Bash, the terminal host, the background service and Telegram |
 | `cq logs -f` | The background service's log, as it's written (Ctrl-C to stop) |
 | `cq attach` | Watches the running task's screen live, read-only (Ctrl-C to stop watching) |

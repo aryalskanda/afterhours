@@ -3,7 +3,8 @@ import { homedir } from 'node:os'
 import hookScript from '../../bin/cq-hook.sh' with { type: 'text' }
 import statusScript from '../../bin/cq-statusline.sh' with { type: 'text' }
 import { basename, join } from 'node:path'
-import pkg from '../../package.json' with { type: 'json' }
+import { checks } from '../cli/doctor'
+import { localHost, pageInfo, Web } from '../cli/web'
 import { BRAND } from '../shared/brand'
 import {
   cleanEnv,
@@ -20,6 +21,7 @@ import {
   writeFileAtomic,
   type Config,
 } from '../shared/config'
+import { selfCommand, VERSION } from '../shared/self'
 import { TelegramApi } from '../telegram/api'
 import { TelegramBridge, type TelegramStatus } from '../telegram/bot'
 import { claudeVersion } from './health'
@@ -57,16 +59,8 @@ import { Tmux, TMUX_CONF, type TmuxDriver } from './tmux'
 import { WinTerm } from './winterm'
 import { SessionWatcher } from './watch'
 
-/** From package.json, which a release tag must match. */
-export const VERSION: string = pkg.version
-
 export function log(line: string): void {
   console.log(`${new Date().toISOString()} ${line}`)
-}
-
-/** How to run this program again: `bun src/cli/cq.ts` while developing, the binary once installed. */
-export function selfCommand(): string[] {
-  return /(^|[\\/])bun(-debug)?(\.exe)?$/i.test(process.execPath) ? [process.execPath, Bun.main] : [process.execPath]
 }
 
 export interface Health {
@@ -454,6 +448,20 @@ export async function runDaemon(): Promise<void> {
     return new Response('not found', { status: 404 })
   }
 
+  const health = (): Health => ({
+    ok: true,
+    version: VERSION,
+    pid: process.pid,
+    home: CQ_HOME,
+    claude: claudePath,
+    tmux: tmuxPath,
+    telegram: telegram ? { ...telegram.status(), pairCode: null } : { ok: false, error: 'not set up (cq telegram <token>)' },
+    remote: remote.status(),
+    fullDiskAccess: hasFullDiskAccess(),
+  })
+  // The page `cq web` opens. Its cookies are signed with the token, so an open page outlives a restart.
+  const web = new Web({ secret: token, info: () => pageInfo(config, false), checks: () => checks({ health: health() }) })
+
   // Windows: right after a restart, the daemon before this one can still hold the port for a moment.
   if (isWindows) await portFree(config.port, 10_000)
   let server: ReturnType<typeof Bun.serve>
@@ -463,23 +471,17 @@ export async function runDaemon(): Promise<void> {
       port: config.port,
       idleTimeout: 30,
       async fetch(req, srv) {
+        // A website can point its own name at 127.0.0.1, and would then reach this from your browser.
+        if (!localHost(req.headers.get('host'))) return new Response('not here', { status: 403 })
         const url = new URL(req.url)
-        if (url.pathname === '/api/health') {
-          const health: Health = {
-            ok: true,
-            version: VERSION,
-            pid: process.pid,
-            home: CQ_HOME,
-            claude: claudePath,
-            tmux: tmuxPath,
-            telegram: telegram ? { ...telegram.status(), pairCode: null } : { ok: false, error: 'not set up (cq telegram <token>)' },
-            remote: remote.status(),
-            fullDiskAccess: hasFullDiskAccess(),
-          }
-          return Response.json(health)
+        if (url.pathname === '/api/health') return Response.json(health())
+        if (url.pathname === '/web' || url.pathname.startsWith('/web/')) {
+          srv.timeout(req, 120) // the checks ask Claude Code and the relay, which can take a while
+          return web.handle(req, srv.port)
         }
         if (req.headers.get('x-cq-token') !== token) return new Response('unauthorized', { status: 401 })
 
+        if (url.pathname === '/api/web' && req.method === 'POST') return Response.json({ path: web.link() })
         if (url.pathname === '/api/telegram' && req.method === 'GET') {
           return Response.json(telegram?.status() ?? { ok: false, bot: null, paired: false, owner: null, pairCode: null, error: 'not set up' })
         }

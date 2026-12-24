@@ -31,6 +31,7 @@ cq doctor
 ```
 
 Day to day:
+- `cq web` shows whether everything works and has every handy command to copy, in your browser. On a server without a screen it prints an `ssh -L` line to run on your own computer, and the address to open there.
 - `systemctl --user status afterhours` shows the service, and `cq logs -f` follows its log.
 - `cq restart` restarts it. The Claude sessions keep running in tmux and are picked up again.
 - `cq uninstall` removes the service.
