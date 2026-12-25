@@ -328,7 +328,9 @@ export async function setup(o: { custom?: boolean } = {}): Promise<void> {
   if (inContainer()) return
   // A terminal from before it was installed may not know `cq` yet.
   const cq = Bun.which('cq') ? cqCommand() : cqByPath()
-  console.log(`\nTo see in your browser whether everything works, with every handy command ready to copy:\n  ${cq} web`)
+  // Without the background service (setup stopped halfway), the page can't do anything yet.
+  const what = (await daemonHealth()) ? 'To send tasks and answer Claude in your browser' : 'To see in your browser what’s left to do'
+  console.log(`\n${what}, with every handy command ready to copy:\n  ${cq} web`)
 }
 
 async function walkThrough(o: { custom?: boolean }): Promise<void> {

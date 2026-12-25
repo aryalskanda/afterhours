@@ -5,6 +5,7 @@
 import { appendFileSync, existsSync, mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { permissionRisk } from '@afterhours/protocol'
 import { within } from '../../shared/paths'
 import type {
   Digest,
@@ -272,6 +273,8 @@ export interface RouterDeps {
   }
   now: () => number
   log: (line: string) => void
+  /** This one answers the page on this computer (`cq web`), not the apps: see `roots`. */
+  here?: boolean
 }
 
 function realPath(path: string): string {
@@ -304,10 +307,10 @@ export function policyFor(config: Config, role: Role): Config['remote'] {
   return role === 'owner' ? { ...r, allowBypass: true, allowScreens: true, allowTyping: true, allowMac: true } : r
 }
 
-export function policyInfo(config: Config, role: Role = 'viewer'): PolicyInfo {
+export function policyInfo(config: Config, role: Role = 'viewer', roots = allowedRoots(config)): PolicyInfo {
   const r = policyFor(config, role)
   return {
-    allowedRoots: allowedRoots(config),
+    allowedRoots: roots,
     allowBypass: r.allowBypass,
     allowScreens: r.allowScreens,
     allowTyping: r.allowTyping,
@@ -408,6 +411,16 @@ export class Router {
     return this.d.home?.() ?? homedir()
   }
 
+  /**
+   * The folders a request may reach, with their subfolders. At this computer that's your home and
+   * the project folders as well, wherever they are (D:\Code, say): what apps are limited to is a
+   * rule for apps.
+   */
+  private roots(config: Config): string[] {
+    const apps = allowedRoots(config)
+    return this.d.here ? [realPath(this.home()), ...apps, ...config.folders.roots.map(r => realPath(resolve(expandHome(r))))] : apps
+  }
+
   async handle(session: HostSession, request: Request): Promise<void> {
     const changes = CHANGES.has(request.type)
     if (changes) {
@@ -461,10 +474,12 @@ export class Router {
       approvals: this.d.store.pendingApprovals().map(a => {
         const p = (a.payload ?? {}) as { tool?: string; input?: unknown }
         const allowedBefore = a.kind === 'permission' && p.tool ? this.d.store.countAllowed(p.tool, permissionDetail(p.tool, p.input), permissionDetail) : undefined
-        return approvalInfo(a, { job: this.d.store.getJob(a.jobId), timeouts: config.timeouts, allowedBefore, screens: policyInfo(config, role).allowScreens })
+        const job = this.d.store.getJob(a.jobId)
+        const info = approvalInfo(a, { job, timeouts: config.timeouts, allowedBefore, screens: policyInfo(config, role).allowScreens })
+        return this.d.here && a.kind === 'permission' ? { ...info, risk: permissionRisk(info.tool, info.detail, job?.workDir ?? job?.projectDir ?? null) } : info
       }),
       limits: limitsInfo(this.d.runner.limits()),
-      policy: policyInfo(config, role),
+      policy: policyInfo(config, role, this.roots(config)),
       defaults: {
         plan: config.defaults.plan,
         review: config.defaults.review,
@@ -477,6 +492,7 @@ export class Router {
       },
       ...modelsForApps(config),
       digestAt: config.digest.at,
+      ...(config.telegram.enabled ? { notify: config.notify } : {}),
       ...(this.d.chains ? { chains: this.d.chains.running(), chainSettings: config.chain } : {}),
       features: this.d.mac ? [...FEATURES, 'mac'] : FEATURES,
       ...(config.remote.relay ? { relay: config.remote.relay } : {}),
@@ -486,8 +502,9 @@ export class Router {
   /** This machine's rules for tasks started remotely; a string says why not. */
   guard(spec: JobSpec, role: Role): string | null {
     const config = this.d.config()
-    const roots = allowedRoots(config)
+    const roots = this.roots(config)
     if (!isAllowed(spec.projectDir, roots)) {
+      if (this.d.here) return `${spec.projectDir} isn’t in one of your project folders. Add it in Settings first.`
       return `${spec.projectDir} is outside the folders this machine lets apps use (${roots.join(', ')}). On the machine: cq remote allow <folder>.`
     }
     if (spec.execMode === 'bypassPermissions' && !policyFor(config, role).allowBypass) {
@@ -500,7 +517,7 @@ export class Router {
     const { runner, store } = this.d
     const config = this.d.config()
     const policy = policyFor(config, session.role)
-    const roots = allowedRoots(config)
+    const roots = this.roots(config)
     const notRunning = (job: number | undefined) => job !== undefined && !store.running().some(j => j.id === job)
     switch (r.type) {
       case 'sync':
@@ -547,7 +564,7 @@ export class Router {
           if (approval.kind !== 'review' || r.decision !== 'allow' || r.mode === 'plan') return { ok: false, code: 'invalid', error: 'A mode goes with approving a plan.' }
           if (r.mode === 'bypassPermissions' && !policy.allowBypass) return { ok: false, code: 'policy', error: "This machine doesn't let apps skip permission prompts (cq remote bypass on)." }
         }
-        const text = runner.answer(approval.code, r.decision, r.text ?? null, { rule: r.rule, mode: r.mode })
+        const text = runner.answer(approval.code, r.decision, r.text ?? null, { rule: r.rule, mode: r.mode, here: this.d.here })
         const ok = store.getApproval(approval.code)?.status !== 'pending'
         if (ok) this.d.resolvedBy.set(approval.code, name)
         return ok ? { ok, text } : { ok, code: 'invalid', error: text }
@@ -1163,7 +1180,7 @@ export class Router {
       const wire = (p: string | null) => (p === null ? null : p === THIS_PC ? ':pc' : p)
       info = { path: wire(dir)!, label: v.label, parent: wire(v.parent), canChoose: canChoose(dir, env) }
     }
-    return { ok: true, data: await this.rootsInfo(config, allowedRoots(config), list, info) }
+    return { ok: true, data: await this.rootsInfo(config, this.roots(config), list, info) }
   }
 
   /** An owner adds or removes a project folder: it's searched and browsed from then on, and a change is audited. */
@@ -1182,7 +1199,7 @@ export class Router {
       if (!isDir(path)) return { ok: false, code: 'not-found', error: 'That isn’t a folder.' }
       if (!canChoose(path, { home: realPath(this.home()) })) return { ok: false, code: 'policy', error: 'That is a whole disk: open a folder inside it.' }
       const covering = have.find(h => withinFolders(path, [h]))
-      if (covering) return { ok: true, text: `${basename(path)} is already covered by ${basename(covering)}.`, data: await this.rootsInfo(config, allowedRoots(config)) }
+      if (covering) return { ok: true, text: `${basename(path)} is already covered by ${basename(covering)}.`, data: await this.rootsInfo(config, this.roots(config)) }
       // Folders inside the new one are part of it now.
       next = [...configured.filter(c => !withinFolders(c.real, [path])).map(c => c.raw), path]
       text = `${basename(path)} is a project folder.`
@@ -1204,7 +1221,7 @@ export class Router {
     this.d.log(`${by} ${action === 'add' ? 'added' : action === 'set' ? 'chose' : 'removed'} the project folder ${path}`)
     this.d.folders.refreshIfStale()
     await this.d.folders.refresh()
-    return { ok: true, text, data: await this.rootsInfo(updated, allowedRoots(updated)) }
+    return { ok: true, text, data: await this.rootsInfo(updated, this.roots(updated)) }
   }
 
   /**
@@ -1264,8 +1281,12 @@ export class Router {
     if (o.session) {
       const chat = this.d.chats.get(o.session)
       if (!chat?.cwd) return { ok: false, code: 'not-found', error: 'That conversation is gone.' }
+      // Its branch was merged or thrown away, say: Claude Code goes on with a conversation only where it was.
+      if (!isDir(chat.cwd)) return { ok: false, code: 'not-found', error: 'That conversation can’t go on: the folder it was in is gone.' }
       sessionId = chat.sessionId
-      projectDir = chat.cwd
+      // On a task's own branch, that's a copy inside the project. A reply there is still the project's
+      // task: it runs on that branch by itself, and the branch is merged from there with all its work.
+      projectDir = this.d.store.worktrees().get(chat.cwd) ?? chat.cwd
     }
     if (!isDir(projectDir)) return { ok: false, code: 'not-found', error: `Folder not found: ${r.folder}` }
     const d = config.defaults
@@ -1317,7 +1338,7 @@ export class Router {
   private async writeToChat(sessionId: string, text: string, name: string, config: Config, role: Role): Promise<Outcome> {
     const chat = this.d.chats.get(sessionId)
     if (!chat?.cwd || !existsSync(chat.cwd)) return { ok: false, code: 'not-found', error: 'That conversation is gone.' }
-    if (!isAllowed(chat.cwd, allowedRoots(config))) return { ok: false, code: 'policy', error: 'That conversation is outside the folders this machine shares with apps.' }
+    if (!isAllowed(chat.cwd, this.roots(config))) return { ok: false, code: 'policy', error: 'That conversation is outside the folders this machine shares with apps.' }
     const title = `“${chat.title.slice(0, 60)}”`
     if (config.remote.allowTyping) {
       const typed = await this.d.runner.typeIfFree(chat.sessionId, text)

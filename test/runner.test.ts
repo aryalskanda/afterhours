@@ -1598,7 +1598,7 @@ describe('attachments', () => {
     const job = h.runner.enqueue({ ...h.spec({ plan: false, prompt: 'Why does it crash?' }), attachments: ['/tmp/cqhome/uploads/2026-10-16/ab-crash.png'] })
     await h.runner.tick()
     const argv = h.runner.launchSpec(job.id)!.argv
-    expect(argv.at(-1)).toBe('Why does it crash?\n\nAttached from the phone (read it):\n- /tmp/cqhome/uploads/2026-10-16/ab-crash.png')
+    expect(argv.at(-1)).toBe('Why does it crash?\n\nAttached (read it):\n- /tmp/cqhome/uploads/2026-10-16/ab-crash.png')
     // Through settings, not --add-dir: that stops at a prompt with "No, exit" selected (Nov 19, #246–#253).
     expect(argv).not.toContain('--add-dir')
     expect(JSON.parse(h.files.get(settingsFile(job.id))!).permissions).toEqual({ additionalDirectories: ['/tmp/cqhome/uploads'] })

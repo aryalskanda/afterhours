@@ -1,13 +1,18 @@
-// `cq web`: a page in your browser that says whether Afterhours is fine and has every handy command,
-// ready to copy. The daemon serves it; when that isn't running, `cq web` does it itself, so the page
-// helps when something is broken as well.
+// `cq web`: Afterhours in your browser. You send tasks, answer Claude, see what runs and change the
+// settings, as from the app, and it says whether everything works, with every handy command to copy.
+// The daemon serves it; when that isn't running, `cq web` does it itself with the commands alone, so
+// the page helps when something is broken as well.
 //
 // It's for this computer only, and for you only. It's on 127.0.0.1, and answers to no other name (a
 // website can point its own at 127.0.0.1). `cq web` opens it with a key that works once and becomes a
-// cookie. It only shows commands: nothing on it runs anything, and the daemon's token isn't in it.
+// cookie. The cookie shows the page, but browsers send cookies to every port of 127.0.0.1, so any
+// other server you open here gets to see it. To have something done takes a second key as well, which
+// only the page has: it's handed over once, in exchange for the first one, and kept where the browser
+// tells ports apart (localStorage). The daemon's token isn't in the page.
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { userInfo } from 'node:os'
+import { Request as AppRequest, type MachineMessage, type Result } from '@afterhours/protocol'
 import { inContainer, isWsl, osLabel } from '../platform/os'
 import { BRAND } from '../shared/brand'
 import { DEFAULT_CONFIG, loadConfig, machineName, readToken, type Config } from '../shared/config'
@@ -21,6 +26,17 @@ import { closedPage, found, page, type PageInfo } from './web-page'
 
 const KEY_MS = 10 * 60_000
 const COOKIE_MS = 7 * 86_400_000
+/** The biggest request: a photo or file for a task (the protocol allows 7 million characters of it). */
+const MAX_BODY = 8 * 1024 * 1024
+/** Pages kept up to date at once. Each holds a connection, and a browser opens only six to one address. */
+const MAX_LIVE = 4
+/** An empty line this often, so the page can tell that nothing happens from a connection that's gone. */
+const BEAT_MS = 15_000
+/**
+ * A page asks for its news again after this long. One that no longer reads them (the browser put its
+ * tab to sleep) doesn't, so they don't pile up here: Bun can't tell when nobody reads.
+ */
+const LIVE_MS = 10 * 60_000
 
 /** This computer's own names for itself, on any port (a tunnel changes that). */
 export function localHost(host: string | null): boolean {
@@ -35,12 +51,23 @@ const PRIVATE = {
   'cross-origin-resource-policy': 'same-origin',
 }
 
+/** How the page has things done: as an owner's app does, through the same router (`Remote`). */
+export interface Control {
+  ask(request: AppRequest): Promise<Result>
+  /** Calls `send` with how things stand now, then with each change. Returns how to stop. */
+  listen(send: (message: MachineMessage) => void): () => void
+}
+
 export interface WebOptions {
   /** Signs the cookies: with another one, the browsers that had the page open it with `cq web` again. */
   secret: string
   info: () => PageInfo
   checks: () => Promise<Check[]>
+  /** Without it (no daemon) the page has only the checks and the commands. */
+  control?: Control
   now?: () => number
+  /** How long a page hears news before it asks again; tests don't wait ten minutes. */
+  liveMs?: number
 }
 
 /** Serves the page to whoever has a key from `cq web`, or the cookie it became. */
@@ -48,11 +75,14 @@ export class Web {
   /** Keys nobody has used yet, and until when they work. */
   private readonly keys = new Map<string, number>()
   private readonly cookie: string
+  /** The pages hearing news now, the one open longest first; each ends when called, with a last line. */
+  private readonly live = new Set<(last?: string) => void>()
   private checking: Promise<Check[]> | null = null
 
   constructor(private readonly o: WebOptions) {
     // Cookies don't tell ports apart. Named after the secret, the one for this computer's page and
-    // the one for a server's, through a tunnel, don't overwrite each other.
+    // the one for a server's, through a tunnel, don't overwrite each other. The page's own key goes by
+    // the same name: two servers can be behind the same port of yours, one after the other.
     this.cookie = `cq_web_${this.sign('name').slice(0, 8)}`
   }
 
@@ -68,9 +98,14 @@ export class Web {
   /** `port`: the one this listens on. A browser that sees another is at the far end of a tunnel. */
   async handle(req: Request, port: number | undefined): Promise<Response> {
     const url = new URL(req.url)
+    if (this.o.control && (url.pathname === '/web/ask' || url.pathname === '/web/live')) {
+      const refused = this.refuse(req)
+      if (refused) return refused
+      return url.pathname === '/web/ask' ? this.ask(req, this.o.control) : this.news(req, this.o.control)
+    }
     if (req.method !== 'GET') return new Response('not here', { status: 405, headers: { ...PRIVATE, allow: 'GET' } })
     if (url.pathname === '/web/checks') {
-      if (!this.known(req)) return new Response('unauthorized', { status: 401, headers: PRIVATE })
+      if (this.known(req).length === 0) return new Response('unauthorized', { status: 401, headers: PRIVATE })
       return Response.json(found(await this.check(), VERSION), { headers: PRIVATE })
     }
     if (url.pathname !== '/web') return new Response('not found', { status: 404, headers: PRIVATE })
@@ -82,9 +117,82 @@ export class Web {
       'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     }
     const key = url.searchParams.get('key')
-    if (key !== null && this.use(key)) headers['set-cookie'] = this.newCookie()
-    else if (!this.known(req)) return new Response(closedPage(nonce, key !== null), { status: 401, headers })
-    return new Response(page({ ...this.o.info(), tunnel: url.port !== String(port) }, nonce), { headers })
+    let pageKey: string | undefined
+    if (key !== null && this.use(key)) {
+      const until = String(this.now() + COOKIE_MS)
+      headers['set-cookie'] = this.newCookie(until)
+      pageKey = this.pageKey(until)
+    } else if (this.known(req).length === 0) return new Response(closedPage(nonce, key !== null), { status: 401, headers })
+    return new Response(page({ ...this.o.info(), tunnel: url.port !== String(port), ...(this.o.control ? { control: { store: this.cookie, key: pageKey } } : {}) }, nonce), { headers })
+  }
+
+  /** Null for the page itself, opened by you; for anything else, why not. */
+  private refuse(req: Request): Response | null {
+    const no = (status: number, text: string, more: Record<string, string> = {}) => new Response(text, { status, headers: { ...PRIVATE, ...more } })
+    if (req.method !== 'POST') return no(405, 'not here', { allow: 'POST' })
+    const key = req.headers.get('x-cq-page') ?? ''
+    if (!this.known(req).some(until => same(key, this.pageKey(until)))) return no(401, 'unauthorized')
+    // The browser says which page a request comes from, and a page can't change that.
+    if (req.headers.get('origin') !== `http://${req.headers.get('host')}`) return no(403, 'not from here')
+    if (!/^application\/json\b/i.test(req.headers.get('content-type') ?? '')) return no(415, 'JSON only')
+    if (Number(req.headers.get('content-length') ?? 0) > MAX_BODY) return no(413, 'too big')
+    return null
+  }
+
+  /** One request of the page, and what came of it. */
+  private async ask(req: Request, control: Control): Promise<Response> {
+    const text = await req.text()
+    if (text.length > MAX_BODY) return new Response('too big', { status: 413, headers: PRIVATE })
+    let body: unknown
+    try {
+      body = JSON.parse(text)
+    } catch {
+      return new Response('not JSON', { status: 400, headers: PRIVATE })
+    }
+    const parsed = AppRequest.safeParse(body)
+    if (!parsed.success) {
+      const id = (body as { id?: unknown } | null)?.id
+      const error = `${BRAND.name} doesn’t understand that: ${parsed.error.issues[0]?.message ?? 'invalid'}`
+      return Response.json({ type: 'result', id: typeof id === 'string' ? id.slice(0, 64) : '', ok: false, code: 'invalid', error } satisfies Result, { status: 400, headers: PRIVATE })
+    }
+    return Response.json(await control.ask(parsed.data), { headers: PRIVATE })
+  }
+
+  /** A line of JSON for how things stand and for each change, until the page closes. */
+  private async news(req: Request, control: Control): Promise<Response> {
+    const headers = { ...PRIVATE, 'content-type': 'application/x-ndjson; charset=utf-8' }
+    const { hidden } = ((await req.json().catch(() => null)) ?? {}) as { hidden?: unknown }
+    if (this.live.size >= MAX_LIVE) {
+      // One page too many: one of them waits until you look at it again. A tab in the background
+      // doesn't take the place of the page you're at (after a restart they all come back at once).
+      const later = '{"type":"later"}'
+      if (hidden === true) return new Response(`${later}\n`, { headers })
+      ;[...this.live][0]!(later)
+    }
+    const encoder = new TextEncoder()
+    let leave = () => {}
+    const lines = new ReadableStream<Uint8Array>({
+      start: page => {
+        const line = (text = '') => page.enqueue(encoder.encode(`${text}\n`))
+        const stop = control.listen(message => line(JSON.stringify(message)))
+        const beat = setInterval(() => line(), BEAT_MS)
+        const over = setTimeout(() => end(), this.o.liveMs ?? LIVE_MS)
+        const end = (last?: string) => {
+          leave()
+          if (last) line(last)
+          page.close()
+        }
+        leave = () => {
+          stop()
+          clearInterval(beat)
+          clearTimeout(over)
+          this.live.delete(end)
+        }
+        this.live.add(end)
+      },
+      cancel: () => leave(),
+    })
+    return new Response(lines, { headers })
   }
 
   private use(key: string): boolean {
@@ -93,18 +201,21 @@ export class Web {
     return until !== undefined && until > this.now()
   }
 
-  private newCookie(): string {
-    const until = this.now() + COOKIE_MS
+  private newCookie(until: string): string {
     return `${this.cookie}=${until}.${this.sign(`until ${until}`)}; Path=/web; Max-Age=${COOKIE_MS / 1000}; HttpOnly; SameSite=Strict`
   }
 
-  private known(req: Request): boolean {
-    for (const part of (req.headers.get('cookie') ?? '').split(';')) {
+  /** The cookies of ours that came with it and still work: until when each does. */
+  private known(req: Request): string[] {
+    return (req.headers.get('cookie') ?? '').split(';').flatMap(part => {
       const [, until, signature] = new RegExp(`^${this.cookie}=(\\d{1,16})\\.([0-9a-f]{64})$`).exec(part.trim()) ?? []
-      if (!until || !signature || Number(until) <= this.now()) continue
-      if (timingSafeEqual(Buffer.from(signature), Buffer.from(this.sign(`until ${until}`)))) return true
-    }
-    return false
+      return until && signature && Number(until) > this.now() && same(signature, this.sign(`until ${until}`)) ? [until] : []
+    })
+  }
+
+  /** What the page shows beside its cookie to have something done. It works as long as that cookie. */
+  private pageKey(until: string): string {
+    return this.sign(`page ${until}`)
   }
 
   private sign(text: string): string {
@@ -123,6 +234,11 @@ export class Web {
   private now(): number {
     return (this.o.now ?? Date.now)()
   }
+}
+
+function same(a: string, b: string): boolean {
+  const [x, y] = [Buffer.from(a), Buffer.from(b)]
+  return x.length === y.length && timingSafeEqual(x, y)
 }
 
 /** What the page says of this computer. */

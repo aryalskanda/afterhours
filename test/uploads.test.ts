@@ -33,6 +33,6 @@ test('days older than two weeks go', () => {
 })
 
 test('the first prompt names what was attached', () => {
-  expect(withAttachments('Why does it crash?', ['/u/a.png'])).toBe('Why does it crash?\n\nAttached from the phone (read it):\n- /u/a.png')
+  expect(withAttachments('Why does it crash?', ['/u/a.png'])).toBe('Why does it crash?\n\nAttached (read it):\n- /u/a.png')
   expect(withAttachments('x', null)).toBe('x')
 })

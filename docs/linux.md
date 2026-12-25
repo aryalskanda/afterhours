@@ -35,7 +35,7 @@ cq doctor
 `cq telegram` on its own shows the link and the QR code again, for as long as your bot isn't paired.
 
 Day to day:
-- `cq web` shows whether everything works and has every handy command to copy, in your browser. On a server without a screen it prints an `ssh -L` line to run on your own computer, and the address to open there.
+- `cq web` opens Afterhours in your browser: send tasks, answer Claude, change settings, see whether everything works, and copy any handy command. On a server without a screen it prints an `ssh -L` line to run on your own computer, and the address to open there.
 - `systemctl --user status afterhours` shows the service, and `cq logs -f` follows its log.
 - `cq restart` restarts it. The Claude sessions keep running in tmux and are picked up again.
 - `cq uninstall` removes the service.

@@ -105,6 +105,8 @@ interface Resolution {
   answer: string | null
   /** Allowed with one of the request's suggestions applied (its index). */
   rule?: number
+  /** Answered at this computer, on the page `cq web` opens: Claude isn't told that you're away. */
+  here?: boolean
 }
 
 /** In-memory state for the job being supervised. Rebuilt from the database after a restart. */
@@ -1539,7 +1541,7 @@ export class Runner {
     if (r.status === 'allowed') return permissionDecision({ behavior: 'allow' })
     const message =
       r.status === 'denied'
-        ? `The user denied this from their phone.${r.answer ? ` Their note: ${r.answer}` : ''} Don't retry it; take another approach.`
+        ? `The user denied this${r.here ? '' : ' from their phone'}.${r.answer ? ` Their note: ${r.answer}` : ''} Don't retry it; take another approach.`
         : "The user is away and didn't approve this in time. Don't retry it; find another way, or skip this step and say so in your final summary."
     return permissionDecision({ behavior: 'deny', message })
   }
@@ -1554,7 +1556,7 @@ export class Runner {
     rt.lastActivity = this.d.now()
     const reason =
       r.status === 'answered' && r.answer
-        ? `The user is away from the keyboard and answered from their phone: ${expandAnswer(r.answer, questions)}`
+        ? `The user ${r.here ? '' : 'is away from the keyboard and '}answered${r.here ? '' : ' from their phone'}: ${expandAnswer(r.answer, questions)}`
         : "The user is away and didn't answer. Proceed with your best judgment, pick sensible defaults, and list your assumptions in your final summary."
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
   }
@@ -1750,9 +1752,9 @@ export class Runner {
 
   /**
    * Your reply to a 🔐/❓/📝 message. Returns the text to send back. `rule`: allow with that suggestion
-   * applied. `mode`: approve a plan and work on in that mode.
+   * applied. `mode`: approve a plan and work on in that mode. `here`: you're at this computer.
    */
-  answer(code: string, decision: 'allow' | 'deny' | 'answer', text: string | null, o: { rule?: number; mode?: ExecMode } = {}): string {
+  answer(code: string, decision: 'allow' | 'deny' | 'answer', text: string | null, o: { rule?: number; mode?: ExecMode; here?: boolean } = {}): string {
     const approval = this.d.store.getApproval(code.toLowerCase())
     if (!approval) return `No request with code ${code}.`
     if (approval.status !== 'pending') return `${code} was already ${approval.status}.`
@@ -1774,7 +1776,7 @@ export class Runner {
     const status = decision === 'answer' ? 'answered' : decision === 'allow' ? 'allowed' : 'denied'
     if (status === 'allowed' && o.mode && approval.kind === 'review') this.d.store.updateJob(approval.jobId, { execMode: o.mode })
     this.d.store.resolveApproval(approval.code, status, text, this.d.now())
-    this.waiters.get(approval.code)?.({ status, answer: text, ...(status === 'allowed' && o.rule !== undefined ? { rule: o.rule } : {}) })
+    this.waiters.get(approval.code)?.({ status, answer: text, here: o.here, ...(status === 'allowed' && o.rule !== undefined ? { rule: o.rule } : {}) })
     const verb = { permission: 'request', question: 'question', review: 'plan', trust: 'folder' }[approval.kind]
     if (status === 'answered') return `Sent your answer to #${approval.jobId}.`
     return `${status === 'allowed' ? '✅ Approved' : '❌ Declined'} #${approval.jobId}'s ${verb}.`

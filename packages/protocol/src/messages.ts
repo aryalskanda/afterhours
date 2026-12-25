@@ -254,6 +254,8 @@ export const ApprovalInfo = z.object({
   suggestions: z.array(z.object({ label: z.string() })).optional(),
   /** Permissions: how many times this same request was allowed before. */
   allowedBefore: z.number().int().optional(),
+  /** Permissions, for the page on the machine itself: what to look at twice. Apps work it out themselves (`permissionRisk`). */
+  risk: z.object({ level: z.enum(['high', 'medium', 'low']), summary: z.string().nullable(), reasons: z.array(z.string()) }).optional(),
 })
 export type ApprovalInfo = z.infer<typeof ApprovalInfo>
 
@@ -904,6 +906,8 @@ export const Snapshot = z.object({
   modelNames: z.record(z.string(), z.string()).optional(),
   /** When the daily digest comes ("21:00"), or null when it's off. Missing: the machine has none. */
   digestAt: z.string().nullable().optional(),
+  /** What the Telegram bot tells you about: everything, only what needs you and how tasks end, or nothing. Missing without a bot. */
+  notify: z.enum(['all', 'important', 'off']).optional(),
   /** The chain reactions under way, and what every one goes by. Missing: the machine has none to offer. */
   chains: z.array(ChainInfo).optional(),
   chainSettings: ChainSettings.optional(),
@@ -1042,6 +1046,8 @@ export const MacInfo = z.object({
    * password once, at the Mac), and whether sleep is off for tasks now. Missing from older machines.
    */
   lidClosed: z.object({ on: z.boolean(), ready: z.boolean(), holding: z.boolean() }).optional(),
+  /** Staying awake for a while, tasks or not (`command` with "awake 2h"): until when, and for how many hours it was asked. */
+  awake: z.object({ until: z.number(), hours: z.number() }).nullable().optional(),
 })
 export type MacInfo = z.infer<typeof MacInfo>
 

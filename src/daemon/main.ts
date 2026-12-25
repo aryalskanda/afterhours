@@ -310,7 +310,7 @@ export async function runDaemon(): Promise<void> {
     folders,
     config: getConfig,
     saveConfig: putConfig,
-    command: (text, guard) => runCommand(text, { ...commandContext('remote'), guard }),
+    command: (text, guard, here) => runCommand(text, { ...commandContext(here ? 'cli' : 'remote'), guard }),
     version: VERSION,
     git,
     openInVsCode: sessionId => openInVsCode(sessionId, log),
@@ -460,7 +460,7 @@ export async function runDaemon(): Promise<void> {
     fullDiskAccess: hasFullDiskAccess(),
   })
   // The page `cq web` opens. Its cookies are signed with the token, so an open page outlives a restart.
-  const web = new Web({ secret: token, info: () => pageInfo(config, false), checks: () => checks({ health: health() }) })
+  const web = new Web({ secret: token, info: () => pageInfo(config, false), checks: () => checks({ health: health() }), control: remote })
 
   // Windows: right after a restart, the daemon before this one can still hold the port for a moment.
   if (isWindows) await portFree(config.port, 10_000)
@@ -476,7 +476,9 @@ export async function runDaemon(): Promise<void> {
         const url = new URL(req.url)
         if (url.pathname === '/api/health') return Response.json(health())
         if (url.pathname === '/web' || url.pathname.startsWith('/web/')) {
-          srv.timeout(req, 120) // the checks ask Claude Code and the relay, which can take a while
+          // The checks ask Claude Code and the relay, which can take a while. What the page asks for can
+          // take longer (a merge, a pull request), and its news go on while it's open.
+          srv.timeout(req, req.method === 'POST' ? 0 : 120)
           return web.handle(req, srv.port)
         }
         if (req.headers.get('x-cq-token') !== token) return new Response('unauthorized', { status: 401 })

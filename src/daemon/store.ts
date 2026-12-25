@@ -537,7 +537,7 @@ export class Store {
 
   /** Every task's own-branch worktree, and the folder it belongs to. */
   worktrees(): Map<string, string> {
-    const rows = this.db.query<{ work_dir: string; project_dir: string }, []>('SELECT DISTINCT work_dir, project_dir FROM jobs WHERE work_dir IS NOT NULL').all()
+    const rows = this.db.query<{ work_dir: string; project_dir: string }, []>('SELECT DISTINCT work_dir, project_dir FROM jobs WHERE work_dir IS NOT NULL AND project_dir <> work_dir').all()
     return new Map(rows.map(r => [r.work_dir, r.project_dir]))
   }
 

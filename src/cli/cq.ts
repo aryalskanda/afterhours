@@ -27,7 +27,7 @@ const CLI_HELP = `${BRAND.name} ${VERSION}: queue Claude Code tasks from your ph
 
 Getting started:
   cq setup             sign in to Claude, make your Telegram bot and tap Start; it does the rest (--custom asks about folders and defaults)
-  cq web               a page in your browser: whether everything works, and every handy command to copy
+  cq web               ${BRAND.name} in your browser: send tasks, answer Claude, change settings, and every handy command to copy
 
 Setup and service:
   cq telegram <token>  connect your Telegram bot (from @BotFather) and pair your account
@@ -199,7 +199,7 @@ async function menu(): Promise<void> {
   // Yellow, where the terminal does colors.
   if (news) console.log(`${process.stdout.isTTY && !process.env.NO_COLOR ? `\x1b[33m${news}\x1b[0m` : news}\n`)
   const items: [string, () => Promise<void> | void][] = [
-    ['Everyday commands to copy, in your browser', () => web()],
+    ['Open it in your browser: tasks, settings and everyday commands', () => web()],
     ['Check that everything works', () => doctor()],
     [
       'Choose the folder Claude works in',

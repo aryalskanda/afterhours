@@ -5,10 +5,11 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { MachineMessage, Request as AppRequest, Result, Snapshot } from '@afterhours/protocol'
 import { formatChecks, type Check } from '../src/cli/doctor'
 import { installKind, updateLine } from '../src/cli/install'
 import { shellQuote } from '../src/cli/util'
-import { localHost, sshAddress, tunnelHelp, Web } from '../src/cli/web'
+import { localHost, sshAddress, tunnelHelp, Web, type Control } from '../src/cli/web'
 import { claudeRemoval, groups, type Env } from '../src/cli/web-commands'
 import { found, page, type PageInfo } from '../src/cli/web-page'
 import { inContainer, isWsl } from '../src/platform/os'
@@ -201,10 +202,36 @@ describe('the checks', () => {
 
 const INFO: PageInfo = { env: MAC, system: 'macOS 26.1', version: '1.0.0', standalone: false }
 
+/** The page as the daemon serves it: it can do things. */
+const CONTROL: PageInfo = { ...INFO, control: { store: 'cq_web_1', key: 'abc' } }
+
 describe('the page', () => {
+  test('has the tasks and the settings where a daemon serves it, else the commands alone', () => {
+    const tabs = (info: PageInfo) => [...page(info, 'n').matchAll(/<a class="tab" href="#(\w+)"/g)].map(m => m[1]!)
+    expect(tabs(CONTROL)).toEqual(['tasks', 'finished', 'settings', 'commands'])
+    expect(tabs(INFO)).toEqual([])
+    for (const info of [INFO, CONTROL]) expect(page(info, 'n')).toContain('<h2>Every day</h2>')
+    // It can do things there, and doesn't say otherwise.
+    expect(page(INFO, 'n')).toContain('it can’t run anything itself')
+    expect(page(CONTROL, 'n')).not.toContain('it can’t run anything itself')
+  })
+
+  test('is one style and one script, which ends where it should and is JavaScript', () => {
+    const scripts = [INFO, CONTROL].map(info => {
+      const html = page(info, 'n')
+      expect(html.match(/<\/?(script|style)\b/g)).toEqual(['<style', '</style', '<script', '</script'])
+      return /<script nonce="n">([\s\S]*)<\/script>/.exec(html)![1]!
+    })
+    for (const script of scripts) expect(() => new Function(script)).not.toThrow()
+    // Only the checks are read as HTML, and they come escaped from the daemon: what a task says never is.
+    const [alone, control] = scripts.map(s => s.match(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(/g)?.length)
+    expect(control).toBe(alone!)
+  })
+
   test('escapes what it’s given', () => {
     const evil = '<img src=x onerror=alert(1)>"\''
-    const html = page({ ...INFO, env: { ...MAC, name: evil, customHome: evil }, system: evil }, 'n') + found([{ level: 'bad', text: evil, fix: [{ say: evil, run: evil }] }], '1').html
+    const given = { env: { ...MAC, name: evil, customHome: evil }, system: evil, version: evil }
+    const html = page({ ...INFO, ...given }, 'n') + page({ ...CONTROL, ...given }, 'n') + found([{ level: 'bad', text: evil, fix: [{ say: evil, run: evil }] }], '1').html
     expect(html).not.toContain('<img')
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;&quot;&#39;')
   })
@@ -305,6 +332,180 @@ describe('who gets the page', () => {
   })
 })
 
+describe('what the page has done', () => {
+  const HOST = '127.0.0.1:7787'
+  const PAUSED = { type: 'event', seq: 1, at: 1, notice: { type: 'empty' }, text: 'Queue empty.' } as unknown as MachineMessage
+
+  /** A page just opened with `cq web`, and what the router behind it hears and says. */
+  async function open(over: Partial<ConstructorParameters<typeof Web>[0]> = {}) {
+    let now = 1_000_000
+    const asked: AppRequest[] = []
+    const pages = new Set<(message: MachineMessage) => void>()
+    const control: Control = {
+      ask: async request => (asked.push(request), { type: 'result', id: request.id, ok: true, text: 'Done.' }),
+      listen: send => {
+        pages.add(send)
+        send(PAUSED)
+        return () => pages.delete(send)
+      },
+    }
+    const web = new Web({ secret: 'secret', info: () => INFO, checks: async () => [ok], now: () => now, control, ...over })
+    const get = (path: string, headers: Record<string, string> = {}) => web.handle(new Request(`http://${HOST}${path}`, { headers }), 7787)
+    /** What `cq web` gives a browser: the cookie, and the key that's only in this first page. */
+    const enter = async () => {
+      const res = await get(web.link())
+      return { cookie: res.headers.get('set-cookie')!.split(';')[0]!, key: /data-key="([0-9a-f]{64})"/.exec(await res.text())?.[1] ?? '' }
+    }
+    const me = await enter()
+    const mine = { host: HOST, origin: `http://${HOST}`, 'content-type': 'application/json', cookie: me.cookie, 'x-cq-page': me.key }
+    const post = (path: string, body: unknown, headers: Record<string, string> = {}, method = 'POST') =>
+      web.handle(new Request(`http://${HOST}${path}`, { method, headers: Object.fromEntries(Object.entries({ ...mine, ...headers }).filter(([, v]) => v !== '')), ...(method === 'GET' ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }) }), 7787)
+    return { web, asked, pages, get, post, enter, me, later: (ms: number) => (now += ms) }
+  }
+  const pause = { type: 'control', id: 'page-0001', action: 'pause' }
+
+  /** A page's news, line by line. */
+  function reading(res: Response) {
+    const reader = res.body!.getReader()
+    const text = new TextDecoder()
+    let rest = ''
+    return {
+      leave: () => reader.cancel(),
+      /** The next line; null once there are no more. */
+      async line(): Promise<string | null> {
+        while (!rest.includes('\n')) {
+          const { done, value } = await reader.read()
+          if (done) return null
+          rest += text.decode(value, { stream: true })
+        }
+        const at = rest.indexOf('\n')
+        const line = rest.slice(0, at)
+        rest = rest.slice(at + 1)
+        return line
+      },
+    }
+  }
+
+  test('is what it asks for, once it shows who it is', async () => {
+    const s = await open()
+    const res = await s.post('/web/ask', pause)
+    expect([res.status, await res.json()] as unknown[]).toEqual([200, { type: 'result', id: 'page-0001', ok: true, text: 'Done.' }])
+    expect(s.asked).toEqual([pause as AppRequest])
+  })
+
+  test('nothing is, with any piece of that missing or wrong', async () => {
+    const s = await open()
+    const other = await open({ secret: 'another' })
+    const wrong: [Record<string, string>, number][] = [
+      [{ cookie: '' }, 401],
+      [{ cookie: other.me.cookie }, 401],
+      // Another program on this computer that you opened in the browser gets the cookie, and no more.
+      [{ 'x-cq-page': '' }, 401],
+      [{ 'x-cq-page': other.me.key }, 401],
+      [{ 'x-cq-page': s.me.key.slice(1) }, 401],
+      [{ 'x-cq-page': s.me.cookie.split('.')[1]! }, 401],
+      // Another page of the browser.
+      [{ origin: '' }, 403],
+      [{ origin: 'null' }, 403],
+      [{ origin: 'http://evil.example' }, 403],
+      [{ origin: 'http://127.0.0.1:3000' }, 403],
+      [{ origin: `https://${HOST}` }, 403],
+      // What a plain form can send.
+      [{ 'content-type': 'text/plain' }, 415],
+      [{ 'content-type': 'application/x-www-form-urlencoded' }, 415],
+      [{ 'content-length': String(9 * 1024 * 1024) }, 413],
+    ]
+    for (const path of ['/web/ask', '/web/live']) {
+      for (const [headers, status] of wrong) expect([path, headers, (await s.post(path, pause, headers)).status]).toEqual([path, headers, status])
+      expect((await s.post(path, pause, {}, 'GET')).status).toBe(405)
+      expect((await s.post(path, pause, {}, 'OPTIONS')).status).toBe(405)
+    }
+    expect(s.asked).toEqual([])
+    expect(s.pages.size).toBe(0)
+  })
+
+  test('the page’s key comes with the link from cq web, once; the cookie alone doesn’t bring it', async () => {
+    const s = await open()
+    const html = await (await s.get('/web', { cookie: s.me.cookie })).text()
+    expect(html).toContain('data-store="cq_web_')
+    expect(html).not.toMatch(/<body[^>]* data-key=/)
+    expect(html).not.toContain(s.me.key)
+    // Typing cq web again makes another cookie and key. A tab from before finds the new key where the old one was.
+    s.later(1000)
+    const again = await s.enter()
+    expect(again.key).not.toBe(s.me.key)
+    expect((await s.post('/web/ask', pause, { cookie: again.cookie, 'x-cq-page': again.key })).status).toBe(200)
+    expect((await s.post('/web/ask', pause, { cookie: again.cookie })).status).toBe(401)
+    // It lasts as long as the cookie it came with.
+    s.later(8 * 86_400_000)
+    expect((await s.post('/web/ask', pause)).status).toBe(401)
+  })
+
+  test('what isn’t a request comes back, saying so', async () => {
+    const s = await open()
+    expect((await s.post('/web/ask', '{')).status).toBe(400)
+    expect((await s.post('/web/ask', 'null')).status).toBe(400)
+    const res = await s.post('/web/ask', { type: 'control', id: 'page-0001', action: 'explode' })
+    expect(res.status).toBe(400)
+    expect((await res.json()) as Result).toMatchObject({ type: 'result', id: 'page-0001', ok: false, code: 'invalid' })
+    expect(s.asked).toEqual([])
+  })
+
+  test('it hears news line by line, until it’s closed', async () => {
+    const s = await open()
+    const res = await s.post('/web/live', {})
+    expect(res.headers.get('content-type')).toContain('application/x-ndjson')
+    const news = reading(res)
+    expect(JSON.parse((await news.line())!)).toMatchObject({ type: 'event', text: 'Queue empty.' })
+    for (const send of s.pages) send({ type: 'activity', job: 4, at: 1, phase: 'start', tool: 'Bash', detail: 'a\nb' })
+    expect(JSON.parse((await news.line())!)).toMatchObject({ type: 'activity', job: 4, detail: 'a\nb' })
+    await news.leave()
+    expect(s.pages.size).toBe(0)
+  })
+
+  test('four pages at a time: with one more, the one open longest is told to wait', async () => {
+    const s = await open()
+    const pages: ReturnType<typeof reading>[] = []
+    for (let i = 0; i < 5; i++) pages.push(reading(await s.post('/web/live', {})))
+    for (const page of pages) expect(JSON.parse((await page.line())!)).toMatchObject({ type: 'event' })
+    expect(await pages[0]!.line()).toBe('{"type":"later"}')
+    expect(await pages[0]!.line()).toBeNull()
+    expect(s.pages.size).toBe(4)
+    await Promise.all(pages.slice(1).map(p => p.leave()))
+    expect(s.pages.size).toBe(0)
+  })
+
+  test('a fifth that nobody looks at waits itself: after a restart, they all come back at once', async () => {
+    const s = await open()
+    const pages: ReturnType<typeof reading>[] = []
+    for (let i = 0; i < 4; i++) pages.push(reading(await s.post('/web/live', { hidden: i > 0 })))
+    const fifth = reading(await s.post('/web/live', { hidden: true }))
+    expect(await fifth.line()).toBe('{"type":"later"}')
+    expect(await fifth.line()).toBeNull()
+    expect(s.pages.size).toBe(4)
+    for (const page of pages) expect(JSON.parse((await page.line())!)).toMatchObject({ type: 'event' })
+    await Promise.all(pages.map(p => p.leave()))
+    expect(s.pages.size).toBe(0)
+  })
+
+  test('and each asks again after a while, so nothing is kept for one that’s asleep', async () => {
+    const s = await open({ liveMs: 20 })
+    const news = reading(await s.post('/web/live', {}))
+    expect(await news.line()).toContain('Queue empty.')
+    expect(await news.line()).toBeNull()
+    expect(s.pages.size).toBe(0)
+  })
+
+  test('without a daemon there’s nothing to ask', async () => {
+    const s = await open({ control: undefined })
+    const html = await (await s.get(s.web.link())).text()
+    expect(html).not.toContain('data-store')
+    expect(html).not.toContain('data-key')
+    expect((await s.post('/web/ask', pause)).status).toBe(405)
+    expect((await s.post('/web/live', {}, {}, 'GET')).status).toBe(404)
+  })
+})
+
 describe('without a screen', () => {
   test('it prints the ssh line and the address at its other end', () => {
     const help = tunnelHelp({ port: 7787, path: '/web?key=k', user: 'sam', connection: '203.0.113.9 51000 198.51.100.7 2222' })
@@ -391,8 +592,9 @@ test.skipIf(inContainer())('cq web serves the page itself when nothing else does
 
 test.skipIf(!posix || inContainer() || isWsl() || !findExecutable('tmux'))('the daemon serves it, and cq web opens it in the browser', async () => {
   const home = join(root, 'daemon')
+  const project = join(home, 'shop')
   const opened = join(root, 'opened')
-  mkdirSync(home)
+  mkdirSync(project, { recursive: true })
   const open = `echo "$1" >'${opened}'`
   const bin = stubs('daemon-bin', { claude: `case "$1" in --version) echo '2.1.0 (Claude Code)' ;; auth) echo '{"loggedIn":false}' ;; esac`, open, 'xdg-open': open })
   const port = await freePort()
@@ -417,11 +619,37 @@ test.skipIf(!posix || inContainer() || isWsl() || !findExecutable('tmux'))('the 
     expect(url).toStartWith(`${at}/web?key=`)
     const first = await fetch(url)
     expect(first.status).toBe(200)
-    // It never has the token: the page can't do anything on its own.
-    expect(await first.text()).not.toContain(readFileSync(join(home, 'token'), 'utf8').trim())
-    const seen = (await (await fetch(`${at}/web/checks`, { headers: { cookie: first.headers.get('set-cookie')!.split(';')[0]! } })).json()) as { html: string; all: string }
+    // It has a key of its own, never the token the terminal uses.
+    const html = await first.text()
+    expect(html).not.toContain(readFileSync(join(home, 'token'), 'utf8').trim())
+    const cookie = first.headers.get('set-cookie')!.split(';')[0]!
+    const seen = (await (await fetch(`${at}/web/checks`, { headers: { cookie } })).json()) as { html: string; all: string }
     expect(seen.html).toContain('<code>claude auth login</code>')
     expect(seen.all).toContain(`is running (pid ${daemon.pid}`)
+
+    // What the page has done, by the same router as an app's: here with no bot, no app and no remote access.
+    const mine = { cookie, origin: at, 'content-type': 'application/json', 'x-cq-page': /data-key="(\w+)"/.exec(html)![1]! }
+    const post = (path: string, body: object) => fetch(at + path, { method: 'POST', headers: mine, body: JSON.stringify(body) })
+    let n = 0
+    const ask = async (type: string, body: object = {}) => (await (await post('/web/ask', { type, id: `page-${1000 + n++}`, ...body })).json()) as Result & { data: Snapshot & { job: { id: number } } }
+    const gone = new AbortController()
+    const live = (await fetch(`${at}/web/live`, { method: 'POST', headers: mine, body: '{}', signal: gone.signal })).body!.pipeThrough(new TextDecoderStream()).getReader()
+    let news = ''
+    const hears = async (what: RegExp) => {
+      while (!what.test(news)) news += (await live.read()).value ?? ''
+    }
+    await hears(/"type":"snapshot"/)
+    expect(await ask('control', { action: 'pause' })).toMatchObject({ ok: true })
+    const task = { folder: project, options: { plan: false, policy: 'new', isolate: false } }
+    const { job: one } = (await ask('queue', { ...task, prompt: 'One' })).data
+    const { job: two } = (await ask('queue', { ...task, prompt: 'Two' })).data
+    expect(await ask('job', { action: 'move', job: two.id, to: 0 })).toMatchObject({ ok: true })
+    expect(await ask('command', { text: 'default ask sonnet low' })).toMatchObject({ ok: true })
+    const { data: now } = await ask('snapshot')
+    expect(now).toMatchObject({ role: 'owner', paused: true, defaults: { plan: false, mode: 'plan', model: 'sonnet', effort: 'low' }, queued: [{ id: two.id }, { id: one.id }] })
+    expect(JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'))).toMatchObject({ defaults: { model: 'sonnet' }, remote: { enabled: false } })
+    await hears(/"paused":true/)
+    gone.abort()
   } finally {
     daemon.kill()
     await daemon.exited

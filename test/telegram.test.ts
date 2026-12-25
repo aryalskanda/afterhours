@@ -976,7 +976,7 @@ describe('every session from your phone', () => {
     await h.sendFile('s', 'screen.png', 'png', undefined)
     const typed = h.tmux.windows.get(windowName(job.id))!.input.find(x => x.startsWith('text:'))!
     expect(typed).toContain('Have a look at this.')
-    expect(typed).toContain('Attached from the phone (read it):')
+    expect(typed).toContain('Attached (read it):')
     expect(typed).toContain('screen.png')
   })
 

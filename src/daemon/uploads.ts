@@ -52,5 +52,5 @@ export function pruneUploads(dir: string, now: number): void {
 /** What the first prompt of a task with attachments ends with. */
 export function withAttachments(prompt: string, files: string[] | null): string {
   if (!files?.length) return prompt
-  return `${prompt}\n\nAttached from the phone (read ${files.length === 1 ? 'it' : 'them'}):\n${files.map(f => `- ${f}`).join('\n')}`
+  return `${prompt}\n\nAttached (read ${files.length === 1 ? 'it' : 'them'}):\n${files.map(f => `- ${f}`).join('\n')}`
 }
