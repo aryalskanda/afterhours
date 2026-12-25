@@ -298,8 +298,8 @@ function realPath(path: string): string {
 }
 
 /** The folders apps may use (with their subfolders): configured, else your home folder. */
-export function allowedRoots(config: Config): string[] {
-  const roots = config.remote.allowedRoots.length > 0 ? config.remote.allowedRoots : [homedir()]
+export function allowedRoots(config: Config, home = homedir()): string[] {
+  const roots = config.remote.allowedRoots.length > 0 ? config.remote.allowedRoots : [home]
   return roots.map(r => realPath(resolve(expandHome(r))))
 }
 
@@ -431,7 +431,7 @@ export class Router {
    * rule for apps.
    */
   private roots(config: Config): string[] {
-    const apps = allowedRoots(config)
+    const apps = allowedRoots(config, this.home())
     return this.d.here ? [realPath(this.home()), ...apps, ...config.folders.roots.map(r => realPath(resolve(expandHome(r))))] : apps
   }
 
