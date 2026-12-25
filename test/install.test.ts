@@ -7,6 +7,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { ensureDevTools, ensureTmux, hasDevTools, releaseAsset } from '../src/cli/install'
+import { readAdded } from '../src/shared/added'
 
 const repo = join(import.meta.dir, '..')
 const script = join(repo, 'install.sh')
@@ -182,8 +183,8 @@ describe('install.sh', () => {
           stderr: 'pipe',
         })
         const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
-        const tmux = join(m.home, '.afterhours', 'bin', 'tmux')
-        return { out, err, code, asked: from.asked, calls: m.calls(), tmux: existsSync(tmux) ? readFileSync(tmux, 'utf8') : null }
+        const read = (...path: string[]) => (existsSync(join(m.home, '.afterhours', ...path)) ? readFileSync(join(m.home, '.afterhours', ...path), 'utf8') : null)
+        return { out, err, code, asked: from.asked, calls: m.calls(), tmux: read('bin', 'tmux'), added: read('added') }
       } finally {
         from.stop()
       }
@@ -206,6 +207,8 @@ describe('install.sh', () => {
         expect(statSync(join(computer.home, '.afterhours')).mode & 0o777).toBe(0o700)
         // No package manager, so no password either.
         expect(r.calls).toEqual([])
+        // It goes with the folder it's in.
+        expect(r.added).toBeNull()
       }, 20_000)
     }
 
@@ -231,6 +234,7 @@ describe('install.sh', () => {
         const r = await install(machine({ manager: true }), files, sums)
         wentOn(r)
         expect(r.tmux).toBeNull()
+        expect(r.added).toBe(`tmux ${mac ? 'brew' : 'apt-get'}\n`)
         expect(r.out).toContain('Installing tmux with')
         if (mac) expect(r.calls).toEqual(['brew install tmux'])
         else if (process.getuid?.() === 0) expect(r.calls).toEqual(['apt-get update -qq', 'apt-get install -y tmux'])
@@ -260,7 +264,9 @@ describe('install.sh', () => {
       const installer = 'mkdir -p "$HOME/.local/bin"; printf "#!/bin/sh\\nexit 0\\n" > "$HOME/.local/bin/claude"; chmod +x "$HOME/.local/bin/claude"'
       const asked = join(m.home, 'asked')
       m.stub('curl', `case "$*" in *claude.ai*) echo "curl $*" >>"${asked}"; echo '${installer}' ;; *) exec /usr/bin/curl "$@" ;; esac`)
-      wentOn(await install(m))
+      const r = await install(m)
+      wentOn(r)
+      expect(r.added).toBe('claude\n')
       expect(readFileSync(asked, 'utf8')).toBe('curl -fsSL https://claude.ai/install.sh\n')
       expect(existsSync(join(m.home, '.local', 'bin', 'claude'))).toBe(true)
     }, 20_000)
@@ -286,6 +292,7 @@ describe('install.sh', () => {
         expect(m.slept()).toBe(23)
         expect(r.out).toContain('click Install')
         expect(r.out).toContain("Apple's tools are installed.")
+        expect(r.added).toBe('apple-tools\n')
       }, 20_000)
 
       test('not for an Xcode that can’t build anything yet (its license wasn’t accepted): git is there', async () => {
@@ -302,6 +309,7 @@ describe('install.sh', () => {
         const r = await install(m)
         wentOn(r)
         expect(r.out).toContain('another git here')
+        expect(r.added).toBeNull()
       }, 20_000)
 
       test('closed instead: it stops, and says what to do', async () => {
@@ -321,12 +329,14 @@ describe('install.sh', () => {
       wentOn(can)
       expect(can.calls.filter(c => c.startsWith('apt-get'))).toEqual(['apt-get update -qq', 'apt-get install -y git'])
       expect(can.out).not.toContain('no git')
+      expect(can.added).toBe('git apt-get\n')
       const cannot = await install(machine({ os: 'linux', manager: true, sudo: false, without: ['git'] }))
       if (process.getuid?.() === 0) return
       wentOn(cannot)
       expect(cannot.calls).toEqual([])
       expect(cannot.out).toContain("There's no git, and it couldn't be installed. Afterhours works without it")
       expect(cannot.tmux).toBe(TMUX)
+      expect(cannot.added).toBeNull()
     }, 20_000)
 
     test('Linux without curl, and no way to get it: it stops and says why', async () => {
@@ -424,6 +434,43 @@ Did "left $(if ($script:setup) { Test-Path -LiteralPath $script:setup })"
     }
   }, 60_000)
 
+  test('what it installed is noted for cq uninstall --all, and nothing that was there or didn’t install', async () => {
+    const steps = join(root, 'steps.ps1')
+    writeFileSync(
+      steps,
+      `
+# Its own steps 1 and 2, on a Windows new enough, with stand-ins for looking and installing.
+. ([scriptblock]::Create(([IO.File]::ReadAllText($env:T_SCRIPT) -replace '(?s)\\r?\\ntry \\{\\r?\\n  Install-Afterhours.*$', '').Replace('[Environment]::OSVersion.Version.Build', '26100')))
+function Step($text) { if ($text -like '3.*') { throw 'far enough' } }
+$script:git = $env:T_GIT
+$script:claude = $env:T_CLAUDE
+function Find-GitBash { if ($script:git -eq 'here') { 'bash.exe' } }
+function Find-Claude { if ($script:claude -eq 'here') { 'claude.exe' } }
+function Refresh-Path {}
+function Install-Git { if ($script:git -eq 'missing') { $script:git = 'here' } }
+function powershell.exe { if ($script:claude -eq 'missing') { $script:claude = 'here' } }
+try { Install-Afterhours } catch { [Console]::Out.Write($_.Exception.Message) }
+`,
+    )
+    type Was = 'here' | 'missing' | 'cannot'
+    const noted = async (git: Was, claude: Was) => {
+      const home = join(root, `git ${git}, claude ${claude}`)
+      const env: Record<string, string | undefined> = { ...process.env, T_SCRIPT: join(repo, 'install.ps1'), T_GIT: git, T_CLAUDE: claude, CQ_HOME: home, AFTERHOURS_REPO: 'owner/repo' }
+      delete env.PSModulePath
+      const proc = Bun.spawn([powershell!, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', steps], { env, stdin: 'ignore', stdout: 'pipe', stderr: 'inherit' })
+      const out = await new Response(proc.stdout).text()
+      return { note: readAdded(join(home, 'added')), done: out.endsWith('far enough') }
+    }
+    const all = await Promise.all([noted('missing', 'missing'), noted('here', 'missing'), noted('here', 'here'), noted('cannot', 'missing'), noted('here', 'cannot')])
+    expect(all).toEqual([
+      { note: new Map([['git', ''], ['claude', '']]), done: true },
+      { note: new Map([['claude', '']]), done: true },
+      { note: null, done: true },
+      { note: null, done: false },
+      { note: null, done: false },
+    ])
+  }, 60_000)
+
   test.skipIf(posix)('with Windows’ own check: neither what Microsoft signed nor what nobody did', async () => {
     const unsigned = join(root, 'unsigned.exe')
     writeFileSync(unsigned, 'MZ')
@@ -459,17 +506,19 @@ describe('cq install gets what’s missing', () => {
     // Where nothing has been yet: `cq setup` can come first.
     const to = join(mkdtempSync(join(root, 'home-')), '.afterhours', 'bin', 'tmux')
     const said: string[] = []
+    const noted: string[] = []
     let packages = 0
     try {
       const ok = await ensureTmux({
         find: () => (existsSync(to) ? to : packages > 0 && o.byPackage ? '/usr/bin/tmux' : null),
         from: from.url,
         to,
-        byPackage: () => (packages++, { ok: o.byPackage === true, ran: o.byPackage !== undefined }),
+        byPackage: () => (packages++, { ok: o.byPackage === true, ran: o.byPackage !== undefined, by: 'apt-get' }),
         say: line => said.push(line),
         again: 'cq setup',
+        note: (what, by) => void noted.push(`${what} ${by}`),
       })
-      return { ok, packages, said: said.join('\n'), tmux: existsSync(to) ? readFileSync(to, 'utf8') : null, left: readdirSync(join(to, '..')), mode: statSync(join(to, '..', '..')).mode & 0o777 }
+      return { ok, packages, noted, said: said.join('\n'), tmux: existsSync(to) ? readFileSync(to, 'utf8') : null, left: readdirSync(join(to, '..')), mode: statSync(join(to, '..', '..')).mode & 0o777 }
     } finally {
       from.stop()
     }
@@ -478,16 +527,16 @@ describe('cq install gets what’s missing', () => {
 
   test.skipIf(!posix)('tmux, as one file from the release', async () => {
     const r = await getTmux({ [tmux]: TMUX })
-    expect(r).toMatchObject({ ok: true, packages: 0, tmux: TMUX, left: ['tmux'], mode: 0o700 })
+    expect(r).toMatchObject({ ok: true, packages: 0, noted: [], tmux: TMUX, left: ['tmux'], mode: 0o700 })
     expect(r.said).toContain('Installed tmux 3.8a')
   }, 20_000)
 
   test.skipIf(!posix)('or with the package manager, when that isn’t there, isn’t right or doesn’t run', async () => {
     for (const [files, sums] of [[{}], [{ [tmux]: TMUX }, { [tmux]: '0'.repeat(64) }], [{ [tmux]: '#!/bin/sh\nexit 1\n' }]] as [Record<string, string>, Record<string, string>?][]) {
-      expect(await getTmux(files, { sums, byPackage: true })).toMatchObject({ ok: true, packages: 1, tmux: null, left: [] })
+      expect(await getTmux(files, { sums, byPackage: true })).toMatchObject({ ok: true, packages: 1, noted: ['tmux apt-get'], tmux: null, left: [] })
     }
     const neither = await getTmux({}, {})
-    expect(neither).toMatchObject({ ok: false, packages: 1 })
+    expect(neither).toMatchObject({ ok: false, packages: 1, noted: [] })
     expect(neither.said).toMatch(/Couldn't install tmux \(no package manager found\)\. .*, then run cq setup again\.$/)
   }, 20_000)
 
@@ -501,6 +550,7 @@ describe('cq install gets what’s missing', () => {
   /** ensureDevTools on a Mac where git is there after `after` looks (never: null) and the rest 3 later, with Apple's window `open`. */
   async function getTools(o: { after: number | null; open?: boolean; tty?: boolean }) {
     const said: string[] = []
+    const noted: string[] = []
     let [started, looks] = [0, 0]
     const ok = await ensureDevTools({
       has: () => o.after !== null && looks >= o.after,
@@ -510,19 +560,20 @@ describe('cq install gets what’s missing', () => {
       sleep: async () => void looks++,
       tty: o.tty ?? true,
       say: line => said.push(line),
+      note: what => void noted.push(what),
     })
-    return { ok, started, looks, said: said.join('\n') }
+    return { ok, started, looks, noted, said: said.join('\n') }
   }
 
   test('Apple’s tools: their installer is started once and waited for, however long it takes', async () => {
-    expect(await getTools({ after: 0 })).toEqual({ ok: true, started: 0, looks: 0, said: '' })
+    expect(await getTools({ after: 0 })).toEqual({ ok: true, started: 0, looks: 0, noted: [], said: '' })
     const r = await getTools({ after: 200 })
-    expect(r).toMatchObject({ ok: true, started: 1, looks: 203 })
+    expect(r).toMatchObject({ ok: true, started: 1, looks: 203, noted: ['apple-tools'] })
     expect(r.said).toContain('click Install')
   })
 
   test('Apple’s tools: closed, or with nobody there to click, it goes on without them', async () => {
-    expect(await getTools({ after: null, open: false })).toMatchObject({ ok: false, started: 1, looks: 15 })
+    expect(await getTools({ after: null, open: false })).toMatchObject({ ok: false, started: 1, looks: 15, noted: [] })
     const nobody = await getTools({ after: null, tty: false })
     expect(nobody).toMatchObject({ ok: false, started: 0, looks: 0 })
     expect(nobody.said).toContain('xcode-select --install')

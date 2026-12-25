@@ -59,7 +59,7 @@ echo '{ "port": 7797 }' > /tmp/ah-dev/config.json
 bun src/cli/cq.ts daemon
 ```
 
-Don't run `cq setup`, `cq install` or `cq telegram <token>` for a development copy. They install or restart the background service, which would replace the Afterhours you have installed.
+Don't run `cq setup`, `cq install`, `cq uninstall` or `cq telegram <token>` for a development copy. They act on the background service, and would replace or remove the Afterhours you have installed. (`cq reset` and `cq uninstall --all` notice that, and refuse.)
 
 To try the bot, make a second bot with [@BotFather](https://t.me/BotFather), because only one Afterhours can use a bot token at a time. Add it to the config:
 

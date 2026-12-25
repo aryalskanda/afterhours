@@ -42,15 +42,16 @@ export function runHere(argv: string[]): boolean {
 
 /**
  * Installs `pkg` with this system's package manager, without asking (sudo may ask for the
- * password, in this terminal). `ran` tells whether there was a command to run at all.
+ * password, in this terminal). `ran` tells whether there was a command to run at all, and `by` which
+ * package manager it was.
  */
-export function installPackage(pkg: string, cmd: string[][] | null = installCommand(pkg)): { ok: boolean; ran: boolean } {
+export function installPackage(pkg: string, cmd: string[][] | null = installCommand(pkg)): { ok: boolean; ran: boolean; by?: string } {
   if (!cmd) return { ok: false, ran: false }
   for (const step of cmd) {
     console.log(`  $ ${step.join(' ')}`)
     if (!runHere(step)) return { ok: false, ran: true }
   }
-  return { ok: true, ran: true }
+  return { ok: true, ran: true, by: cmd[0]!.find(word => word !== 'sudo') }
 }
 
 export function daemonUrl(path: string): string {
@@ -106,6 +107,11 @@ export function ask(question: string, fallback = ''): string {
 
 export function confirmYes(question: string): boolean {
   return /^y(es)?$/i.test(ask(`${question} (Y/n)`, 'y'))
+}
+
+/** For what can't be undone: only a yes is one, not Enter, nor nobody at the terminal. */
+export function confirmNo(question: string): boolean {
+  return /^y(es)?$/i.test(ask(`${question} (y/N)`, 'n'))
 }
 
 /** A link as a QR code for a phone's camera: white on black whatever the terminal's colours, so phones read it on light themes too. */

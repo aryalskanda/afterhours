@@ -14,6 +14,7 @@ import { install, nextSteps, uninstall, update } from './install'
 import { awakeCommand } from './awake'
 import { foldersCommand } from './folders'
 import { networkCommand } from './network'
+import { reset, uninstallAll } from './remove'
 import { auditCommand, devicesCommand, pairCommand, remoteCommand } from './remote'
 import { chooseFolder, setup, telegramStep } from './setup'
 import { isWindows } from '../platform/os'
@@ -39,7 +40,9 @@ Setup and service:
   cq install           (re)install and run it in the background (a LaunchAgent on macOS, a systemd user service on Linux, a startup app on Windows)
   cq restart           restart it (on macOS, after granting Full Disk Access)
   cq update            update to the latest release
+  cq reset             start over: ends the tasks, clears the queue, history and settings (after saving a copy) and runs cq setup again
   cq uninstall         stop it and stop it starting by itself (keeps ${CQ_HOME.replace(homedir(), '~')})
+  cq uninstall --all   remove all of it from this computer: it lists what goes and asks first
   cq doctor            check that everything is in place
   cq report            write a support file (no prompts or code)
   cq attach            watch the running job live (read-only; detach with ${isWindows ? 'Ctrl-C' : 'Ctrl-b d'})
@@ -215,6 +218,8 @@ async function menu(): Promise<void> {
     ['Update to the newest version', () => update()],
     ['Restart it', () => console.log(restartAgent() ? `Restarted ${BRAND.name}.` : `Couldn't restart: ${BRAND.name} isn't installed. Run cq setup.`)],
     ['Show what it has been doing', () => logs(false)],
+    ['Start over with a clean setup', () => reset()],
+    ['Remove it from this computer', () => uninstallAll()],
     ['Every command (for the curious)', () => console.log(CLI_HELP)],
   ]
   items.forEach(([label], i) => console.log(`  ${i + 1}) ${label}`))
@@ -251,7 +256,9 @@ async function main(): Promise<void> {
       return
     }
     case 'uninstall':
-      return uninstall()
+      return rest.includes('--all') ? uninstallAll() : uninstall()
+    case 'reset':
+      return reset()
     case 'restart':
       console.log(restartAgent() ? `Restarted ${BRAND.name}.` : `Couldn't restart: ${BRAND.name} isn't installed. Run cq setup.`)
       return

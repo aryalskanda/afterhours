@@ -38,7 +38,8 @@ Day to day:
 - `cq web` opens Afterhours in your browser: send tasks, answer Claude, change settings, see whether everything works, and copy any handy command. On a server without a screen it prints an `ssh -L` line to run on your own computer, and the address to open there.
 - `systemctl --user status afterhours` shows the service, and `cq logs -f` follows its log.
 - `cq restart` restarts it. The Claude sessions keep running in tmux and are picked up again.
-- `cq uninstall` removes the service.
+- `cq reset` starts over: it clears the queue, history and settings after saving a copy, and runs `cq setup` again.
+- `cq uninstall` stops it and removes the service. `cq uninstall --all` removes everything Afterhours left on the computer, lingering included if Afterhours turned it on. It lists what goes and asks first.
 
 ## Signing Claude Code in on a server
 
@@ -97,6 +98,7 @@ docker exec -it afterhours cq telegram <token>  # connect your Telegram bot
 - **Signing in without `docker exec`:** pass `-e CLAUDE_CODE_OAUTH_TOKEN=<token>` instead.
 - **Projects:** clone them into `/home/afterhours/projects`, or mount a folder there: `-v ~/code:/home/afterhours/projects`.
 - **Updates:** rebuild or pull the image, then recreate the container. The volume carries everything over.
+- **Removing it:** `docker rm -f afterhours && docker volume rm afterhours`. The volume has all of it, your projects in there too.
 
 ## Checking it
 

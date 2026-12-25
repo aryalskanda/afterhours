@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { posix, resolve } from 'node:path'
+import { noteAdded } from '../shared/added'
 import { BRAND } from '../shared/brand'
 import { loginCommand } from '../daemon/account'
 import { codeRoots, expandHome, findExecutable, findGitBash, loadConfig, saveConfig, type Config } from '../shared/config'
@@ -151,8 +152,8 @@ async function waitForHealth(seconds: number) {
 }
 
 /** Claude Code: installed without asking if it isn't here, then signed in, which takes a person. Null when setup can't go on (it says why). */
-export async function claudeStep(o: { status?: () => Promise<ClaudeStatus>; here?: (argv: string[]) => boolean } = {}): Promise<ClaudeStatus | null> {
-  const { status = claudeStatus, here = runHere } = o
+export async function claudeStep(o: { status?: () => Promise<ClaudeStatus>; here?: (argv: string[]) => boolean; note?: typeof noteAdded } = {}): Promise<ClaudeStatus | null> {
+  const { status = claudeStatus, here = runHere, note = noteAdded } = o
   let claude = await status()
   if (!claude.path) {
     console.log('  Claude Code is missing; installing it with Anthropic’s own installer…')
@@ -168,6 +169,7 @@ export async function claudeStep(o: { status?: () => Promise<ClaudeStatus>; here
       console.log('  ✖ Claude Code installed, but cq cannot find it. Open a new terminal and run cq setup again.')
       return null
     }
+    note('claude')
   }
   if (!claude.loggedIn) {
     console.log('  Sign in with your Claude account (a Pro or Max plan), in the browser that opens or with the link below. Then setup goes on by itself.')
@@ -184,8 +186,8 @@ export async function claudeStep(o: { status?: () => Promise<ClaudeStatus>; here
 }
 
 /** Git for Windows, whose bash Claude Code runs its commands with: installed without asking, as tmux is elsewhere. */
-export function gitStep(o: { find?: () => string | null; here?: (argv: string[]) => boolean } = {}): boolean {
-  const { find = findGitBash, here = runHere } = o
+export function gitStep(o: { find?: () => string | null; here?: (argv: string[]) => boolean; note?: typeof noteAdded } = {}): boolean {
+  const { find = findGitBash, here = runHere, note = noteAdded } = o
   if (!find()) {
     console.log('  Git for Windows is missing; installing it (Windows may ask you to allow it)…')
     if (!here([...installHint('git').split(' '), '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements']) || !find()) {
@@ -193,6 +195,7 @@ export function gitStep(o: { find?: () => string | null; here?: (argv: string[])
       console.log(`  ✖ Git did not install that way. ${BRAND.name}'s installer gets it without winget. Paste this into PowerShell:\n      ${installerLine(true)}`)
       return false
     }
+    note('git')
   }
   const git = run(['git', '--version'])
   console.log(`  ✔ ${git.ok ? git.out : 'Git for Windows'} (${find()})`)

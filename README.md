@@ -110,7 +110,7 @@ Works on Ubuntu 22.04+, Debian 12+, Fedora, Arch, Amazon Linux 2023 and the like
 1. Gets what's missing, so there's nothing to install first:
    - **tmux**, which runs the tasks, comes with Afterhours as one file in `~/.afterhours/bin`: no Homebrew, no `sudo`. If you have tmux, now or later, yours is used. (On Windows tasks run in Windows' own terminals, without tmux.)
    - **Git**. On a Mac, Apple's installer opens: click **Install**, and the rest goes on by itself when it's done. On Linux, your package manager installs it (`sudo` may ask for your password); where that's not possible, Afterhours works without it, and tasks change your files directly instead of on a branch. On Windows, `winget` installs it, or Git's own installer on a PC without `winget`.
-2. Installs Claude Code with Anthropic's own installer if it isn't there, without asking either.
+2. Installs Claude Code with Anthropic's own installer if it isn't there, without asking either. What it installed in these two steps it notes down, so that [removing Afterhours](#updating-starting-over-and-uninstalling) can offer to remove that too.
 3. Downloads Afterhours, checks it against the release's checksums, and puts `cq` on your PATH.
 4. Starts it in the background, so it runs whenever you're signed in (a LaunchAgent on a Mac, a systemd service on Linux, a startup app on Windows).
 5. Runs **`cq setup`**, which stops only for what needs you:
@@ -126,7 +126,7 @@ The rest it decides for you, and you can change it later:
 - **New tasks** start with the recommended settings (Claude plans first, Sonnet, high effort, on its own git branch), which you change on any task from your phone. `cq setup --custom` lets you browse for the folder and choose these in the terminal instead.
 - **A laptop** stays awake while tasks run. To keep it working with its lid closed too, switch on **Lid closed** in the bot, or run `cq awake lid on` (a Mac needs your password for it once).
 
-Setup shows "Step 2 of 6" as it goes, so you can see the end. After it, you don't need commands: **everything else happens in Telegram** (the folders, the settings, sleeping the computer), or [in your browser](#using-it-from-your-browser) when you're at the computer: **`cq web`** opens it. If you do want the terminal, there's nothing to remember: that page also shows whether everything works, with the command that fixes what doesn't, and every handy command with a **Copy** button. Or type **`cq`** on its own for a short numbered menu (check everything, choose folders, connect Telegram again, update, restart). Run `cq setup` again whenever you like; it is safe to repeat.
+Setup shows "Step 2 of 6" as it goes, so you can see the end. After it, you don't need commands: **everything else happens in Telegram** (the folders, the settings, sleeping the computer), or [in your browser](#using-it-from-your-browser) when you're at the computer: **`cq web`** opens it. If you do want the terminal, there's nothing to remember: that page also shows whether everything works, with the command that fixes what doesn't, and every handy command with a **Copy** button. Or type **`cq`** on its own for a short numbered menu (check everything, choose folders, connect Telegram again, update, restart, start over, remove it). Run `cq setup` again whenever you like; it is safe to repeat.
 
 ### From source
 
@@ -140,11 +140,14 @@ bun src/cli/cq.ts setup
 
 `cq setup` builds `cq` from the code, installs the background service and links `cq` into `~/.local/bin`. To update later, `git pull` and run `bun src/cli/cq.ts install`.
 
-### Updating and uninstalling
+### Updating, starting over and uninstalling
 
 - **Update:** `cq update`. The background service restarts into the new version by itself.
-- **Uninstall:** `cq uninstall` stops it and removes it from login items. Your queue and settings stay in `~/.afterhours`; delete that folder to remove them too.
-- **Remove everything, or start from scratch:** `cq web` has one line to copy for each, under **Commands**, in the form your system and install need, and says how to remove tmux and Claude Code as well.
+- **Start over:** `cq reset`, for a setup that's broken, or just a clean start. It ends the tasks, clears the queue, the history and the settings, and runs `cq setup` again. A copy is saved first, in `~/.afterhours/backups`, and you can keep your Telegram bot.
+- **Stop it:** `cq uninstall` stops it and removes it from login items. Your queue and settings stay in `~/.afterhours`, for when you install it again.
+- **Remove everything:** `cq uninstall --all`. It lists all that Afterhours left on this computer, and removes it. Then it asks, one by one, whether what the installer added (tmux, Git or Claude Code, say) goes too: something else of yours may need it by now.
+
+`cq reset` and `cq uninstall --all` first show which tasks they end and which branches you haven't merged, and do nothing until you say yes. Your projects stay as they are, with the branches in them, and so do Claude's chats.
 
 ## Using it from Telegram
 
@@ -417,7 +420,9 @@ Follow-ups continue in the same worktree and branch. Review a branch with `git l
 | `cq install` · `cq daemon` | Install the background service again · run Afterhours in this terminal instead |
 | `cq update` · `cq --version` | Update to the latest release · the version you have. When a newer release is out, Afterhours tells you once on Telegram and shows a line in `cq` and `cq doctor`; it checks GitHub every few hours (set `CQ_NO_UPDATE_CHECK=1` for the daemon to stop) |
 | `cq report` | Write a support file to your Desktop. It holds no prompts, code or tokens; read it before you send it. |
+| `cq reset` | Start over: end the tasks, clear the queue, history and settings after saving a copy, and run `cq setup` again. You can keep the Telegram bot |
 | `cq uninstall` | Stop it and remove it from login items (keeps `~/.afterhours`) |
+| `cq uninstall --all` | Remove everything Afterhours left on this computer. It lists what goes and asks first, then offers to remove what the installer added |
 
 ### Text commands
 
@@ -501,7 +506,7 @@ The words before the first colon count as options only if every one of them is a
 | `aliases`, `trustedDirs` | | Project names for text commands, and folders whose trust prompt Afterhours may accept |
 | `port`, `claudePath`, `tmuxPath` | 7787, from `PATH` | |
 
-Next to it: `state.db` (queue and history), the folder map (in `state.db`), `logs/cqd.log`, `jobs/` (per-task session settings) and `token` (how `cq` and the hooks talk to the background service).
+Next to it: `state.db` (queue and history), the folder map (in `state.db`), `logs/cqd.log`, `jobs/` (per-task session settings), `token` (how `cq` and the hooks talk to the background service), `added` (what the installer put on this computer for Afterhours) and `backups/` (the copies `cq reset` saved).
 
 
 ## How it works

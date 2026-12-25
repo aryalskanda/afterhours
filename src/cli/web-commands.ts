@@ -1,16 +1,14 @@
 // The commands on the page `cq web` opens: for every day, for setting up and for removing it, each in
 // the form this system (sh or PowerShell) and this install (a release, Homebrew, a checkout) need.
 
-import { existsSync, realpathSync } from 'node:fs'
-import { BRAND } from '../shared/brand'
-import { findClaude, findExecutable, findGitBash, paths, TMUX_SOCKET } from '../shared/config'
+import { realpathSync } from 'node:fs'
+import { findClaude, findExecutable, findGitBash, paths } from '../shared/config'
 import { wifiSystem } from '../platform/network'
 import { isMac, isWindows, packageLine } from '../platform/os'
-import { powerSystem, SUDOERS_FILE } from '../platform/power'
+import { powerSystem } from '../platform/power'
 import { service, type Service } from '../platform/service'
 import type { Line } from './doctor'
-import { cqByPath, cqCommand, customHome, installerLine, installKind, updateLine, type InstallKind } from './install'
-import { shellQuote } from './util'
+import { cqByPath, cqCommand, installKind, updateLine } from './install'
 
 export interface Card {
   title: string
@@ -31,24 +29,15 @@ export interface Env {
   /** The computer they're for. */
   name: string
   os: 'mac' | 'linux' | 'windows'
-  install: InstallKind
   service: Service['kind']
   /** What runs cq in a terminal here (cqCommand). */
   cq: string
   /** The same by its full path: `cq uninstall` takes cq off the PATH. */
   fullPath: string
   update: string
-  /** The state folder, when it isn't ~/.afterhours: then no command here deletes it (CQ_HOME could be anything). */
-  customHome: string | null
-  /** The tmux server the tasks run in. */
-  socket: string
-  /** A tmux came with Afterhours: in ~/.afterhours/bin, not on the PATH. It can end that server, whichever started it. */
-  ownTmux: boolean
   /** Closing the lid can be held off here; there may be Wi-Fi to reconnect. */
   lid: boolean
   wifi: boolean
-  /** macOS: the sudo rule `cq awake lid on` made, which `cq uninstall` leaves. */
-  lidRule: string | null
   /** What removes the tools it needs; null when they aren't here, or came some other way. */
   removeTool: string | null
   removeClaude: string | null
@@ -61,30 +50,25 @@ export function here(name: string): Env {
   return {
     name,
     os: isMac ? 'mac' : isWindows ? 'windows' : 'linux',
-    install,
     service: service().kind,
     cq: cqCommand(),
     fullPath: cqByPath(install),
     update: updateLine(install),
-    customHome,
-    socket: TMUX_SOCKET,
-    ownTmux: existsSync(paths.tmux),
     lid: power !== null && (power.kind !== 'linux' || Bun.which('systemd-inhibit') !== null),
     wifi: wifiSystem() !== null,
-    lidRule: isMac && existsSync(SUDOERS_FILE) ? SUDOERS_FILE : null,
     removeTool: toolRemoval(),
     removeClaude: claudeRemoval(realProgram(findClaude()), isWindows),
   }
 }
 
 /** tmux, or on Windows Git: only if it's here, and a package manager this knows put it there. */
-function toolRemoval(): string | null {
+export function toolRemoval(): string | null {
   if (isWindows) return findGitBash() && packageLine('remove', 'git')
   const tmux = findExecutable('tmux')
   return tmux && tmux !== paths.tmux && (!isMac || findExecutable('brew')) ? packageLine('remove', 'tmux') : null
 }
 
-function realProgram(path: string | null): string | null {
+export function realProgram(path: string | null): string | null {
   try {
     return path && realpathSync(path)
   } catch {
@@ -179,64 +163,41 @@ function settingUp(env: Env): Card[] {
 }
 
 function removing(env: Env): Card[] {
-  const { cq, install } = env
-  const win = env.os === 'windows'
+  const { cq } = env
   // Without a background service, stopping it is Ctrl-C where it runs ("Start it" says so).
-  const inTerminal = env.service === 'none'
-  const first = inTerminal ? 'First press Ctrl-C where cq daemon runs. ' : ''
-  const stop: Card[] = inTerminal
-    ? []
-    : [
-        {
-          title: 'Stop it',
-          say: 'It no longer runs or starts by itself. Your queue and settings stay.',
-          lines: [{ run: `${cq} uninstall` }, { say: 'To bring it back:', run: `${env.fullPath} install` }],
-        },
-      ]
+  const stop: Card[] =
+    env.service === 'none'
+      ? []
+      : [
+          {
+            title: 'Stop it',
+            say: 'It no longer runs or starts by itself. Your queue and settings stay.',
+            lines: [{ run: `${cq} uninstall` }, { say: 'To bring it back:', run: `${env.fullPath} install` }],
+          },
+        ]
   const tools: Line[] = [
-    ...(env.removeTool ? [{ say: win ? 'Git for Windows:' : 'tmux:', run: env.removeTool }] : []),
+    ...(env.removeTool ? [{ say: env.os === 'windows' ? 'Git for Windows:' : 'tmux:', run: env.removeTool }] : []),
     ...(env.removeClaude ? [{ say: 'Claude Code (your chats in ~/.claude stay):', run: env.removeClaude }] : []),
   ]
-  const tooling: Card[] = tools.length > 0 ? [{ title: 'Remove what it was installed with', say: 'Only if nothing else of yours uses it.', lines: tools }] : []
-
-  if (env.customHome) {
-    const by: Card = { title: 'Remove it completely', say: `Its queue and settings are in a folder you chose: ${env.customHome}. Stop it, see what else is in there, then delete the folder yourself.`, lines: [] }
-    return [...stop, by, ...tooling]
-  }
-
-  // Deleted only once it has stopped. The tasks' terminals outlive it and still write there, so they
-  // go first (on Windows they're cq.exe too, which can't be deleted while it runs).
-  const remove = (...then: string[]) =>
-    win
-      ? `${cq} uninstall; if ($?) { ${[
-          `Get-Process cq -ErrorAction SilentlyContinue | Where-Object Path -like "$env:USERPROFILE\\${BRAND.homeDir}\\*" | Stop-Process -Force`,
-          'Start-Sleep 2',
-          `Remove-Item -Recurse -Force "$env:USERPROFILE\\${BRAND.homeDir}"`,
-          ...then,
-        ].join('; ')} }`
-      : [`${cq} uninstall`, `sh -c '${env.ownTmux ? `~/${BRAND.homeDir}/bin/tmux` : 'tmux'} -L ${env.socket} kill-server 2>/dev/null; rm -rf ~/${BRAND.homeDir}'`, ...then].join(' && ')
-  const again =
-    install.kind === 'homebrew'
-      ? [`${install.cq} setup`]
-      : install.kind === 'source'
-        ? [`cd ${shellQuote(install.dir, win)}`, 'bun src/cli/cq.ts setup']
-        : [installerLine(win)]
-  const rest = [...(install.kind === 'homebrew' ? [`brew uninstall ${BRAND.formula}`] : []), ...(env.lidRule ? [`sudo rm ${env.lidRule}`] : [])]
   // By name: seen through a tunnel, this could end up in the wrong computer's terminal.
-  const gone = `Deletes the queue, history and settings on ${env.name} for good.`
-  const stays = `${first}Your projects and Claude’s chats stay.`
+  const clears = (more: string) => `Clears the queue, history and settings on ${env.name}${more}.`
   return [
     ...stop,
-    { title: 'Start from scratch', warn: gone, say: stays, lines: [{ run: remove(...again) }] },
+    {
+      title: 'Start from scratch',
+      warn: clears(', and ends its tasks'),
+      say: 'It asks first and saves a copy. Then it sets itself up again, with the same Telegram bot if you like. Your projects and Claude’s chats stay.',
+      lines: [{ run: `${cq} reset` }],
+    },
     {
       title: 'Remove it completely',
-      warn: gone,
-      say: stays,
+      warn: clears(' for good, and ends its tasks'),
+      say: 'It lists what goes and asks first. Your projects and Claude’s chats stay.',
       lines: [
-        { run: remove(...rest) },
+        { run: `${cq} uninstall --all` },
         ...(env.os === 'mac' ? [{ say: 'macOS may keep cq-launcher in this list. Select it and click −:', run: 'open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"' }] : []),
       ],
     },
-    ...tooling,
+    ...(tools.length > 0 ? [{ title: 'Remove what it was installed with', say: 'Only if nothing else of yours uses it.', lines: tools }] : []),
   ]
 }

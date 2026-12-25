@@ -6,7 +6,7 @@ Afterhours runs Claude Code on your Mac while you're away, so it holds real powe
 
 | What | Why |
 | --- | --- |
-| `~/.afterhours` (mode 700) | Its settings, queue database, logs and the local token, and `cq` itself with, on a computer that had none, a tmux from the same release (both checked against its checksums). Your Telegram bot token is in `config.json` (mode 600). |
+| `~/.afterhours` (mode 700) | Its settings, queue database, logs and the local token, and `cq` itself with, on a computer that had none, a tmux from the same release (both checked against its checksums). Your Telegram bot token is in `config.json` (mode 600), and in the copies `cq reset` saves in `backups`, until you delete those. |
 | `127.0.0.1:7787` | The background service. It listens only on this Mac, and answers only to its own names (`127.0.0.1`, `localhost`), so a website can't reach it through your browser. Every call needs the token from `~/.afterhours/token`, except for whether it's running, and the page of `cq web`, which has keys of its own (below). |
 | A private tmux server (`tmux -L afterhours`) | Where the tasks run. |
 | Windows: the terminal host (`cq.exe term-host`) on `127.0.0.1`, a random port | Where the tasks run instead of tmux. It listens only on this PC, and every call needs the same token. |

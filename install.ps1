@@ -12,6 +12,9 @@
 #   4. `cq setup`: signing Claude in, starting Afterhours in the background whenever you sign in to
 #      Windows, and connecting your Telegram bot.
 #
+# What it installs besides Afterhours it notes in %USERPROFILE%\.afterhours\added, so that
+# `cq uninstall --all` can offer to remove that as well.
+#
 # Settings, as environment variables:
 #   AFTERHOURS_REPO=owner/repo      where releases come from
 #   AFTERHOURS_VERSION=v0.6.0       install that release instead of the latest
@@ -26,6 +29,11 @@ $asset = 'cq-windows-x64.exe'
 function Say($text) { Write-Host $text }
 function Step($text) { Write-Host ""; Write-Host $text -ForegroundColor Cyan }
 function Fail($text) { throw $text }
+# One thing this installed that wasn't here before.
+function Note($what) {
+  New-Item -ItemType Directory -Force -Path $home_ | Out-Null
+  Add-Content -LiteralPath (Join-Path $home_ 'added') -Value $what -Encoding ASCII
+}
 function Ask($question) {
   if ($env:AFTERHOURS_YES -eq '1') { return $true }
   $answer = Read-Host "$question [Y/n]"
@@ -85,6 +93,7 @@ function Find-Claude {
 function Install-Afterhours {
 if ($repo -like '*{*' -and -not $env:AFTERHOURS_BINARY) { Fail 'Set $env:AFTERHOURS_REPO to owner/repo: this copy of the script did not come with a release.' }
 Say 'Afterhours: line up Claude Code tasks from Telegram; they run on this PC while you are away.'
+$home_ = if ($env:CQ_HOME) { $env:CQ_HOME } else { Join-Path $env:USERPROFILE '.afterhours' }
 
 # --- Windows itself ------------------------------------------------------------------------------
 $build = [Environment]::OSVersion.Version.Build
@@ -98,6 +107,7 @@ if (-not (Find-GitBash)) {
   $why = ''
   try { Install-Git } catch { $why = " $($_.Exception.Message)" }
   if (-not (Find-GitBash)) { Fail "Git did not install.$why Install it from https://git-scm.com/downloads/win, then run this again." }
+  Note 'git'
 }
 Say "Git Bash: $(Find-GitBash)"
 
@@ -108,12 +118,12 @@ if (-not (Find-Claude)) {
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command 'irm https://claude.ai/install.ps1 | iex'
   Refresh-Path
   if (-not (Find-Claude)) { Fail 'Claude Code did not install. See https://claude.com/claude-code, then run this again.' }
+  Note 'claude'
 }
 Say 'Claude Code is installed.'
 
 # --- 3. cq.exe -----------------------------------------------------------------------------------
 Step '3. Afterhours'
-$home_ = if ($env:CQ_HOME) { $env:CQ_HOME } else { Join-Path $env:USERPROFILE '.afterhours' }
 $bin = Join-Path $home_ 'bin'
 $cq = Join-Path $bin 'cq.exe'
 New-Item -ItemType Directory -Force -Path $bin | Out-Null

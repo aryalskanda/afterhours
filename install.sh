@@ -13,6 +13,9 @@
 #      background: a LaunchAgent on macOS, a systemd user service on Linux);
 #   5. runs `cq setup`, which signs Claude Code in and connects your Telegram bot.
 #
+# What it installs besides Afterhours it notes in ~/.afterhours/added, so that `cq uninstall --all`
+# can offer to remove that as well.
+#
 # Settings, as environment variables:
 #   AFTERHOURS_VERSION=v0.6.0   install that release instead of the latest
 #   AFTERHOURS_BINARY=./cq      install this binary instead of downloading one
@@ -31,6 +34,8 @@ fail() {
   exit 1
 }
 have() { command -v "$1" >/dev/null 2>&1; }
+# One thing this installed that wasn't here before, with the package manager that has it, if one does.
+note() { (umask 077 && mkdir -p "$home" && printf '%s\n' "$*" >>"$home/added"); }
 
 # Setup talks to the terminal even when this script arrives through a pipe (curl … | sh).
 tty_ok() { [ -r /dev/tty ] && [ -w /dev/tty ] && (: </dev/tty) 2>/dev/null; }
@@ -125,7 +130,9 @@ if [ "$os" = darwin ] && ! apple_tools; then
     [ "$gone" -lt 15 ] || break
     sleep 2
   done
-  if apple_tools; then say "Apple's tools are installed."
+  if apple_tools; then
+    say "Apple's tools are installed."
+    note apple-tools
   elif ! [ "$(command -v git)" -ef /usr/bin/git ]; then say "They didn't install. There's another git here, so this goes on without them."
   elif [ -x /Library/Developer/CommandLineTools/usr/bin/git ]; then
     fail "Apple's command line tools are on this Mac, but it's set to use others, which aren't. Put that right with
@@ -142,6 +149,7 @@ if [ "$os" = linux ]; then
     needs
     # shellcheck disable=SC2086 # the list is meant to split into words
     install_packages $missing || true
+    for tool in $missing; do if have "$tool"; then note "$tool" "$pm"; fi; done
     have curl || fail "curl isn't here and couldn't be installed, and everything else is downloaded with it. Install it, then run this again."
     have git || say "There's no git, and it couldn't be installed. Afterhours works without it, but tasks then change your files directly instead of on a branch of their own. Install git later to change that, or ask whoever looks after this computer."
   fi
@@ -157,7 +165,7 @@ if ! have tmux && [ ! -x "$home/bin/tmux" ]; then
     mv "$tmp/$tmux" "$tmp/tmux"
   elif [ -n "$(package_manager)" ]; then
     say "That didn't work, so your package manager gets it."
-    install_packages tmux || true
+    if install_packages tmux; then note tmux "$pm"; fi
   fi
   have tmux || [ -f "$tmp/tmux" ] || fail "tmux couldn't be downloaded from $base, or installed with a package manager. Check your connection, or install tmux yourself, then run this again."
 fi
@@ -174,6 +182,7 @@ if ! claude_path >/dev/null; then
   say "Afterhours runs Claude Code, Anthropic's coding assistant, with your own Claude account. Installing it with its official installer, from claude.ai…"
   curl -fsSL https://claude.ai/install.sh | bash
   claude_path >/dev/null || fail "Claude Code didn't install. See https://claude.com/claude-code, then run this again."
+  note claude
 fi
 
 # --- 3. Afterhours ----------------------------------------------------------------------------

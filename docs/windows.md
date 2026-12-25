@@ -78,6 +78,8 @@ Use **PowerShell** or **Windows Terminal**:
 | `cq logs -f` | The background service's log, as it's written (Ctrl-C to stop) |
 | `cq attach` | Watches the running task's screen live, read-only (Ctrl-C to stop watching) |
 | `cq restart` | Restarts the background service; running tasks keep going |
+| `cq reset` | Starts over: clears the queue, history and settings after saving a copy, and runs `cq setup` again |
+| `cq uninstall --all` | Removes Afterhours and everything it left on this PC; it lists what goes and asks first |
 | `cq st`, `cq ls`, `cq q …` | The queue from the terminal, as in the [README](../README.md#text-commands) |
 
 - **Folders.** Setup takes the folder it finds your projects in. To change it, use the bot's **Settings → Project folders** (**Change folder** or **Add another**, with Up, Next and Previous to move around, your other drives included), or type a Windows path anywhere: `cq folders add "D:\My Projects"`, or `q D:\Code\shop plan: …` in the bot or the terminal.
@@ -86,10 +88,14 @@ Use **PowerShell** or **Windows Terminal**:
 - **Sleeping from your phone.** **Sleep now** in the bot (or `/sleep`) puts the PC to sleep. It can't wake it again: open the lid or press a key.
 - **VS Code chats.** **💬 Chats** lists your VS Code and terminal chats too. When Afterhours takes over a chat that's open in VS Code, it ends that window's Claude process. Windows has no polite "please quit" signal for it, so finish what you were typing first.
 
-## Updating and uninstalling
+## Updating, starting over and uninstalling
 
 - **Update:** `cq update`. The running `cq.exe` can't be overwritten, so the old one is moved aside and deleted later. The background service restarts into the new version by itself, and running tasks keep going.
-- **Uninstall:** `cq uninstall`. It stops Afterhours and removes it from the startup apps and your Path. Your queue and settings stay in `%USERPROFILE%\.afterhours`; delete that folder to remove them too.
+- **Start over:** `cq reset`, for a setup that's broken, or just a clean start. It ends the tasks, clears the queue, the history and the settings, and runs `cq setup` again. A copy is saved first, in `%USERPROFILE%\.afterhours\backups`, and you can keep your Telegram bot.
+- **Stop it:** `cq uninstall`. It stops Afterhours and removes it from the startup apps and your Path. Your queue and settings stay in `%USERPROFILE%\.afterhours`, for when you install it again.
+- **Remove everything:** `cq uninstall --all`. It lists all that Afterhours left on this PC: the startup app, `cq` on your Path, the terminals its tasks run in, and `%USERPROFILE%\.afterhours`. It shows which tasks end and which branches you haven't merged, and removes it all once you say yes. The running `cq.exe` can't delete itself, so it's moved to your temp folder and deleted from there a moment later. Then it asks, one by one, whether Git for Windows and Claude Code go too, if the installer added them.
+
+Your projects stay as they are, with the branches in them, and so do Claude's chats.
 
 ## Troubleshooting
 

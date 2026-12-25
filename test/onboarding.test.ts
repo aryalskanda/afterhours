@@ -14,6 +14,7 @@ import { folderLabel, fromChats, suggestProjectFolders, windowsHomes, windowsNam
 import { projectStoreDir } from '../src/daemon/sessions'
 import { DEFAULT_CONFIG } from '../src/shared/config'
 import type { TelegramStatus } from '../src/telegram/bot'
+import { atTerminal, script } from './fakes'
 
 // Not under the system temp folder: the conversation lister hides chats that ran there.
 const made: string[] = []
@@ -37,28 +38,6 @@ function chat(claudeDir: string, cwd: string, id: string) {
   ]
   writeFileSync(path, lines.map(l => JSON.stringify(l)).join('\n') + '\n')
   utimesSync(path, Date.now() / 1000, Date.now() / 1000)
-}
-
-/** Answers each question in turn from `replies`, and records what was asked and shown. */
-function script(replies: string[]) {
-  const asked: string[] = []
-  const shown: string[] = []
-  const prompt = globalThis.prompt
-  const log = console.log
-  globalThis.prompt = (q?: string) => (asked.push(String(q)), replies[asked.length - 1] ?? '')
-  console.log = (...a: unknown[]) => void shown.push(a.join(' '))
-  return { asked, shown, done: () => ((globalThis.prompt = prompt), (console.log = log)) }
-}
-
-/** Runs `what` with these answers at the terminal; what it returned, asked and showed. */
-async function atTerminal<T>(replies: string[], what: () => T | Promise<T>): Promise<{ value: T; asked: string[]; shown: string }> {
-  const t = script(replies)
-  try {
-    const value = await what()
-    return { value, asked: t.asked, shown: t.shown.join('\n') }
-  } finally {
-    t.done()
-  }
 }
 
 describe('finding your project folders', () => {
@@ -155,8 +134,9 @@ describe('what setup does without asking', () => {
   /** claudeStep on a computer where Claude Code is in each of these states in turn. */
   async function claude(states: ClaudeStatus[], works = true) {
     const ran: string[][] = []
-    const r = await atTerminal([], () => claudeStep({ status: async () => (states.length > 1 ? states.shift()! : states[0]!), here: argv => (ran.push(argv), works) }))
-    return { ...r, ran }
+    const noted: string[] = []
+    const r = await atTerminal([], () => claudeStep({ status: async () => (states.length > 1 ? states.shift()! : states[0]!), here: argv => (ran.push(argv), works), note: what => void noted.push(what) }))
+    return { ...r, ran, noted }
   }
 
   test('Claude Code is installed, and signing in is claude auth login, which ends by itself', async () => {
@@ -166,14 +146,17 @@ describe('what setup does without asking', () => {
     expect(r.ran[1]).toEqual([signedOut.path!, 'auth', 'login', '--claudeai'])
     expect(r.value).toEqual(signedIn)
     expect(r.shown).toContain('✔ 2.1.358, signed in (claude.ai)')
-    // Already there and signed in: nothing to run.
-    expect(await claude([signedIn])).toMatchObject({ ran: [], asked: [], value: signedIn })
+    // For cq uninstall --all, which offers to remove what came with it.
+    expect(r.noted).toEqual(['claude'])
+    // Already there and signed in: nothing to run, and yours to keep.
+    expect(await claude([signedIn])).toMatchObject({ ran: [], asked: [], noted: [], value: signedIn })
   })
 
   test('Claude Code that did not install, or is not signed in after all, ends setup and says what to do', async () => {
     const failed = await claude([missing], false)
     expect(failed.value).toBeNull()
     expect(failed.ran).toHaveLength(1)
+    expect(failed.noted).toEqual([])
     expect(failed.shown).toContain('did not finish')
     const left = await claude([signedOut])
     expect(left.value).toBeNull()
@@ -185,18 +168,19 @@ describe('what setup does without asking', () => {
     const bash = 'C:\\Program Files\\Git\\bin\\bash.exe'
     const git = async (after: string | null, before: string | null = null) => {
       const ran: string[][] = []
-      const r = await atTerminal([], () => gitStep({ find: () => (ran.length > 0 ? after : before), here: argv => (ran.push(argv), true) }))
-      return { ...r, ran }
+      const noted: string[] = []
+      const r = await atTerminal([], () => gitStep({ find: () => (ran.length > 0 ? after : before), here: argv => (ran.push(argv), true), note: what => void noted.push(what) }))
+      return { ...r, ran, noted }
     }
     const installed = await git(bash)
-    expect(installed).toMatchObject({ value: true, asked: [] })
+    expect(installed).toMatchObject({ value: true, asked: [], noted: ['git'] })
     expect(installed.ran).toHaveLength(1)
     expect(installed.ran[0]!.slice(-4)).toEqual(['--source', 'winget', '--accept-package-agreements', '--accept-source-agreements'])
     expect(installed.shown).toContain(`(${bash})`)
-    expect(await git(bash, bash)).toMatchObject({ value: true, ran: [] })
+    expect(await git(bash, bash)).toMatchObject({ value: true, ran: [], noted: [] })
     // No winget, or it can't: the installer has another way, so nobody is sent to a website.
     const failed = await git(null)
-    expect(failed.value).toBe(false)
+    expect(failed).toMatchObject({ value: false, noted: [] })
     expect(failed.shown).toMatch(/irm https:\/\/github\.com\/\S+\/install\.ps1 \| iex/)
     expect(failed.shown).not.toContain('git-scm.com')
   })

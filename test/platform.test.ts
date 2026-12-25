@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { join } from 'node:path'
 import { checksumFor, releaseAsset } from '../src/cli/install'
 import { keepAwakeCommand } from '../src/platform/desktop'
-import { installCommand, installHint, isMac } from '../src/platform/os'
-import { launchdPlist, noServiceHelp, serviceEnvFile, systemdUnit } from '../src/platform/service'
+import { installCommand, installHint, isMac, removeLine } from '../src/platform/os'
+import { launchdPlist, noServiceHelp, plistHome, serviceEnvFile, sessionEnv, systemdUnit, unitHome } from '../src/platform/service'
 import { cleanEnv, CQ_HOME } from '../src/shared/config'
 
 describe('the background service', () => {
@@ -30,6 +31,24 @@ describe('the background service', () => {
     const plist = launchdPlist('/Users/me/A&B/cq-launcher')
     expect(plist).toContain('<string>/Users/me/A&amp;B/cq-launcher</string><string>daemon</string>')
     expect(plist).toContain('<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>')
+  })
+
+  test('systemd: your own services are found after su or sudo -u too', () => {
+    const own = import.meta.dir
+    const found = { XDG_RUNTIME_DIR: own, DBUS_SESSION_BUS_ADDRESS: `unix:path=${own}/bus` }
+    expect([undefined, '', '/run/user/0'].map(set => sessionEnv(set, own))).toEqual([found, found, found])
+    // As a login leaves it, or without a folder to lead to: nothing is changed.
+    expect([own, `${own}/`].map(set => sessionEnv(set, own))).toEqual([{}, {}])
+    expect(sessionEnv('/somewhere', join(own, 'nothing-here'))).toEqual({})
+  })
+
+  test('its own file says which state folder it was set up with, whatever is in the name', () => {
+    expect(plistHome(launchdPlist('/x/cq-launcher'))).toBe(CQ_HOME)
+    expect(plistHome('<key>CQ_HOME</key><string>/Users/me/A&amp;B &lt;1&gt; &amp;lt;</string>')).toBe('/Users/me/A&B <1> &lt;')
+    // On Windows the paths in it have backslashes, which a unit file never does.
+    if (process.platform !== 'win32') expect(unitHome(systemdUnit('/x/cq'))).toBe(CQ_HOME)
+    expect(unitHome('Environment="PATH=/bin"\nEnvironment="CQ_HOME=/srv/100%% \\"mine\\" a\\\\b"\n')).toBe('/srv/100% "mine" a\\b')
+    for (const read of [plistHome, unitHome]) expect(read('something else')).toBeNull()
   })
 
   test('without a service manager it says how to run it instead', () => {
@@ -136,6 +155,22 @@ describe('installCommand', () => {
       ['apt-get', 'install', '-y', 'tmux'],
     ])
     expect(installCommand('tmux', { root: false, mac: false, windows: false, which: only('apt-get') })).toBeNull()
+  })
+
+  test('what removes it again, for each of them, and lets the package manager ask', () => {
+    const line = (manager: string) => removeLine('tmux', manager, false)
+    expect(['apt-get', 'dnf', 'yum', 'pacman', 'zypper', 'apk', 'xbps-install', 'brew'].map(line)).toEqual([
+      'sudo apt remove tmux',
+      'sudo dnf remove tmux',
+      'sudo yum remove tmux',
+      'sudo pacman -R tmux',
+      'sudo zypper remove tmux',
+      'sudo apk del tmux',
+      'sudo xbps-remove tmux',
+      'brew uninstall tmux',
+    ])
+    expect(removeLine('git', 'apt-get', true)).toBe('apt remove git')
+    expect(line('nix')).toBeNull()
   })
 
   test('a Mac needs Homebrew; Windows and an unknown system get nothing', () => {

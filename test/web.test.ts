@@ -23,22 +23,17 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 const MAC: Env = {
   name: 'Mac',
   os: 'mac',
-  install: { kind: 'release' },
   service: 'launchd',
   cq: 'cq',
   fullPath: '~/.afterhours/bin/cq',
   update: 'cq update',
-  customHome: null,
-  socket: 'afterhours',
-  ownTmux: false,
   lid: true,
   wifi: true,
-  lidRule: null,
   removeTool: 'brew uninstall tmux',
   removeClaude: 'rm -f ~/.local/bin/claude; rm -rf ~/.local/share/claude',
 }
-const BREW: Env = { ...MAC, install: { kind: 'homebrew', cq: '/opt/homebrew/bin/cq' }, fullPath: '/opt/homebrew/bin/cq', update: 'brew upgrade afterhours', lidRule: '/etc/sudoers.d/afterhours' }
-const SOURCE: Env = { ...MAC, os: 'linux', service: 'systemd', install: { kind: 'source', dir: "/home/sam/Sam's code" }, removeTool: 'sudo apt remove tmux' }
+const BREW: Env = { ...MAC, fullPath: '/opt/homebrew/bin/cq', update: 'brew upgrade afterhours' }
+const SOURCE: Env = { ...MAC, os: 'linux', service: 'systemd', removeTool: 'sudo apt remove tmux' }
 const WINDOWS: Env = { ...MAC, name: 'PC', os: 'windows', service: 'windows', fullPath: '& "$env:USERPROFILE\\.afterhours\\bin\\cq.exe"', removeTool: 'winget uninstall --id Git.Git -e', removeClaude: null }
 const SERVER: Env = { ...MAC, name: 'server', os: 'linux', service: 'none', lid: false, wifi: false }
 
@@ -64,17 +59,14 @@ describe('the commands', () => {
     }
   })
 
-  test('update and remove it the way it was installed', () => {
-    const removal = (env: Env) => card(env, 'Remove it completely')!.lines[0]!.run
-    const scratch = (env: Env) => card(env, 'Start from scratch')!.lines[0]!.run
+  test('update it the way it was installed; cq itself knows how to start over and how to go', () => {
     expect(card(BREW, 'Update it')!.lines[0]!.run).toBe('brew upgrade afterhours')
-    expect(removal(BREW)).toEndWith(' && brew uninstall afterhours && sudo rm /etc/sudoers.d/afterhours')
-    expect(scratch(BREW)).toEndWith(' && /opt/homebrew/bin/cq setup')
-    expect(removal(MAC)).not.toContain('brew')
-    expect(removal(MAC)).not.toContain('sudo')
-    expect(scratch(MAC)).toEndWith('/releases/latest/download/install.sh | sh')
-    expect(scratch(SOURCE)).toEndWith(` && cd '/home/sam/Sam'\\''s code' && bun src/cli/cq.ts setup`)
-    expect(scratch(WINDOWS)).toEndWith('/releases/latest/download/install.ps1 | iex }')
+    for (const env of [MAC, BREW, SOURCE, WINDOWS, SERVER]) {
+      expect(card(env, 'Start from scratch')!.lines.map(l => l.run)).toEqual(['cq reset'])
+      expect(card(env, 'Remove it completely')!.lines[0]!.run).toBe('cq uninstall --all')
+      // By name: seen through a tunnel, this could end up in the wrong computer's terminal.
+      for (const title of ['Start from scratch', 'Remove it completely']) expect(card(env, title)!.warn).toContain(env.name)
+    }
   })
 
   test('Windows PowerShell has no && and no rm', () => {
@@ -85,42 +77,8 @@ describe('the commands', () => {
     const titles = cards(SERVER).map(c => c.title)
     for (const no of ['Restart it', 'Follow its log', 'Stop it', 'Keep working with the lid closed', 'Reconnect the Wi-Fi when it drops']) expect(titles).not.toContain(no)
     expect(card(SERVER, 'Start it')!.lines[0]!.run).toBe('cq daemon')
-    expect(card(SERVER, 'Remove it completely')!.say).toStartWith('First press Ctrl-C where cq daemon runs.')
     expect(cards({ ...MAC, removeTool: null, removeClaude: null }).map(c => c.title)).not.toContain('Remove what it was installed with')
   })
-
-  test('never delete a state folder that isn’t the usual one: CQ_HOME could be anything', () => {
-    for (const os of ['mac', 'windows'] as const) {
-      const env: Env = { ...MAC, os, customHome: '/Users/sam/Documents', removeClaude: null }
-      for (const run of runs(env)) expect(run).not.toMatch(/\brm\b|Remove-Item/)
-      expect(card(env, 'Start from scratch')).toBeUndefined()
-      expect(card(env, 'Remove it completely')!.say).toContain('/Users/sam/Documents')
-    }
-  })
-
-  test.skipIf(!posix)('removing it, run for real: nothing is deleted unless it has stopped', () => {
-    const removal = card(MAC, 'Remove it completely')!.lines[0]!.run
-    const scratch = card(MAC, 'Start from scratch')!.lines[0]!.run
-    // One set of stand-ins for every run: macOS takes a moment to look over each new program.
-    const bin = stubs('remove', { cq: 'exit $UNINSTALL', tmux: 'echo "no server running" >&2; exit 1', 'own-tmux': 'echo "  which is $0" >>"$LOG"', curl: 'echo \'echo installed >>"$LOG"\'' }, 'echo "${0##*/} $*" >>"$LOG"')
-    const go = (shell: string, line: string, uninstall: number) => {
-      const home = mkdtempSync(join(root, 'home-'))
-      const log = join(home, 'log')
-      mkdirSync(join(home, '.afterhours', 'bin'), { recursive: true })
-      // The tmux that came with it, which isn't on the PATH: it calls itself by where it is.
-      symlinkSync(join(bin, 'own-tmux'), join(home, '.afterhours', 'bin', 'tmux'))
-      writeFileSync(join(home, '.afterhours', 'config.json'), '{}')
-      Bun.spawnSync([shell, '-c', line], { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LOG: log, UNINSTALL: String(uninstall) }, stdout: 'ignore', stderr: 'ignore' })
-      return { kept: existsSync(join(home, '.afterhours')), log: readFileSync(log, 'utf8').trim().split('\n') }
-    }
-    for (const shell of ['sh', 'bash', 'zsh'].filter(s => Bun.which(s))) {
-      expect(go(shell, removal, 1)).toEqual({ kept: true, log: ['cq uninstall'] })
-      expect(go(shell, removal, 0)).toEqual({ kept: false, log: ['cq uninstall', 'tmux -L afterhours kill-server'] })
-      expect(go(shell, scratch, 0)).toEqual({ kept: false, log: ['cq uninstall', 'tmux -L afterhours kill-server', expect.stringMatching(/^curl -fsSL https:.*install\.sh$/), 'installed'] })
-      const own = go(shell, card({ ...MAC, ownTmux: true }, 'Remove it completely')!.lines[0]!.run, 0)
-      expect(own).toEqual({ kept: false, log: ['cq uninstall', 'tmux -L afterhours kill-server', expect.stringMatching(/which is \S+\/\.afterhours\/bin\/tmux$/)] })
-    }
-  }, 20_000)
 
   test('Claude Code goes the way it came', () => {
     expect(claudeRemoval('/Users/sam/.local/share/claude/versions/2.1.0', false)).toBe('rm -f ~/.local/bin/claude; rm -rf ~/.local/share/claude')
@@ -581,6 +539,7 @@ test.skipIf(inContainer())('cq web serves the page itself when nothing else does
     expect(await first.text()).toContain('this page comes from there')
     const checks = (await (await fetch(`${at}/web/checks`, { headers: { cookie: first.headers.get('set-cookie')!.split(';')[0]! } })).json()) as { html: string }
     expect(checks.html).toContain('cannot parse')
+    expect(checks.html).toMatch(/Or start over.*? reset\b/s)
     expect(checks.html).toContain('is not running')
     // Nothing of it is written down.
     expect(existsSync(join(home, 'token'))).toBe(false)

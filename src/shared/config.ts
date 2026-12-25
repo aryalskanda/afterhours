@@ -41,6 +41,10 @@ export const paths = {
   termHost: join(CQ_HOME, 'term.json'),
   /** Windows: the background service's supervisor. */
   servicePid: join(CQ_HOME, 'service.pid'),
+  /** What was installed on this computer for Afterhours (shared/added.ts). */
+  added: join(CQ_HOME, 'added'),
+  /** The queue, history and settings `cq reset` put aside, a folder for each time. */
+  backups: join(CQ_HOME, 'backups'),
 }
 
 export const TMUX_SOCKET = process.env.CQ_TMUX_SOCKET ?? BRAND.slug

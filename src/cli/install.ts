@@ -6,6 +6,7 @@ import { homebrewLink, isNewer, latestRelease } from '../daemon/updates'
 import { BRAND, LEGACY } from '../shared/brand'
 import { CQ_HOME, ensureHome, findExecutable, LAUNCH_AGENT_LABEL, loadConfig, paths, writeFileAtomic } from '../shared/config'
 import { installHint, isMac, isWindows, isWsl } from '../platform/os'
+import { noteAdded, startNote } from '../shared/added'
 import { samePath } from '../shared/paths'
 import { BUILT_FROM, selfCommand, VERSION } from '../shared/self'
 import { launchAgentsDir, launchDomain, service, type Service } from '../platform/service'
@@ -190,9 +191,12 @@ export function userPath(change: 'add' | 'remove', dir = paths.bin): void {
   }
 }
 
+/** What puts cq on your PATH on macOS and Linux. */
+export const cqLink = (home = homedir()) => join(home, '.local', 'bin', 'cq')
+
 function linkOntoPath(): void {
   if (isWindows) return userPath('add')
-  const link = join(homedir(), '.local', 'bin', 'cq')
+  const link = cqLink()
   mkdirSync(dirname(link), { recursive: true })
   try {
     const st = lstatSync(link)
@@ -222,6 +226,8 @@ export interface InstallResult {
 export async function install(): Promise<InstallResult | null> {
   if (!migrateIfNeeded()) return null
   ensureHome()
+  // The first time here: whatever is installed from now on is noted, for `cq uninstall --all`.
+  if (!existsSync(paths.db)) startNote()
   // These can take minutes, so they come before the daemon is stopped.
   await ensureDevTools()
   await ensureTmux()
@@ -249,13 +255,14 @@ export async function ensureTmux(
     /** Where our builds are, and where one goes. */
     from?: string
     to?: string
-    byPackage?: () => { ok: boolean; ran: boolean }
+    byPackage?: () => { ok: boolean; ran: boolean; by?: string }
     say?: (line: string) => void
     /** The command that comes back here. */
     again?: string
+    note?: typeof noteAdded
   } = {},
 ): Promise<boolean> {
-  const { find = () => findExecutable('tmux'), from = LATEST, to = paths.tmux, byPackage = () => installPackage('tmux'), say = console.log, again = 'cq install' } = o
+  const { find = () => findExecutable('tmux'), from = LATEST, to = paths.tmux, byPackage = () => installPackage('tmux'), say = console.log, again = 'cq install', note = noteAdded } = o
   if (isWindows || find()) return true
   say('tmux, which runs the tasks, is missing; downloading it…')
   const next = `${to}.${process.pid}.download`
@@ -274,7 +281,10 @@ export async function ensureTmux(
     say(`That didn't work: ${(err instanceof Error ? err.message : String(err)).replace(/[.?!\s]+$/, '')}.`)
   }
   const r = byPackage()
-  if (r.ok && find()) return true
+  if (r.ok && find()) {
+    note('tmux', r.by)
+    return true
+  }
   say(`Couldn't install tmux${r.ran ? '' : ' (no package manager found)'}. Install it (${installHint('tmux')}), then run ${again} again.`)
   return false
 }
@@ -290,7 +300,7 @@ export function hasDevTools(): boolean {
 
 /** macOS: starts Apple's installer for those tools when they're missing, and waits for it (install.sh does the same). */
 export async function ensureDevTools(
-  o: { has?: () => boolean; complete?: () => boolean; start?: () => void; installerOpen?: () => boolean; sleep?: () => Promise<void>; tty?: boolean; say?: (line: string) => void } = {},
+  o: { has?: () => boolean; complete?: () => boolean; start?: () => void; installerOpen?: () => boolean; sleep?: () => Promise<void>; tty?: boolean; say?: (line: string) => void; note?: typeof noteAdded } = {},
 ): Promise<boolean> {
   const {
     // Another git will do: then only the launcher is missing, and it runs without that.
@@ -302,6 +312,7 @@ export async function ensureDevTools(
     sleep = () => Bun.sleep(2000),
     tty = process.stdin.isTTY === true,
     say = console.log,
+    note = noteAdded,
   } = o
   if (has()) return true
   // With nobody there to click Install, waiting would be for nothing.
@@ -315,7 +326,10 @@ export async function ensureDevTools(
   // Apple's window stays open until it's done. Half a minute without it: it was closed, or never came.
   for (let gone = 0; gone < 15; gone = installerOpen() ? 0 : gone + 1) {
     await sleep()
-    if (complete()) return true
+    if (complete()) {
+      note('apple-tools')
+      return true
+    }
   }
   if (has()) return true
   say(
@@ -348,20 +362,26 @@ export function nextSteps(result: InstallResult): string {
   return `${intro}\nNext:\n${steps.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}`
 }
 
+/** Whether `cq` is the link `cq install` made: one of that name that leads somewhere else is yours. */
+export function isOurLink(link = cqLink(), binary = paths.binary): boolean {
+  try {
+    return lstatSync(link).isSymbolicLink() && readlinkSync(link) === binary
+  } catch {
+    return false // no link
+  }
+}
+
+/** Takes cq off your PATH again (linkOntoPath). */
+export function offPath(): void {
+  if (isWindows) userPath('remove')
+  else if (isOurLink()) rmSync(cqLink())
+}
+
 export function uninstall(): void {
   service().uninstall()
-  if (isWindows) {
-    userPath('remove')
-    console.log(`Stopped ${BRAND.name} and removed it from the startup apps and your Path. Your queue and settings stay in ${CQ_HOME}.`)
-    return
-  }
-  const link = join(homedir(), '.local', 'bin', 'cq')
-  try {
-    if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === paths.binary) rmSync(link)
-  } catch {
-    // no link
-  }
-  console.log(`Stopped ${BRAND.name} and removed it from what starts by itself. Your queue and settings stay in ${CQ_HOME}.`)
+  offPath()
+  console.log(`Stopped ${BRAND.name} and removed it from ${isWindows ? 'the startup apps and your Path' : 'what starts by itself'}. Your queue and settings stay in ${CQ_HOME}.`)
+  console.log(`To remove those too, with everything else it left on this computer: ${cqByPath()} uninstall --all`)
 }
 
 /** Updates a direct (non-Homebrew) install from the latest GitHub release. */

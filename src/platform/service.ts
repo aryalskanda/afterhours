@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { basename, join } from 'node:path'
+import { noteAdded } from '../shared/added'
 import { BRAND } from '../shared/brand'
 import { CQ_HOME, LAUNCH_AGENT_LABEL, paths, searchPath, writeFileAtomic } from '../shared/config'
 import { isMac, isWindows, isWsl } from './os'
@@ -29,13 +30,17 @@ export interface Service {
   restart(): boolean
   /** Set up to start by itself. */
   installed(): boolean
+  /** The state folder it was set up with: another one's when CQ_HOME is set here. Null when nothing says. */
+  home(): string | null
   /** Linux: whether it keeps running after you log out (and starts at boot). */
   lingers?(): boolean
+  /** Linux: turns that off again; false where it takes sudo. */
+  stopLingering?(): boolean
 }
 
-function exec(argv: string[]): { ok: boolean; out: string } {
+function exec(argv: string[], env: Record<string, string> = {}): { ok: boolean; out: string } {
   try {
-    const r = Bun.spawnSync(argv, { env: { ...process.env, PATH: searchPath() }, stdout: 'pipe', stderr: 'pipe' })
+    const r = Bun.spawnSync(argv, { env: { ...process.env, PATH: searchPath(), ...env }, stdout: 'pipe', stderr: 'pipe' })
     return { ok: r.exitCode === 0, out: (r.stdout.toString() + r.stderr.toString()).trim() }
   } catch (err) {
     // A program that isn't there (no loginctl, say) is a failure like any other.
@@ -48,6 +53,15 @@ function account(): { uid: number; name: string } {
   const info = userInfo()
   const known = info.username && info.username !== 'unknown' ? info.username : ''
   return { uid: info.uid, name: process.env.USER || process.env.LOGNAME || known || String(info.uid) }
+}
+
+/** What a service's own file says; null without one. */
+function inFile(path: string, find: (text: string) => string | null): string | null {
+  try {
+    return find(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
 }
 
 /** Optional settings for the service, one KEY=value per line: CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`), HTTPS_PROXY… */
@@ -88,6 +102,12 @@ export function launchdPlist(program: string): string {
 `
 }
 
+/** The state folder in such a plist. */
+export function plistHome(plist: string): string | null {
+  const home = /<key>CQ_HOME<\/key><string>(.*?)<\/string>/.exec(plist)?.[1]
+  return home?.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') ?? null
+}
+
 const launchd: Service = {
   kind: 'launchd',
   name: `LaunchAgent ${LAUNCH_AGENT_LABEL}`,
@@ -117,6 +137,9 @@ const launchd: Service = {
   },
   installed() {
     return exec(['launchctl', 'print', `${launchDomain()}/${LAUNCH_AGENT_LABEL}`]).ok
+  },
+  home() {
+    return inFile(plistPath, plistHome)
   },
 }
 
@@ -163,8 +186,23 @@ WantedBy=default.target
 `
 }
 
+/** The state folder in such a unit. */
+export function unitHome(unit: string): string | null {
+  const home = /^Environment="CQ_HOME=(.*)"$/m.exec(unit)?.[1]
+  return home?.replace(/\\(["\\])/g, '$1').replace(/%%/g, '%') ?? null
+}
+
+/**
+ * What leads systemctl to your own services. `su` and `sudo -u` leave it unset, or as it was for whoever
+ * you were: then the service would look like it isn't there, and `cq uninstall` would leave it.
+ */
+export function sessionEnv(set = process.env.XDG_RUNTIME_DIR, own = `/run/user/${account().uid}`): Record<string, string> {
+  if (set?.replace(/\/+$/, '') === own || !existsSync(own)) return {}
+  return { XDG_RUNTIME_DIR: own, DBUS_SESSION_BUS_ADDRESS: `unix:path=${own}/bus` }
+}
+
 function systemctl(...args: string[]): { ok: boolean; out: string } {
-  return exec(['systemctl', '--user', ...args])
+  return exec(['systemctl', '--user', ...args], sessionEnv())
 }
 
 const systemd: Service = {
@@ -180,7 +218,10 @@ const systemd: Service = {
     if (!enable.ok || !start.ok) return { ok: false, message: `systemctl failed: ${(enable.ok ? start : enable).out}` }
     let linger = this.lingers!()
     // Allowed for your own account on most systems; otherwise it takes sudo (said below).
-    if (!linger) linger = exec(['loginctl', 'enable-linger', String(account().uid)]).ok && this.lingers!()
+    if (!linger) {
+      linger = exec(['loginctl', 'enable-linger', String(account().uid)]).ok && this.lingers!()
+      if (linger) noteAdded('linger')
+    }
     const when = linger
       ? 'starts at boot and keeps running after you log out'
       : `starts when you log in. To keep it running after you log out (a server), run: sudo loginctl enable-linger ${account().name}`
@@ -200,8 +241,15 @@ const systemd: Service = {
   installed() {
     return systemctl('is-enabled', SYSTEMD_UNIT).out === 'enabled'
   },
+  home() {
+    return inFile(systemdUnitPath(), unitHome)
+  },
   lingers() {
     return /^Linger=yes$/m.test(exec(['loginctl', 'show-user', String(account().uid), '--property=Linger']).out)
+  },
+  stopLingering() {
+    exec(['loginctl', 'disable-linger', String(account().uid)])
+    return !this.lingers!()
   },
 }
 
@@ -216,7 +264,7 @@ const systemd: Service = {
 export const WINDOWS_RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
 export const WINDOWS_RUN_VALUE = BRAND.name
 
-function conhost(): string {
+export function conhost(): string {
   return join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'conhost.exe')
 }
 
@@ -278,6 +326,12 @@ function startWindowsService(program: string): { ok: boolean; out: string } {
   ])
 }
 
+/** The cq.exe the Run key starts; null when it isn't there. */
+function windowsProgram(): string | null {
+  const value = exec(['reg.exe', 'query', WINDOWS_RUN_KEY, '/v', WINDOWS_RUN_VALUE])
+  return (value.ok && /"[^"]+" --headless "([^"]+)" service/.exec(value.out)?.[1]) || null
+}
+
 const windows: Service = {
   kind: 'windows',
   name: `startup app "${WINDOWS_RUN_VALUE}"`,
@@ -311,13 +365,18 @@ const windows: Service = {
     exec(['reg.exe', 'delete', WINDOWS_RUN_KEY, '/v', WINDOWS_RUN_VALUE, '/f'])
   },
   restart() {
-    const program = this.installed() ? /"[^"]+" --headless "([^"]+)" service/.exec(exec(['reg.exe', 'query', WINDOWS_RUN_KEY, '/v', WINDOWS_RUN_VALUE]).out)?.[1] : null
+    const program = windowsProgram()
     if (!program) return false
     this.stop()
     return startWindowsService(program).ok
   },
   installed() {
     return exec(['reg.exe', 'query', WINDOWS_RUN_KEY, '/v', WINDOWS_RUN_VALUE]).ok
+  },
+  home() {
+    // cq.exe is in its bin folder.
+    const program = windowsProgram()
+    return program && join(program, '..', '..')
   },
 }
 
@@ -351,6 +410,9 @@ const none: Service = {
   },
   installed() {
     return false
+  },
+  home() {
+    return null
   },
 }
 

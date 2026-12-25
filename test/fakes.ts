@@ -106,3 +106,28 @@ export class FakeSleepSwitch implements SleepSwitch {
     return true
   }
 }
+
+/** Answers each question in turn from `replies`, and Enter after the last (null: nobody's there); records what was asked and shown, errors too. */
+export function script(replies: (string | null)[]) {
+  const asked: string[] = []
+  const shown: string[] = []
+  const { prompt } = globalThis
+  const { log, error } = console
+  globalThis.prompt = (q?: string) => (asked.push(String(q)) > replies.length ? '' : replies[asked.length - 1]!)
+  console.log = console.error = (...a: unknown[]) => void shown.push(a.join(' '))
+  return { asked, shown, done: () => ((globalThis.prompt = prompt), Object.assign(console, { log, error })) }
+}
+
+/** Runs `what` with these answers at the terminal: what it returned, asked and showed, and the exit code cq would have ended with. */
+export async function atTerminal<T>(replies: (string | null)[], what: () => T | Promise<T>): Promise<{ value: T; asked: string[]; shown: string; code: number }> {
+  const t = script(replies)
+  const before = process.exitCode
+  process.exitCode = 0
+  try {
+    const value = await what()
+    return { value, asked: t.asked, shown: t.shown.join('\n'), code: Number(process.exitCode) }
+  } finally {
+    t.done()
+    process.exitCode = before ?? 0
+  }
+}

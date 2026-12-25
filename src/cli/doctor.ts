@@ -99,7 +99,13 @@ export async function checks(o: { health?: Health | null } = {}): Promise<Check[
   } catch (err) {
     // A typo in config.json is a problem like any other. What it says is left out below, the rest is checked.
     readable = false
-    bad(err instanceof Error ? err.message : String(err), { fix: [{ say: 'Open it and correct it (a comma or a quote too many, or missing):', run: editLine() }] })
+    bad(err instanceof Error ? err.message : String(err), {
+      hint: ' (correct it, or start over with cq reset)',
+      fix: [
+        { say: 'Open it and correct it (a comma or a quote too many, or missing):', run: editLine() },
+        { say: 'Or start over. This asks first, and saves a copy:', run: `${cq} reset` },
+      ],
+    })
   }
 
   const claude = await claudeStatus(config)

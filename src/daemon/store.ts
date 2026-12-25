@@ -254,6 +254,14 @@ export class Store {
     this.db.close()
   }
 
+  /**
+   * Numbers the first task here after `last`, the last one before `cq reset`. Its branch and folder
+   * in your project, and the buttons of old messages in the bot, go by these numbers.
+   */
+  countOnFrom(last: number): void {
+    this.db.query<Row, [number]>(`INSERT INTO sqlite_sequence (name, seq) VALUES ('jobs', ?)`).run(last)
+  }
+
   // --- jobs -----------------------------------------------------------------
 
   addJob(spec: JobSpec, now: number): Job {

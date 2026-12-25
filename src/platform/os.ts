@@ -113,6 +113,16 @@ export function packageLine(action: 'install' | 'remove', pkg: string): string |
   return found ? `${install ? found[1] : found[2]} ${pkg}` : null
 }
 
+/**
+ * What removes a package that `manager` installed (installCommand), as you'd type it. Without a -y: only
+ * the package manager knows what else needs it by now, so it says so and asks, or refuses.
+ */
+export function removeLine(pkg: string, manager: string, root = process.getuid?.() === 0): string | null {
+  if (manager === 'brew') return `brew uninstall ${pkg}`
+  const line = MANAGERS.find(([bin]) => bin === manager)?.[2]
+  return line ? `${root ? line.replace(/^sudo /, '') : line} ${pkg}` : null
+}
+
 /** How to install a package here, in words where there's no command for it. */
 export function installHint(pkg: string): string {
   return packageLine('install', pkg) ?? `install ${pkg} with your package manager`
