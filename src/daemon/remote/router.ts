@@ -243,7 +243,7 @@ export interface RouterDeps {
   resolvedBy: Map<string, string>
   git: Pick<typeof gitModule, 'snapshot' | 'changes' | 'patch' | 'show' | 'treeOf' | 'top' | 'mergeBranch' | 'discardBranch' | 'pullRequest'>
   /** Opens a conversation in VS Code on this machine's screen; false when it has none. */
-  openInVsCode?: (sessionId: string) => boolean
+  openInVsCode?: (sessionId: string, folder: string) => boolean
   /** Where apps' attachments are kept. */
   uploadsDir: string
   /** Claude Code's folder (~/.claude): your own slash commands and skills. */
@@ -293,7 +293,9 @@ function realPath(path: string): string {
   try {
     return realpathSync(path)
   } catch {
-    return path
+    // Not there (any more): its nearest folder that is counts, so a link above it is still followed.
+    const parent = dirname(path)
+    return parent === path ? path : join(realPath(parent), basename(path))
   }
 }
 
@@ -942,9 +944,11 @@ export class Router {
         if (r.job !== undefined && !job) return { ok: false, code: 'not-found', error: `No task #${r.job}.` }
         const sessionId = job ? job.sessionId : (r.session ?? null)
         if (!sessionId) return { ok: false, code: 'invalid', error: 'That task hasn’t started a conversation yet.' }
-        const folder = job ? job.projectDir : (findSessions(sessionId).find(s => s.sessionId === sessionId)?.cwd ?? null)
+        // Claude finds a conversation only in the folder it started in, which for a task can be a copy.
+        const folder = findSessions(sessionId).find(s => s.sessionId === sessionId)?.cwd ?? job?.workDir ?? job?.projectDir ?? null
         if (!folder || !isAllowed(folder, roots)) return { ok: false, code: 'policy', error: 'That conversation is outside the folders this machine shares with apps.' }
-        const opened = this.d.openInVsCode?.(sessionId) ?? false
+        if (!isDir(folder)) return { ok: false, code: 'not-found', error: `Its folder, ${basename(folder)}, is gone (a task’s own copy goes once it’s merged). Continue the chat from here instead.` }
+        const opened = this.d.openInVsCode?.(sessionId, folder) ?? false
         return opened ? { ok: true, text: `Opened in VS Code on ${this.d.machine().name}.` } : { ok: false, code: 'failed', error: `${this.d.machine().name} has no screen to open it on.` }
       }
     }

@@ -1267,6 +1267,11 @@ describe('steering', () => {
     expect(await conn.request({ type: 'open', job: job.id })).toMatchObject({ ok: false, code: 'invalid' })
     m.store.updateJob(job.id, { sessionId: '3f0c2a9e-0000-4000-8000-000000000009' })
     expect(await conn.request({ type: 'open', job: job.id })).toMatchObject({ ok: false, code: 'failed', error: 'build-box has no screen to open it on.' })
+    // A task's own copy goes once it's merged, and the conversation is only found from there.
+    m.store.updateJob(job.id, { workDir: join(m.project, 'gone', 'copy-1') })
+    const gone = await conn.request({ type: 'open', job: job.id })
+    expect(gone).toMatchObject({ ok: false, code: 'not-found' })
+    expect(gone.error).toContain('copy-1, is gone')
   })
 })
 
