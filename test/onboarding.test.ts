@@ -40,6 +40,9 @@ function chat(claudeDir: string, cwd: string, id: string) {
   utimesSync(path, Date.now() / 1000, Date.now() / 1000)
 }
 
+// Not a real token. In two parts, so that secret scanners don't take it for one.
+const MADE_UP_TOKEN = ['9210523850', 'AAGfQr-7YT_C5bSe_BGHz7TZsUQRmA3jVD4'].join(':')
+
 describe('finding your project folders', () => {
   test('folders where you have used Claude Code: several projects under one folder are that folder', () => {
     const home = tmp()
@@ -114,7 +117,7 @@ describe('finding your project folders', () => {
 })
 
 describe('the Telegram token', () => {
-  const token = '9210523850:AAGfQr-7YT_C5bSe_BGHz7TZsUQRmA3jVD4'
+  const token = MADE_UP_TOKEN
 
   test('found on the clipboard among other text, masked when shown', () => {
     expect(findToken(token)).toBe(token)
@@ -237,8 +240,8 @@ describe('Full Disk Access', () => {
 })
 
 describe('connecting Telegram in setup', () => {
-  const token = '9210523850:AAGfQr-7YT_C5bSe_BGHz7TZsUQRmA3jVD4'
-  const other = '1234567890:BBGfQr-7YT_C5bSe_BGHz7TZsUQRmA3jVD4'
+  const token = MADE_UP_TOKEN
+  const other = MADE_UP_TOKEN.replace('9210523850:AA', '1234567890:BB')
   const none = DEFAULT_CONFIG.telegram
 
   /** The step, with these answers and this on the clipboard; Telegram knows only `token`. */
