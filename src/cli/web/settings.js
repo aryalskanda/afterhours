@@ -1,8 +1,10 @@
 // The Settings part: what new tasks start with, how many run at once, where Claude may work, when the
-// computer stays awake, the Claude account, and what Telegram and the apps tell you.
+// computer stays awake, when chain reactions end by themselves, the Claude account, what Telegram and
+// the apps tell you, and new versions.
 
-const settings = { roots: null, power: null, account: null, /** What new tasks start with, from your change until it's saved. */ setup: null }
+const settings = { roots: null, power: null, account: null, update: null, /** What new tasks start with, from your change until it's saved. */ setup: null }
 const SWITCHING = ['waiting', 'starting', 'link', 'checking']
+const UPDATING = ['installing', 'restarting']
 
 const has = feature => (state.snapshot.features ?? []).includes(feature)
 
@@ -14,6 +16,7 @@ async function loadSettings() {
   ask('folders.roots').then(r => put('roots', r))
   loadPower()
   if (has('account.switch')) ask('account').then(r => put('account', r))
+  if (has('update')) ask('update', { action: 'status' }).then(r => put('update', r))
 }
 
 async function loadPower() {
@@ -34,15 +37,26 @@ async function followSwitch() {
   render()
 }
 
+/** So does an update: until it didn't go in, or it did and this page loads again. */
+async function followUpdate() {
+  if (!UPDATING.includes(settings.update?.stage)) return
+  const result = await ask('update', { action: 'status' })
+  if (!result.ok) return
+  settings.update = result.data
+  render()
+}
+
 function settingsView() {
   const now = Date.now()
   return [
     h('div.top', { 'data-key': 'top' }, h('h1', { tabindex: '-1' }, 'Settings')),
     setupPart(),
+    chainsPart(),
     rootsPart(),
     powerPart(now),
     accountPart(),
     tellsPart(),
+    updatesPart(),
   ]
 }
 
@@ -69,6 +83,19 @@ function setupPart() {
   }
   return part('setup', 'New tasks', null, h('div.group.rows', setupRows(d, set),
     pick('Tasks at once', s.parallel ?? 1, [1, 2, 3].map(n => [n, String(n)]), atOnce, { hint: (s.parallel ?? 1) > 1 ? 'The next starts beside the others when it’s in another folder, on its own branch, or only answers.' : null })))
+}
+
+function chainsPart() {
+  const c = state.snapshot.chainSettings
+  if (!c) return null
+  const keep = c.keepWeekly ?? 0
+  const set = async n => {
+    c.keepWeekly = Number(n)
+    await tell('settings.chain', { keepWeekly: Number(n) }, { said: '' })
+    refresh()
+  }
+  return part('chains', 'Chain reactions', null, h('div.group.rows',
+    pick('Weekly limit', keep, keepChoices(keep), set, { hint: keep > 0 ? `An uncontrolled one stops once ${keep}% of the week is left. What it’s building then is finished first.` : null })))
 }
 
 function rootsPart() {
@@ -157,6 +184,27 @@ function tellsPart() {
     s.notify && pick('Telegram', s.notify, [['all', 'Everything'], ['important', 'What needs you, and endings'], ['off', 'Nothing']], level),
     digest && toggle('A digest every day', Boolean(s.digestAt), on => daily(on ? '21:00' : null)),
     digest && s.digestAt && h('label.pick', { 'data-key': 'digest-at' }, h('span', 'It comes at'), h('input.field', { type: 'time', value: s.digestAt, onchange: e => e.target.value && daily(e.target.value) }))))
+}
+
+function updatesPart() {
+  const u = settings.update
+  if (!u) return null
+  const updating = UPDATING.includes(u.stage)
+  const failed = u.stage === 'failed'
+  const act = async body => {
+    const result = await ask('update', body)
+    if (result.ok) settings.update = result.data
+    // That it's updating, and that the switch is on or off, shows by itself.
+    if (!result.ok || (body.action === 'install' && !UPDATING.includes(result.data.stage))) toast(result.ok ? result.text : result.error, { bad: !result.ok })
+    render()
+  }
+  const news = updating ? `Updating${u.latest ? ` to ${u.latest}` : ''}…` : failed ? `Not updated: ${u.error}.` : u.latest && `${u.latest} is out.`
+  return part('updates', 'Updates', null, h('div.group.rows',
+    h('div.line', { 'data-key': 'version' },
+      h('div.side', h('div', h('p', `Version ${u.version}`), news && h('p', { class: `soft${failed ? ' fail' : ''}`, role: 'status', 'data-key': 'news' }, news)),
+        !u.byHand && button(failed ? 'Try again' : 'Update now', 'update', () => act({ action: 'install' }), { kind: u.latest ? 'main' : null, disabled: updating })),
+      u.byHand && u.latest && [h('p.soft', u.byHand.say), u.byHand.run && h('div.command', h('code', u.byHand.run), h('button.copy', { type: 'button', 'aria-label': 'Copy what updates it' }, 'Copy'))]),
+    !u.byHand && toggle('Update by itself', u.auto, on => act({ action: 'auto', on }), { hint: 'When nothing runs or waits.' })))
 }
 
 // --- another project folder -------------------------------------------------------------------------

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { AppClient, newIdentity, parsePairingLink, peerId, type Event, type HostSession, type MacInfo, type MachineConnection, type MachineMessage, type Request, type Role, type Snapshot, type State } from '@afterhours/protocol'
+import { AppClient, newIdentity, parsePairingLink, peerId, type Event, type HostSession, type MacInfo, type MachineConnection, type MachineMessage, type Request, type Role, type Snapshot, type State, type UpdateInfo } from '@afterhours/protocol'
 import { testRelay, type TestRelay } from '../relay/test/target'
 import type { Chat, ChatSource } from '../src/daemon/chats'
 import { runCommand } from '../src/daemon/commands'
@@ -72,7 +72,7 @@ const chats: ChatSource = {
   },
 }
 
-function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; account?: RouterDeps['account']; digest?: RouterDeps['digest']; playbooks?: boolean; chains?: boolean } = {}) {
+function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; account?: RouterDeps['account']; digest?: RouterDeps['digest']; playbooks?: boolean; chains?: boolean; updates?: RouterDeps['updates']; usage?: RouterDeps['usage'] } = {}) {
   const projects = join(dir, 'projects')
   const project = join(projects, 'shop')
   const outside = join(dir, 'elsewhere')
@@ -118,6 +118,8 @@ function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; accou
     account: o.account,
     chains,
     digest: o.digest,
+    updates: o.updates,
+    usage: o.usage,
     playbooks: o.playbooks ? new Playbooks({ store, runner, now: Date.now, log: () => {}, isolate: () => false }) : undefined,
     mac,
     store,
@@ -481,6 +483,64 @@ describe('remote access', () => {
     const audit = (await owner.conn.request({ type: 'audit', limit: 30 })).data as { entries: { action: string; detail: string | null; ok: boolean }[] }
     expect(audit.entries.filter(e => e.action.includes('chain') && e.ok).map(e => `${e.action} ${e.detail}`).reverse()).toEqual([`chain.start controlled in ${m.project}`, 'chain.answer #1 pick 2', 'chain.direct #1 speed', 'settings.chain wait, features', 'chain.stop #1 now'])
     expect(JSON.stringify(audit)).not.toContain('keep this quiet')
+  })
+
+  test('steering a chain reaction: a note and files while it runs, long ones too; how much of the week it leaves', async () => {
+    const m = machine({ chains: true })
+    const owner = await pairedApp(m)
+    expect(owner.snapshots[0]).toMatchObject({ features: expect.arrayContaining(['chains.steer']), chainSettings: { keepWeekly: 0 } })
+    const operator = await pairedApp(m, { role: 'operator', name: 'Tablet' })
+    const viewer = await pairedApp(m, { role: 'viewer', name: 'TV' })
+    m.remote.tick()
+    const states: State[] = []
+    viewer.conn.on('state', s => states.push(s))
+    const upload = async (name: string) => ((await operator.conn.request({ type: 'upload', name, data: 'aGk=' })).data as { path: string }).path
+
+    expect(await operator.conn.request({ type: 'chain.start', folder: m.project, kind: 'uncontrolled', attachments: ['/etc/hosts'] })).toMatchObject({ ok: false, code: 'invalid' })
+    const long = `First this. ${'Then more of it. '.repeat(600)}And last that.`
+    const started = await operator.conn.request({ type: 'chain.start', folder: m.project, kind: 'uncontrolled', direction: long, attachments: [await upload('look.png')] })
+    expect(started).toMatchObject({ ok: true, data: { chain: { direction: long, attachments: ['look.png'] } } })
+    // Whole for the task, and where you look it up; the live state, sent on every change, has its beginning.
+    expect(m.store.getJob(m.chains.running()[0]!.job!)!.prompt).toContain('And last that.')
+    m.remote.tick()
+    await until(() => states.some(s => s.chains?.length === 1))
+    expect(states.at(-1)!.chains![0]!.direction).toHaveLength(2000)
+    expect(await viewer.conn.request({ type: 'chains' })).toMatchObject({ data: { chains: [{ direction: long }] } })
+
+    // Its search is at work: one that still waited would take the note in at once.
+    m.store.updateJob(m.chains.running()[0]!.job!, { status: 'running' })
+    expect(await viewer.conn.request({ type: 'chain.direct', chain: 1, note: 'hi' })).toMatchObject({ ok: false, code: 'forbidden' })
+    expect(await operator.conn.request({ type: 'chain.direct', chain: 1, note: 'x', attachments: [join(dir, 'nope.png')] })).toMatchObject({ ok: false, code: 'invalid' })
+    const noted = await operator.conn.request({ type: 'chain.direct', chain: 1, note: 'more for phones', attachments: [await upload('phone.png')] })
+    expect(noted).toMatchObject({ ok: true, data: { chain: { direction: long, notes: [{ text: 'more for phones', used: false }], attachments: ['look.png', 'phone.png'] } } })
+    m.remote.tick()
+    await until(() => states.at(-1)!.chains?.[0]?.notes?.length === 1)
+    const at = (noted.data as { chain: { notes: { at: number }[] } }).chain.notes[0]!.at
+    expect(await operator.conn.request({ type: 'chain.direct', chain: 1, unnote: at })).toMatchObject({ ok: true, data: { chain: { notes: [] } } })
+
+    expect(await owner.conn.request({ type: 'settings.chain', keepWeekly: 96 })).toMatchObject({ ok: false })
+    expect(await owner.conn.request({ type: 'settings.chain', keepWeekly: 20 })).toMatchObject({ ok: true, data: { keepWeekly: 20, wait: 10 } })
+    expect(m.config().chain.keepWeekly).toBe(20)
+    const audit = (await owner.conn.request({ type: 'audit', limit: 30 })).data as { entries: { action: string; detail: string | null; ok: boolean }[] }
+    expect(audit.entries.filter(e => e.action === 'chain.direct' && e.ok).map(e => e.detail).reverse()).toEqual(['#1 a note', '#1'])
+    expect(JSON.stringify(audit)).not.toContain('more for phones')
+  })
+
+  test('limit resets nobody has used are in the live state; one used or found is an event; opening an app asks for the numbers', async () => {
+    const asked: number[] = []
+    const m = machine({ usage: { refresh: async olderThan => void asked.push(olderThan!) } })
+    const held = { kind: 'weekly', left: 1, until: 'Jan 5', untilAt: Date.now() + 5 * 86_400_000 }
+    m.store.kvSet('limits', { sevenDay: { usedPct: 97, resetsAt: null }, resets: [held] })
+    const app = await pairedApp(m, { role: 'viewer' })
+    expect(app.snapshots[0]!.limits).toMatchObject({ sevenDay: { usedPct: 97 }, resets: [held] })
+    expect(asked).toEqual([2 * 60_000])
+    m.remote.notice('reset_offer', { type: 'reset_offer', resets: [held], last: true })
+    m.remote.notice('limit_reset', { type: 'limit_reset', window: 'seven_day', early: true, left: 100, resetsAt: null, jobs: [4], chats: 1 })
+    await until(() => app.events.length === 2)
+    expect(app.events.map(e => e.notice)).toEqual([
+      { type: 'reset_offer', resets: [held], last: true },
+      { type: 'limit_reset', window: 'seven_day', early: true, left: 100, resetsAt: null, jobs: [4], chats: 1 },
+    ])
   })
 
   test("a task's log: the engine's lines about it, and its terminal only where screens are allowed", async () => {
@@ -1335,6 +1395,62 @@ describe('machines, money, safety', () => {
     expect(await conn.request({ type: 'say', text: 'hello', job: 999 })).toMatchObject({ ok: false, code: 'gone' })
     const audit = (await conn.request({ type: 'audit', limit: 50 })).data as { entries: { action: string; detail: string | null }[] }
     expect(audit.entries.find(e => e.action === 'settings.parallel')?.detail).toBe('2 at once')
+  })
+
+  test('updates, for owners: which version is out, putting it in, by itself on and off, and how it went', async () => {
+    let info: UpdateInfo = { version: '0.7.0', latest: '0.8.0', stage: 'idle', error: null, byHand: null, auto: false }
+    let [installs, reachable] = [0, true]
+    const m = machine({
+      updates: {
+        info: () => info,
+        install: async () => {
+          installs++
+          if (!reachable) return { ok: false, text: 'Couldn’t look for a new version: GitHub answered 503.' }
+          info = { ...info, stage: 'installing' }
+          return { ok: true, text: 'Updating to 0.8.0. A message follows when it’s done.' }
+        },
+        setAuto: on => {
+          info = { ...info, auto: on }
+          return { ok: true, text: 'Saved.' }
+        },
+      },
+    })
+    for (const role of ['viewer', 'operator'] as const) {
+      const other = await pairedApp(m, { role, name: role })
+      expect(await other.conn.request({ type: 'update', action: 'status' })).toMatchObject({ ok: false, code: 'forbidden' })
+      expect(await other.conn.request({ type: 'update', action: 'install' })).toMatchObject({ ok: false, code: 'forbidden' })
+    }
+    expect(installs).toBe(0)
+    const owner = await pairedApp(m)
+    expect(owner.snapshots[0]!.features).toContain('update')
+    expect((await owner.conn.request({ type: 'update', action: 'status' })).data).toEqual(info)
+    expect((await owner.conn.request({ type: 'update', action: 'auto', on: true })).data).toMatchObject({ auto: true })
+    reachable = false
+    expect(await owner.conn.request({ type: 'update', action: 'install' })).toMatchObject({ ok: false, code: 'failed', error: 'Couldn’t look for a new version: GitHub answered 503.' })
+    reachable = true
+    expect(await owner.conn.request({ type: 'update', action: 'install' })).toMatchObject({ ok: true, text: 'Updating to 0.8.0. A message follows when it’s done.', data: { stage: 'installing' } })
+    // Looking changes nothing and isn't audited; the rest is.
+    expect(m.remote.auditLog(20).filter(e => e.action === 'update' && e.deviceName === 'Test phone').map(e => `${e.detail}${e.ok ? '' : ' (refused)'}`)).toEqual(['install', 'install (refused)', 'auto on'])
+    // Where it can't update itself, the answer says what to run.
+    info = { ...info, byHand: { say: 'It came with Homebrew. On the computer, run:', run: 'brew upgrade afterhours' } }
+    reachable = false
+    expect(await owner.conn.request({ type: 'update', action: 'install' })).toMatchObject({ ok: false, code: 'unsupported' })
+    const done: Notice = { type: 'update', from: '0.7.0', to: '0.8.0', notes: '* Faster', error: null }
+    m.remote.notice('Updated', done)
+    await until(() => owner.events.some(e => e.notice.type === 'update'))
+    expect(owner.events.find(e => e.notice.type === 'update')!.notice).toEqual(done)
+  })
+
+  test('an update asked for twice by the same request (its answer got lost) is asked for once', async () => {
+    let installs = 0
+    const info: UpdateInfo = { version: '0.7.0', latest: null, stage: 'idle', error: null, byHand: null, auto: false }
+    const m = machine({ updates: { info: () => info, install: async () => (installs++, { ok: true, text: 'Updating.' }), setAuto: () => ({ ok: true, text: '' }) } })
+    const request = { type: 'update', action: 'install', id: 'the-same-request-id' } as Request
+    const one = await m.remote.ask(request)
+    const two = await m.remote.ask(request)
+    expect(one).toMatchObject({ ok: true, text: 'Updating.' })
+    expect(two).toEqual(one)
+    expect(installs).toBe(1)
   })
 
   test('health for everyone, the log only for owners; restart and invites for owners', async () => {

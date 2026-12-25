@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
-import { checksumFor, releaseAsset } from '../src/cli/install'
+import { checksumFor, releaseAsset } from '../src/daemon/release'
 import { keepAwakeCommand } from '../src/platform/desktop'
 import { installCommand, installHint, isMac, removeLine } from '../src/platform/os'
 import { launchdPlist, noServiceHelp, plistHome, serviceEnvFile, sessionEnv, systemdUnit, unitHome } from '../src/platform/service'

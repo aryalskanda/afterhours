@@ -1,11 +1,13 @@
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import type { UpdateInfo } from '@afterhours/protocol'
 import launcherSource from '../../bin/cq-launcher.c' with { type: 'text' }
+import { installRelease, LATEST, releaseAsset, replaceBinary, verifiedDownload } from '../daemon/release'
 import { homebrewLink, isNewer, latestRelease } from '../daemon/updates'
 import { BRAND, LEGACY } from '../shared/brand'
 import { CQ_HOME, ensureHome, findExecutable, LAUNCH_AGENT_LABEL, loadConfig, paths, writeFileAtomic } from '../shared/config'
-import { installHint, isMac, isWindows, isWsl } from '../platform/os'
+import { inContainer, installHint, isMac, isWindows, isWsl } from '../platform/os'
 import { noteAdded, startNote } from '../shared/added'
 import { samePath } from '../shared/paths'
 import { BUILT_FROM, selfCommand, VERSION } from '../shared/self'
@@ -76,6 +78,28 @@ export function updateLine(kind = installKind()): string {
     : `cd ${shellQuote(kind.dir, false)} && git pull && bun install && ${install}`
 }
 
+/** What decides whether a release can replace itself: this program is the installed cq, and something starts that again when it ends. */
+function placed(): { installed: boolean; restarts: boolean; container: boolean } {
+  const real = (path: string) => (existsSync(path) ? realpathSync(path) : path)
+  const daemon = service()
+  return {
+    installed: samePath(real(selfCommand()[0]!), real(paths.binary)),
+    restarts: samePath(daemon.home() ?? '', CQ_HOME) && daemon.installed(),
+    container: inContainer(),
+  }
+}
+
+/** What to do at the computer to update this install, where it can't put a new version in itself; null where it can. */
+export function updateByHand(kind = installKind(), at = placed): UpdateInfo['byHand'] {
+  if (kind.kind === 'homebrew') return { say: 'It came with Homebrew. On the computer, run:', run: updateLine(kind) }
+  if (kind.kind === 'source') return { say: 'It was built from the code. On the computer, run:', run: updateLine(kind) }
+  const { installed, restarts, container } = at()
+  if (installed && restarts) return null
+  // The image's own: `cq update` would put another one beside it, which nothing starts.
+  if (container && !installed) return { say: 'It’s part of its container. Get the new image, then make the container again from it.', run: null }
+  return { say: 'Nothing starts it again by itself here. On the computer, run this, then start it again:', run: updateLine(kind) }
+}
+
 /** Moves a pre-rename install over (macOS only). False if it can't happen yet (a job is running). */
 export function migrateIfNeeded(): boolean {
   if (!isMac) return true
@@ -119,16 +143,6 @@ export function buildLauncher(): { path: string; built: boolean } | null {
   writeFileAtomic(stamp, hash + '\n')
   console.log(`Built the launcher (${launcherPath}).`)
   return { path: launcherPath, built: true }
-}
-
-/**
- * Moves `next` into place as the cq binary. Windows won't overwrite a program that's running (the
- * terminal host runs cq.exe), but it lets it be renamed: the old one goes aside, and the daemon
- * deletes it once nothing runs it any more.
- */
-export function replaceBinary(next: string, binary = paths.binary): void {
-  if (isWindows && existsSync(binary)) renameSync(binary, `${binary}.old-${Date.now()}`)
-  renameSync(next, binary)
 }
 
 /** Puts the cq binary at paths.binary: built from source, copied, or linked to Homebrew's. */
@@ -384,68 +398,33 @@ export function uninstall(): void {
   console.log(`To remove those too, with everything else it left on this computer: ${cqByPath()} uninstall --all`)
 }
 
-/** Updates a direct (non-Homebrew) install from the latest GitHub release. */
+/** `cq update`: puts the latest release in place of this one, or says what to do where that isn't how it's updated. */
 export async function update(): Promise<void> {
-  const self = selfCommand()
-  if (homebrewLink(self[0]!)) {
-    console.log(`Installed with Homebrew: run  brew upgrade ${BRAND.formula}`)
+  const kind = installKind()
+  if (kind.kind !== 'release') {
+    console.log(`${kind.kind === 'homebrew' ? 'Installed with Homebrew' : 'Built from the code'}. To update it, run:\n  ${updateLine(kind)}`)
     return
   }
-  if (self.length > 1) {
-    console.log('Running from source: pull the latest code, then run  bun src/cli/cq.ts install')
+  const byHand = updateByHand(kind)
+  if (byHand && !byHand.run) {
+    console.log(byHand.say)
     return
   }
-  const release = await latestRelease()
-  if (!isNewer(release.version, VERSION)) {
-    console.log(`Already on the latest version (${VERSION}).`)
-    return
+  try {
+    const release = await latestRelease()
+    if (!isNewer(release.version, VERSION)) {
+      console.log(`Already on the latest version (${VERSION}).`)
+      return
+    }
+    await installRelease(release)
+    console.log(`Updated to ${release.tag}. ${byHand ? `Start ${BRAND.name} again to use it.` : `${BRAND.name} restarts itself with it in a moment.`}`)
+  } catch (err) {
+    console.log(`Not updated, you still have ${VERSION}: ${err instanceof Error ? err.message : err}`)
+    process.exitCode = 1
   }
-  const asset = release.assets.find(a => a.name === releaseAsset())
-  if (!asset) throw new Error(`release ${release.tag} has no build for ${process.platform} ${process.arch}`)
-  const sums = release.assets.find(a => a.name === 'SHA256SUMS')
-  if (!sums) throw new Error(`release ${release.tag} has no SHA256SUMS to check the download against`)
-  const bytes = await verifiedDownload(asset.browser_download_url, sums.browser_download_url)
-  // Next to the binary, so the final rename stays on one volume and is atomic.
-  const tmp = `${paths.binary}.${process.pid}.download`
-  writeFileSync(tmp, bytes, { mode: 0o755 })
-  replaceBinary(tmp)
-  console.log(`Updated to ${release.tag}. ${BRAND.name} restarts itself with it in a moment.`)
-}
-
-/** Where the newest release's files are. */
-const LATEST = `https://github.com/${BRAND.repo}/releases/latest/download`
-
-/** A file of a release, checked against the release's SHA256SUMS. */
-async function verifiedDownload(url: string, sumsUrl: string): Promise<Uint8Array> {
-  const get = async (from: string) => {
-    const res = await fetch(from)
-    if (!res.ok) throw new Error(`${from} answered ${res.status}`)
-    return res
-  }
-  const name = url.slice(url.lastIndexOf('/') + 1)
-  const bytes = new Uint8Array(await (await get(url)).arrayBuffer())
-  const expected = checksumFor(await (await get(sumsUrl)).text(), name)
-  if (!expected || new Bun.CryptoHasher('sha256').update(bytes).digest('hex') !== expected) throw new Error(`the download of ${name} doesn't match its checksum; nothing was changed`)
-  return bytes
 }
 
 /** What you paste to install it again: it gets whatever is missing, and leaves your queue and settings as they are. */
 export function installerLine(windows = isWindows): string {
   return windows ? `irm ${LATEST}/install.ps1 | iex` : `curl -fsSL ${LATEST}/install.sh | sh`
-}
-
-/** The release file for this computer: cq-darwin-arm64, cq-linux-x64, cq-windows-x64.exe… */
-export function releaseAsset(platform: string = process.platform, arch: string = process.arch): string {
-  // One Windows build: Windows on Arm runs x64 programs as they are.
-  if (platform === 'win32') return 'cq-windows-x64.exe'
-  return `cq-${platform === 'darwin' ? 'darwin' : 'linux'}-${arch === 'arm64' ? 'arm64' : 'x64'}`
-}
-
-/** The SHA-256 a SHA256SUMS file (`sha256sum` format) lists for `name`. */
-export function checksumFor(sums: string, name: string): string | null {
-  for (const line of sums.split('\n')) {
-    const m = /^([0-9a-f]{64})\s+\*?(\S+)$/i.exec(line.trim())
-    if (m && m[2] === name) return m[1]!.toLowerCase()
-  }
-  return null
 }

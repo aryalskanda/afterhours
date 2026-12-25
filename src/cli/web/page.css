@@ -242,6 +242,9 @@ dialog .inside{padding:0 1rem 1rem;overflow:auto}
 }
 @media (max-width:36rem){
 .beside{grid-template-columns:minmax(0,1fr)}
+/* Buttons that leave their title no room go under it. */
+.side:has(>.buttons){flex-wrap:wrap}
+.side:has(>.buttons)>:first-child,.side:has(>.buttons)>.icon+*{flex-basis:9rem}
 .command code:has(+input){flex:1 1 0}
 .command input{order:1;flex-basis:100%;margin-right:.45rem}
 main{padding-left:.75rem;padding-right:.75rem}

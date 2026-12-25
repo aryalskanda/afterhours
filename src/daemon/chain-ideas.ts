@@ -62,13 +62,16 @@ ${LIST_FORM}
 If nothing is worth adding, end with this line instead:
 NO IDEAS`
 
-/** Asks for features to add. Its first line is the task's title in every list. */
-export function scoutPrompt(o: { focus: ChainFocus; direction: string; round: number; count: number; reads: boolean; earlier: ChainIdea[] }): string {
+const quoted = (notes: string[]): string => notes.map(n => `- "${n}"`).join('\n')
+
+/** Asks for features to add. Its first line is the task's title in every list. `notes`: what the user has said since it began. */
+export function scoutPrompt(o: { focus: ChainFocus; direction: string; notes?: string[]; round: number; count: number; reads: boolean; earlier: ChainIdea[] }): string {
   const most = o.count > 0 ? Math.min(o.count, MAX_IDEAS) : MAX_IDEAS
   return [
     `Find features to add${o.round > 1 ? ` (round ${o.round})` : ''}`,
     'Find what would improve this project most, and end with a numbered list. Someone picks from the list on their phone, and every feature they pick is then built by a task of its own. So only look and suggest: change nothing in the project.',
     [`Look for ${FOCUS_TEXT[o.focus]}.`, ...(o.direction ? [`In their own words: "${o.direction}"`] : [])].join('\n'),
+    ...(o.notes?.length ? [`What they've said since then, the newest last. Let the list go that way, by the newest most of all, and keep room for the best of the rest:\n${quoted(o.notes)}`] : []),
     [
       'How to look:',
       '- Read the project first: its README, its structure, its recent commits, its open to-dos and its tests. Work out what it is and who uses it.',
@@ -93,14 +96,20 @@ export function againPrompt(): string {
   return `List the features again\n\nI couldn't read a list in your answer. Give it once more, with the features you found.\n\n${LIST_RULES}`
 }
 
+/** Goes before a note that's typed into a search already at work. */
+export function notePrompt(): string {
+  return "The person who gets this list has just added something. Let the list go that way too, and still end with it in the form I gave you:"
+}
+
 /** Asks for one feature. Its first line is the task's title in every list, and its commit's message. */
-export function featurePrompt(o: { idea: Pick<ChainIdea, 'title' | 'why' | 'what'>; direction: string; folder: string; own: boolean }): string {
+export function featurePrompt(o: { idea: Pick<ChainIdea, 'title' | 'why' | 'what'>; direction: string; notes?: string[]; folder: string; own: boolean }): string {
   const { idea } = o
   return [
     idea.title,
     ...(idea.what ? [idea.what] : []),
     ...(idea.why ? [`Why: ${idea.why}`] : []),
     ...(o.direction ? [`What the user said about all of these features: "${o.direction}"`] : []),
+    ...(o.notes?.length ? [`What they've said since then, the newest last. Go by it where it's about this feature; the rest is for the ones after it:\n${quoted(o.notes)}`] : []),
     [
       'This is one of several features that are built one after another, each by its own task. Nobody may be around to answer, so decide the small things yourself.',
       '- Build this feature and nothing else.',

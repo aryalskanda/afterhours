@@ -115,7 +115,14 @@ describe('what the digest says', () => {
 
   test('a quiet day says so, and limits with no reading say that', () => {
     const d = buildDigest({ now: NOW, since: NOW - 24 * HOUR, finished: [], current: [], approvals: [], limits: {}, prs: [], prsNote: null, label })
-    expect(digestText(d, NOW)).toBe('📋 Today: nothing ran, nothing waits on you\nLimits left: no reading yet (it updates while a task runs)')
+    expect(digestText(d, NOW)).toBe('📋 Today: nothing ran, nothing waits on you\nLimits left: no reading yet')
+  })
+
+  test('a limit reset nobody has used is brought up every day', () => {
+    const resets = [{ kind: 'weekly', left: 1, until: 'Jan 5', untilAt: null }]
+    const d = buildDigest({ now: NOW, since: NOW - 24 * HOUR, finished: [], current: [], approvals: [], limits: { resets }, prs: [], prsNote: null, label })
+    expect(d.limits.resets).toEqual(resets)
+    expect(digestText(d, NOW)).toContain('\n🎟 Unused: 1 weekly limit reset (use it by Jan 5)')
   })
 })
 

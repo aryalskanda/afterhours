@@ -32,6 +32,14 @@ test('days older than two weeks go', () => {
   expect([existsSync(join(dir, '2026-09-20')), existsSync(join(dir, '2026-10-10'))]).toEqual([false, true])
 })
 
+test('older ones still in use stay, the rest of their day goes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cq-up-'))
+  mkdirSync(join(dir, '2026-09-20'))
+  for (const name of ['a.png', 'b.png']) writeFileSync(join(dir, '2026-09-20', name), 'x')
+  pruneUploads(dir, Date.UTC(2026, 9, 16), [join(dir, '2026-09-20', 'b.png'), '/elsewhere/a.png'])
+  expect([existsSync(join(dir, '2026-09-20', 'a.png')), existsSync(join(dir, '2026-09-20', 'b.png'))]).toEqual([false, true])
+})
+
 test('the first prompt names what was attached', () => {
   expect(withAttachments('Why does it crash?', ['/u/a.png'])).toBe('Why does it crash?\n\nAttached (read it):\n- /u/a.png')
   expect(withAttachments('x', null)).toBe('x')

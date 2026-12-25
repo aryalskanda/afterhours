@@ -96,7 +96,10 @@ document.addEventListener('visibilitychange', () => !document.hidden && render()
 setInterval(() => {
   if (document.hidden) return
   if (shown.part === 'task') followTask()
-  if (shown.part === 'settings') followSwitch()
+  if (shown.part === 'settings') {
+    followSwitch()
+    followUpdate()
+  }
 }, 2000)
 // "3m", "in 5m": they go on while nothing else changes.
 setInterval(() => !document.hidden && render(), 15_000)

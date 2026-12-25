@@ -6,8 +6,10 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { ensureDevTools, ensureTmux, hasDevTools, releaseAsset } from '../src/cli/install'
+import { ensureDevTools, ensureTmux, hasDevTools, updateByHand } from '../src/cli/install'
+import { releaseAsset } from '../src/daemon/release'
 import { readAdded } from '../src/shared/added'
+import { release } from './fakes'
 
 const repo = join(import.meta.dir, '..')
 const script = join(repo, 'install.sh')
@@ -18,24 +20,6 @@ const utf8 = mac ? 'en_US.UTF-8' : 'C.UTF-8'
 
 /** What answers for tmux in these tests' releases. */
 const TMUX = '#!/bin/sh\necho "tmux 3.8a"\n'
-const sha256 = (text: string) => new Bun.CryptoHasher('sha256').update(text).digest('hex')
-
-/** A local "release": its files, their checksums (or `sums` instead), and what was asked for. */
-function release(files: Record<string, string>, sums?: Record<string, string>) {
-  const asked: string[] = []
-  const list = Object.entries(files).map(([name, text]) => `${sums?.[name] ?? sha256(text)}  ${name}`)
-  const server = Bun.serve({
-    port: 0,
-    fetch(req) {
-      const name = new URL(req.url).pathname.slice(1)
-      asked.push(name)
-      if (name === 'SHA256SUMS') return new Response(list.join('\n') + '\n')
-      return files[name] === undefined ? new Response('not found', { status: 404 }) : new Response(files[name])
-    },
-  })
-  return { url: `http://127.0.0.1:${server.port}`, asked, stop: () => server.stop(true) }
-}
-
 describe('install.sh', () => {
   test('no variable is followed directly by a non-ASCII character (macOS sh reads it as part of the name)', () => {
     const bad = readFileSync(script, 'utf8')
@@ -589,5 +573,27 @@ describe('cq install gets what’s missing', () => {
       if (was === undefined) delete process.env.DEVELOPER_DIR
       else process.env.DEVELOPER_DIR = was
     }
+  })
+})
+
+describe('updating itself', () => {
+  const at = (installed: boolean, restarts: boolean, container = false) => () => ({ installed, restarts, container })
+
+  test('a release can, when it’s the one that’s installed and something starts it again', () => {
+    expect(updateByHand({ kind: 'release' }, at(true, true))).toBeNull()
+    // WSL without systemd, or another computer's leftovers: it would end and stay ended.
+    expect(updateByHand({ kind: 'release' }, at(true, false))).toEqual({ say: expect.stringContaining('then start it again'), run: expect.stringMatching(/ update$/) })
+    expect(updateByHand({ kind: 'release' }, at(false, true))?.run).toMatch(/ update$/)
+  })
+
+  test('the rest says what to do instead', () => {
+    const never = () => {
+      throw new Error('nothing to look at')
+    }
+    expect(updateByHand({ kind: 'homebrew', cq: '/opt/homebrew/bin/cq' }, never)?.run).toBe('brew upgrade afterhours')
+    expect(updateByHand({ kind: 'source', dir: '/code/afterhours' }, never)?.run).toContain('git pull')
+    expect(updateByHand({ kind: 'release' }, at(false, false, true))).toEqual({ say: expect.stringContaining('Get the new image'), run: null })
+    // Installed inside a container, it's updated like anywhere else that nothing starts it.
+    expect(updateByHand({ kind: 'release' }, at(true, false, true))?.run).toMatch(/ update$/)
   })
 })

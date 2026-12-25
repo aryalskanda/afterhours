@@ -1,6 +1,6 @@
 // The daemon's jobs, chats and notices as the plain data apps receive (packages/protocol).
 
-import type { ApprovalInfo, ChatInfo, JobInfo, LimitsInfo, Notice as WireNotice } from '@afterhours/protocol'
+import type { ApprovalInfo, ChainInfo, ChatInfo, JobInfo, LimitsInfo, Notice as WireNotice } from '@afterhours/protocol'
 import type { Config } from '../../shared/config'
 import type { Approval, Job, LimitState } from '../../shared/types'
 import type { Chat } from '../chats'
@@ -113,8 +113,18 @@ export function limitsInfo(l: LimitState): LimitsInfo {
     blockedUntil: l.blockedUntil ?? null,
     updatedAt: l.updatedAt,
     ...(l.models && Object.keys(l.models).length ? { models: l.models } : {}),
+    ...(l.resets?.length ? { resets: l.resets } : {}),
   }
 }
+
+/** A chain reaction for the live state, which goes out on every change: its longest words only begin there. */
+export function chainInfo(c: ChainInfo): ChainInfo {
+  const short = (s: string) => (s.length > STATE_WORDS ? `${s.slice(0, STATE_WORDS - 1)}…` : s)
+  return { ...c, direction: short(c.direction), ...(c.notes ? { notes: c.notes.map(n => ({ ...n, text: short(n.text) })) } : {}) }
+}
+
+/** What older apps, which take the state's words for all of them, let you write. */
+const STATE_WORDS = 2000
 
 export function wireNotice(n: Notice, o: { screens?: boolean } = {}): WireNotice {
   switch (n.type) {
@@ -136,9 +146,14 @@ export function wireNotice(n: Notice, o: { screens?: boolean } = {}): WireNotice
       return { type: n.type }
     case 'digest':
       return { type: n.type, digest: n.digest }
+    case 'update':
+      return { type: n.type, from: n.from, to: n.to, notes: n.notes, error: n.error }
+    case 'limit_reset':
+    case 'reset_offer':
+      return { ...n }
     case 'chain': {
       // Every event is kept for apps that were away: what to build is in the live state, not in each one.
-      const chain = { ...n.chain, ideas: n.chain.ideas.map(i => ({ ...i, what: '' })) }
+      const chain = { ...chainInfo(n.chain), ideas: n.chain.ideas.map(i => ({ ...i, what: '' })) }
       return { type: n.type, event: n.event, chain, last: n.last && { ...n.last, what: '' }, waited: n.waited }
     }
     default:

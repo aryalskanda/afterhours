@@ -90,7 +90,7 @@ Use **PowerShell** or **Windows Terminal**:
 
 ## Updating, starting over and uninstalling
 
-- **Update:** `cq update`. The running `cq.exe` can't be overwritten, so the old one is moved aside and deleted later. The background service restarts into the new version by itself, and running tasks keep going.
+- **Update:** tap **Update now** in the bot, or turn on **Auto-update** in its **Settings** ([more](../README.md#updating-starting-over-and-uninstalling)). At the PC, `cq update` does the same. The running `cq.exe` can't be overwritten, so the old one is moved aside and deleted later. The background service restarts into the new version by itself, and running tasks keep going.
 - **Start over:** `cq reset`, for a setup that's broken, or just a clean start. It ends the tasks, clears the queue, the history and the settings, and runs `cq setup` again. A copy is saved first, in `%USERPROFILE%\.afterhours\backups`, and you can keep your Telegram bot.
 - **Stop it:** `cq uninstall`. It stops Afterhours and removes it from the startup apps and your Path. Your queue and settings stay in `%USERPROFILE%\.afterhours`, for when you install it again.
 - **Remove everything:** `cq uninstall --all`. It lists all that Afterhours left on this PC: the startup app, `cq` on your Path, the terminals its tasks run in, and `%USERPROFILE%\.afterhours`. It shows which tasks end and which branches you haven't merged, and removes it all once you say yes. The running `cq.exe` can't delete itself, so it's moved to your temp folder and deleted from there a moment later. Then it asks, one by one, whether Git for Windows and Claude Code go too, if the installer added them.

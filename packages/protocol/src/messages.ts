@@ -8,6 +8,8 @@ export const PROTOCOL = 1
 const PeerId = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 const RequestId = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/)
 const Text = (max: number) => z.string().max(max)
+/** The longest a chain reaction's words get: a few pages, dictated ones too. */
+export const MAX_WORDS = 20_000
 
 export const Role = z.enum(['owner', 'operator', 'viewer'])
 export type Role = z.infer<typeof Role>
@@ -218,6 +220,18 @@ const TerminalPrompt = z.object({
 export type TerminalPrompt = z.infer<typeof TerminalPrompt>
 
 const LimitWindow = z.object({ usedPct: z.number().nullable(), resetsAt: z.number().nullable() })
+
+/** A limit reset the account can still use, on claude.ai or in the Claude app (Settings → Usage). */
+export const HeldReset = z.object({
+  /** "weekly", "5-hour" or a model's name; "" when Claude Code doesn't say. */
+  kind: z.string(),
+  left: z.number().int(),
+  /** Until when: as Claude Code writes it ("Jan 5"), and as a time where that can be read. */
+  until: z.string().nullable(),
+  untilAt: z.number().nullable(),
+})
+export type HeldReset = z.infer<typeof HeldReset>
+
 export const LimitsInfo = z.object({
   fiveHour: LimitWindow.optional(),
   sevenDay: LimitWindow.optional(),
@@ -226,6 +240,8 @@ export const LimitsInfo = z.object({
   updatedAt: z.number().optional(),
   /** Models at their own limit (family, as in "fable" → when it resets); tasks use another model meanwhile. */
   models: z.record(z.string(), z.number()).optional(),
+  /** Limit resets nobody has used yet, where Claude Code has named any. */
+  resets: z.array(HeldReset).optional(),
 })
 export type LimitsInfo = z.infer<typeof LimitsInfo>
 
@@ -303,7 +319,8 @@ export const Digest = z.object({
   waiting: z.array(DigestTask),
   prs: z.array(DigestPr),
   done: z.array(DigestTask),
-  limits: z.object({ fiveHour: LimitLeft, sevenDay: LimitLeft }),
+  /** `resets`: limit resets nobody has used, where Claude Code has named any. */
+  limits: z.object({ fiveHour: LimitLeft, sevenDay: LimitLeft, resets: z.array(HeldReset).optional() }),
   /** Why open pull requests couldn't be listed (no gh, say); null when they were. */
   prsNote: z.string().nullable(),
 })
@@ -372,8 +389,15 @@ export const ChainInfo = z.object({
   kind: ChainKind,
   folder: z.string(),
   focus: ChainFocus,
-  /** What to look for, in the user's own words; empty for none. */
+  /** What to look for, in the user's own words; empty for none. The live state has its beginning, `chains` all of it. */
   direction: z.string(),
+  /**
+   * What the user has said since it started, for what comes next, the newest last. `used`: a list of
+   * ideas has taken it in. Missing from older machines.
+   */
+  notes: z.array(z.object({ text: z.string(), at: z.number(), used: z.boolean() })).optional(),
+  /** The names of the files it goes by, if it was given any. */
+  attachments: z.array(z.string()).optional(),
   stage: z.enum(['finding', 'asking', 'building', 'ended']),
   /** It stops once the feature being built is done. */
   stopping: z.boolean(),
@@ -419,6 +443,8 @@ export const ChainSettings = z.object({
   features: ChainModel,
   /** At most this many ideas a round; 0: as many as it finds worth it. */
   count: z.number().int().min(0).max(12),
+  /** An uncontrolled one ends once only this much of the weekly limit is left, in percent; 0: it goes on. Missing from older machines. */
+  keepWeekly: z.number().int().min(0).max(95).optional(),
 })
 export type ChainSettings = z.infer<typeof ChainSettings>
 
@@ -446,6 +472,22 @@ export const Notice = z.discriminatedUnion('type', [
   z.object({ type: z.literal('prompt_default'), job: JobInfo, title: z.string(), picked: z.string() }),
   z.object({ type: z.literal('trust'), job: JobInfo, code: z.string() }),
   z.object({ type: z.literal('limit'), job: JobInfo, at: z.number().nullable(), window: z.string().optional() }),
+  /**
+   * A usage limit started over: the weekly one when it was due, or any before its time (`early`: a
+   * limit reset was used). `left`: how much of the week is there now, in percent. The tasks `jobs`
+   * and `chats` other chats waited for it, and go on.
+   */
+  z.object({
+    type: z.literal('limit_reset'),
+    window: z.enum(['five_hour', 'seven_day']),
+    early: z.boolean(),
+    left: z.number().nullable(),
+    resetsAt: z.number().nullable(),
+    jobs: z.array(z.number().int()),
+    chats: z.number().int(),
+  }),
+  /** The account has limit resets nobody has used. `last`: they're gone within a day. */
+  z.object({ type: z.literal('reset_offer'), resets: z.array(HeldReset), last: z.boolean() }),
   z.object({ type: z.literal('resumed'), job: JobInfo, how: z.enum(['claude', 'afterhours', 'you']) }),
   /** Its model (`from`) hit its own limit, so it carries on with `to`; `until` = when that model resets. */
   z.object({ type: z.literal('model_switched'), job: JobInfo, from: z.string(), to: z.string(), until: z.number().nullable() }),
@@ -496,6 +538,11 @@ export const Notice = z.discriminatedUnion('type', [
   z.object({ type: z.literal('chain'), event: z.enum(['ideas', 'step', 'ended']), chain: ChainInfo, last: ChainIdea.nullable(), waited: z.boolean() }),
   /** The Mac is going to sleep, after quitting `quit`; `failed`: it was meant to and couldn't, and why. */
   z.object({ type: z.literal('sleeping'), by: z.string().nullable(), quit: z.array(z.string()), failed: z.string().optional() }),
+  /**
+   * The machine is done updating: `to` runs now, and `notes` (Markdown) says what's new in it. Or it didn't go
+   * in: `error` says why, and `from` goes on.
+   */
+  z.object({ type: z.literal('update'), from: z.string(), to: z.string(), notes: z.string().nullable(), error: z.string().nullable() }),
   /** The machine moves to another relay: save its address (as with the snapshot's `relay`) and follow. */
   z.object({ type: z.literal('relay'), url: z.string().max(2048) }),
   /** A pending approval was answered (from any app, Telegram or the terminal), or expired. */
@@ -665,7 +712,15 @@ export const Request = z.discriminatedUnion('type', [
   /** The machine's chain reactions, the newest first, with their earlier rounds (data: { chains: ChainInfo[] }). */
   withId({ type: z.literal('chains') }),
   /** Starts a chain reaction in a folder (data: { chain: ChainInfo }). One at a time in a folder. */
-  withId({ type: z.literal('chain.start'), folder: z.string().max(4096), kind: ChainKind, focus: ChainFocus.optional(), direction: Text(2000).optional() }),
+  withId({
+    type: z.literal('chain.start'),
+    folder: z.string().max(4096),
+    kind: ChainKind,
+    focus: ChainFocus.optional(),
+    direction: Text(MAX_WORDS).optional(),
+    /** Files uploaded for it (the paths `upload` gave back): every task of it is told to read them. */
+    attachments: z.array(z.string().max(4096)).max(10).optional(),
+  }),
   /**
    * What to build of this round's list (data: { chain: ChainInfo }). `pick`: these `ideas`, and
    * the others are left out; `all`: every one; `go`: number `n` as soon as it can; `skip`: `n` is
@@ -679,8 +734,21 @@ export const Request = z.discriminatedUnion('type', [
     ideas: z.array(z.number().int()).max(12).optional(),
     n: z.number().int().optional(),
   }),
-  /** Another focus or direction for a running chain, from its next list on (data: { chain: ChainInfo }). */
-  withId({ type: z.literal('chain.direct'), chain: z.number().int(), focus: ChainFocus.optional(), direction: Text(2000).optional() }),
+  /**
+   * Another focus or direction for a running chain, from its next list on (data: { chain: ChainInfo }).
+   * `note`: something to keep in mind besides, without changing either; a controlled one looks for
+   * another list with it, after this one. `unnote`: the note given at this time is taken back.
+   */
+  withId({
+    type: z.literal('chain.direct'),
+    chain: z.number().int(),
+    focus: ChainFocus.optional(),
+    direction: Text(MAX_WORDS).optional(),
+    note: Text(MAX_WORDS).optional(),
+    unnote: z.number().optional(),
+    /** Files uploaded with the note. */
+    attachments: z.array(z.string().max(4096)).max(10).optional(),
+  }),
   /** Stops a chain: once the feature being built is done, or `now`, which drops its unfinished changes (data: { chain: ChainInfo }). */
   withId({ type: z.literal('chain.stop'), chain: z.number().int(), now: z.boolean() }),
   /** Owners: what every chain reaction on the machine goes by (what's left out stays). */
@@ -692,6 +760,7 @@ export const Request = z.discriminatedUnion('type', [
     ideas: ChainModel.partial().optional(),
     features: ChainModel.partial().optional(),
     count: ChainSettings.shape.count.optional(),
+    keepWeekly: ChainSettings.shape.keepWeekly,
   }),
   /** Today's digest, built now (data: Digest). */
   withId({ type: z.literal('digest') }),
@@ -741,6 +810,12 @@ export const Request = z.discriminatedUnion('type', [
   withId({ type: z.literal('health') }),
   /** Owners: restart the engine (its service starts it again). */
   withId({ type: z.literal('restart') }),
+  /**
+   * Owners: the engine's version and a newer one (feature `update`; the result's data: UpdateInfo). `install`
+   * puts the newest release in. It answers once that has begun; then the engine restarts, tasks keep going,
+   * and an `update` notice says how it went. `auto` (`on`): by itself, when nothing runs or waits.
+   */
+  withId({ type: z.literal('update'), action: z.enum(['status', 'install', 'auto']), on: z.boolean().optional() }),
   /** Claude Code on the machine: the account (owners), its MCP servers by name, and a folder's CLAUDE.md. */
   withId({ type: z.literal('claude'), folder: z.string().max(4096).optional() }),
   /** Replaces a folder's CLAUDE.md. */
@@ -858,6 +933,22 @@ export const AccountInfo = z.object({
   }),
 })
 export type AccountInfo = z.infer<typeof AccountInfo>
+
+/** The answer to an `update` request. */
+export const UpdateInfo = z.object({
+  /** The version that runs. */
+  version: z.string(),
+  /** A newer one, as far as the machine knows: it looks a few times a day, and with `install`. */
+  latest: z.string().nullable(),
+  /** `failed`: the last try didn't go in, and `error` says why. */
+  stage: z.enum(['idle', 'installing', 'restarting', 'failed']),
+  error: z.string().nullable(),
+  /** This machine can't update itself (Homebrew, built from the code, a container): what to do at it instead, and the command for that. */
+  byHand: z.object({ say: z.string(), run: z.string().nullable() }).nullable(),
+  /** It updates by itself, when nothing runs or waits. */
+  auto: z.boolean(),
+})
+export type UpdateInfo = z.infer<typeof UpdateInfo>
 
 export const Defaults = z.object({
   plan: z.boolean(),

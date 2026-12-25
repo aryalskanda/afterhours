@@ -3,12 +3,12 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Health } from '../daemon/main'
-import { updateCommand, updateNews } from '../daemon/updates'
+import { updateNews } from '../daemon/updates'
 import { isTrusted } from '../daemon/sessions'
 import { BRAND } from '../shared/brand'
 import { findHost } from '../daemon/winterm'
 import { codeRoots, DEFAULT_CONFIG, findClaude, findExecutable, findGitBash, loadConfig, paths, readToken, type Config } from '../shared/config'
-import { selfCommand, VERSION } from '../shared/self'
+import { VERSION } from '../shared/self'
 import { installHint, isMac, isWindows, MIN_WINDOWS_BUILD, osLabel, packageLine, windowsBuild } from '../platform/os'
 import { powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
 import { wifiSystem } from '../platform/network'
@@ -193,8 +193,7 @@ export async function checks(o: { health?: Health | null } = {}): Promise<Check[
   }
 
   const news = updateNews(VERSION)
-  const update = updateCommand(selfCommand())
-  if (news && update) warn(news, { hint: `. Run: ${update}`, fix: [{ run: updateLine() }] })
+  if (news) warn(news, { hint: `. Run: ${updateLine()}`, fix: [{ run: updateLine() }] })
 
   const wifi = wifiSystem()
   if (readable && wifi && (await wifi.device())) info(`Wi-Fi: ${config.network.reconnect ? 'reconnected by itself when it drops' : 'left alone when it drops (cq network reconnect on)'}`)

@@ -7,10 +7,10 @@ import { updateNotice } from '../daemon/updates'
 import { findHost, runTermHost } from '../daemon/winterm'
 import { BRAND } from '../shared/brand'
 import { CQ_HOME, expandHome, findExecutable, loadConfig, paths, readToken, saveConfig, TMUX_SESSION, TMUX_SOCKET } from '../shared/config'
-import { selfCommand, VERSION } from '../shared/self'
+import { VERSION } from '../shared/self'
 import type { LaunchSpec } from '../shared/types'
 import { doctor, report } from './doctor'
-import { install, nextSteps, uninstall, update } from './install'
+import { install, nextSteps, uninstall, update, updateLine } from './install'
 import { awakeCommand } from './awake'
 import { foldersCommand } from './folders'
 import { networkCommand } from './network'
@@ -198,7 +198,7 @@ async function tailWindows(path: string, lines: number, follow: boolean): Promis
 /** Just `cq`, at a terminal: the few things people do after setup, by number, so no command has to be remembered. */
 async function menu(): Promise<void> {
   console.log(`${BRAND.name} ${VERSION}\n`)
-  const news = updateNotice(selfCommand(), VERSION)
+  const news = updateNotice(updateLine(), VERSION)
   // Yellow, where the terminal does colors.
   if (news) console.log(`${process.stdout.isTTY && !process.env.NO_COLOR ? `\x1b[33m${news}\x1b[0m` : news}\n`)
   const items: [string, () => Promise<void> | void][] = [

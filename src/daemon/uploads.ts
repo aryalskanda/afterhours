@@ -3,7 +3,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 
 /** Biggest upload, after base64 decoding. */
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -40,12 +40,16 @@ export function isUpload(dir: string, path: string): boolean {
   }
 }
 
-/** Removes the days of uploads older than 14 days. */
-export function pruneUploads(dir: string, now: number): void {
+/** Removes the days of uploads older than 14 days, but for the files still in use (`keep`: a chain reaction can run for weeks). */
+export function pruneUploads(dir: string, now: number, keep: string[] = []): void {
   if (!existsSync(dir)) return
   for (const day of readdirSync(dir)) {
     const t = Date.parse(`${day}T00:00:00Z`)
-    if (Number.isFinite(t) && now - t > KEEP_MS) rmSync(join(dir, day), { recursive: true, force: true })
+    if (!Number.isFinite(t) || now - t <= KEEP_MS) continue
+    const folder = join(dir, day)
+    const kept = keep.filter(k => dirname(resolve(k)) === resolve(folder)).map(k => basename(k))
+    if (kept.length === 0) rmSync(folder, { recursive: true, force: true })
+    else for (const name of readdirSync(folder)) if (!kept.includes(name)) rmSync(join(folder, name), { recursive: true, force: true })
   }
 }
 

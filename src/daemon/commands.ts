@@ -7,10 +7,11 @@ import { expandHome, type Config } from '../shared/config'
 import type { Approval, Effort, ExecMode, JobSpec, SessionPolicy } from '../shared/types'
 import type { ChainFocus, ChainKind } from '@afterhours/protocol'
 import type { Chains } from './chains'
+import type { Usage } from './usage'
 import { chainStatus } from './chain-text'
 import { chatState, type ChatSource } from './chats'
 import { duration, excerpt, jobLine, oneLine, projectLabel, taskTitle } from './format'
-import { formatClock } from './limits'
+import { formatClock, heldText, RESET_URL } from './limits'
 import { offeredModels } from './models'
 import type { PowerControl } from './power'
 import type { Runner } from './runner'
@@ -34,6 +35,8 @@ export interface CommandContext {
   mac?: PowerControl | null
   /** Features found, picked and built one after another. */
   chains?: Chains
+  /** Asks Claude Code what's used, for a status that's true now. */
+  usage?: Pick<Usage, 'fresh'>
 }
 
 const EFFORTS: Record<string, Effort> = {
@@ -247,6 +250,7 @@ pause · go · stop · skip · kill [#] (ends it now, and what it started) · rm
   with several running, name the task: stop #14 · say #14 <text> · peek #14
 chain myapp: <what to look for> (finds features, asks which to build, builds them one after another) · chain forever myapp ui: … (goes on until you stop it)
   chain · chain pick 1 3 · chain all · chain go · chain skip · chain more · chain stop [now]
+  chain steer <words> (kept in mind for the next ideas, while it goes on)
 parallel [1-3] (how many tasks may run at once: another starts beside the running ones only in another folder, on its own branch, or when it only answers)
 hold <#> (keeps its place, doesn't start) · release <#> · clear (empties the queue)
 say <text> · keys <keys> (e.g. keys 1, keys Enter) · fork · take
@@ -302,12 +306,13 @@ async function chain(rest: string, ctx: CommandContext): Promise<string> {
   const usage = 'Start one with chain <project>: <what to look for>. chain forever <project>: … goes on until you stop it.'
   if (!rest) return running.length > 0 ? running.map(c => `${running.length > 1 ? `Chain ${c.id}\n` : ''}${chainStatus(c, config.aliases, ctx.now())}`).join('\n\n') : `No chain reaction is under way. ${usage}`
 
-  const said = /^(?:#?(\d+)\s+)?(pick|all|go|skip|more|stop)\b\s*(.*)$/i.exec(rest)
+  const said = /^(?:#?(\d+)\s+)?(pick|all|go|skip|more|stop|steer)\b\s*([\s\S]*)$/i.exec(rest)
   if (said) {
     const c = said[1] ? chains.get(Number(said[1])) : running[0]
     if (!c) return said[1] ? `No chain reaction ${said[1]}.` : 'No chain reaction is under way.'
     if (!said[1] && running.length > 1) return `Several are under way: say which, e.g. chain ${c.id} ${said[2]}. (${running.map(x => `${x.id}: ${projectLabel(x.folder, config.aliases)}`).join(', ')})`
-    const what = said[2]!.toLowerCase() as 'pick' | 'all' | 'go' | 'skip' | 'more' | 'stop'
+    const what = said[2]!.toLowerCase() as 'pick' | 'all' | 'go' | 'skip' | 'more' | 'stop' | 'steer'
+    if (what === 'steer') return (await chains.direct(c.id, { note: said[3]! })).text
     if (what === 'stop') return (await chains.stop(c.id, { now: said[3]!.toLowerCase() === 'now' })).text
     const numbers = (said[3]!.match(/\d+/g) ?? []).map(Number)
     const n = numbers[0] ?? c.ask?.n ?? c.ideas.find(i => i.state === 'idea' || i.state === 'picked')?.n
@@ -410,10 +415,12 @@ function limitsText(ctx: CommandContext): string[] {
   if (limits.updatedAt && out.length > 0 && now - limits.updatedAt > 30 * 60_000) {
     out.push(`(as of ${duration(now - limits.updatedAt)} ago)`)
   }
+  if (limits.resets?.length) out.push(`Unused: ${heldText(limits.resets)} · ${RESET_URL}`)
   return out
 }
 
-function status(ctx: CommandContext): string {
+async function status(ctx: CommandContext): Promise<string> {
+  await ctx.usage?.fresh()
   const config = ctx.config()
   const now = ctx.now()
   const lines: string[] = []

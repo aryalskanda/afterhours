@@ -15,7 +15,7 @@ import { TelegramError, type BotApi, type InlineKeyboard, type Markup, type Menu
 import { COMMANDS, TelegramBridge, type TelegramOptions } from '../src/telegram/bot'
 import { Chains } from '../src/daemon/chains'
 import { Playbooks } from '../src/daemon/playbooks'
-import type { Digest } from '@afterhours/protocol'
+import type { Digest, UpdateInfo } from '@afterhours/protocol'
 import { KEYS } from '../src/telegram/ui'
 import type { Job } from '../src/shared/types'
 import type { SwitchState } from '../src/daemon/account'
@@ -123,7 +123,7 @@ function choice(view: { html: string; keyboard: InlineKeyboard }, text: string |
   throw new Error(`no numbered choice ${text} in ${JSON.stringify(lines)}`)
 }
 
-function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean; chains?: boolean } = {}) {
+function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean; chains?: boolean; updates?: TelegramOptions['updates']; usage?: TelegramOptions['usage'] } = {}) {
   let now = Date.UTC(2026, 9, 14, 9, 0)
   const root = makeTree()
   const home = mkdtempSync(join(tmpdir(), 'cq-tg-'))
@@ -203,6 +203,8 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
     wifi: o.wifi,
     account: o.account,
     digest: o.digest,
+    updates: o.updates,
+    usage: o.usage,
     logPath: o.logPath,
     playbooks: o.playbooks ? new Playbooks({ store, runner, now: () => now, log: () => {}, isolate: () => false }) : undefined,
     git: o.git,
@@ -221,12 +223,12 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
   })
   let updateId = 1
   const from = (id: number) => ({ id, is_bot: false, first_name: id === OWNER ? 'Skanda' : 'Mallory', username: id === OWNER ? 'skanda' : 'mallory' })
-  const say = (text: string, user = OWNER) =>
-    bridge.handle({ update_id: updateId++, message: { message_id: updateId, from: from(user), chat: { id: user, type: 'private' }, date: 0, text } } as TgUpdate)
-  /** A photo or file from you, with an optional caption. */
-  const sendFile = (id: string, name: string, bytes: string | Uint8Array, caption?: string, album?: string) => {
+  const say = (text: string, user = OWNER, to?: number) =>
+    bridge.handle({ update_id: updateId++, message: { message_id: updateId, from: from(user), chat: { id: user, type: 'private' }, date: 0, text, ...(to ? { reply_to_message: { message_id: to } } : {}) } } as TgUpdate)
+  /** A photo or file from you, with an optional caption, perhaps as a reply to a message. */
+  const sendFile = (id: string, name: string, bytes: string | Uint8Array, caption?: string, album?: string, to?: number) => {
     api.files.set(id, { name, bytes: typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes })
-    return bridge.handle({ update_id: updateId++, message: { message_id: updateId, from: from(OWNER), chat: { id: OWNER, type: 'private' }, date: 0, document: { file_id: id, file_name: name }, ...(caption ? { caption } : {}), ...(album ? { media_group_id: album } : {}) } } as TgUpdate)
+    return bridge.handle({ update_id: updateId++, message: { message_id: updateId, from: from(OWNER), chat: { id: OWNER, type: 'private' }, date: 0, document: { file_id: id, file_name: name }, ...(caption ? { caption } : {}), ...(album ? { media_group_id: album } : {}), ...(to ? { reply_to_message: { message_id: to } } : {}) } } as TgUpdate)
   }
   const tap = (data: string, messageId: number, user = OWNER) =>
     bridge.handle({
@@ -248,6 +250,8 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
     chains: chains!,
     config: () => config,
     say,
+    /** You reply to one of the bot's messages. */
+    reply: (to: number, text: string) => say(text, OWNER, to),
     sendFile,
     tap,
     now: () => now,
@@ -257,7 +261,7 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
 
 type Harness = ReturnType<typeof setup>
 
-async function paired(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean; chains?: boolean } = {}): Promise<Harness> {
+async function paired(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean; chains?: boolean; updates?: TelegramOptions['updates']; usage?: TelegramOptions['usage'] } = {}): Promise<Harness> {
   const h = setup(o)
   await h.bridge.start()
   await h.say(`/start ${h.bridge.status().pairCode}`)
@@ -352,17 +356,109 @@ describe('pairing', () => {
 })
 
 describe('updates', () => {
-  test('a newer release is told to the owner, with what to run; before pairing there is nobody to tell', async () => {
+  const brew = { say: 'It came with Homebrew. On the computer, run:', run: 'brew upgrade afterhours' }
+  /** A computer with 0.7.0, where 0.8.0 is out: what it's asked for, and what it answers. */
+  function computer(o: Partial<UpdateInfo> = {}) {
+    const info: UpdateInfo = { version: '0.7.0', latest: '0.8.0', stage: 'idle', error: null, byHand: null, auto: false, ...o }
+    const t = { info, installs: 0, answer: { ok: true, text: 'Updating to 0.8.0. A message follows when it’s done.' } }
+    const updates: TelegramOptions['updates'] = {
+      info: () => t.info,
+      install: async () => {
+        t.installs++
+        if (t.answer.ok) t.info = { ...t.info, stage: 'installing' }
+        return t.answer
+      },
+      setAuto: on => {
+        t.info = { ...t.info, auto: on }
+        return { ok: true, text: on ? 'On.' : 'Off.' }
+      },
+    }
+    return { t, updates }
+  }
+
+  test('a newer release is told to the owner, with Update now or what to run; before pairing there is nobody to tell', async () => {
     const h = setup()
-    expect(await h.bridge.updateAvailable('0.7.0', '0.6.0', 'cq update')).toBe(false)
+    expect(await h.bridge.updateAvailable('0.8.0', '0.7.0', null)).toBe(false)
     const p = await paired()
     const before = p.api.sent.length
-    expect(await p.bridge.updateAvailable('0.7.0', '0.6.0', 'brew upgrade afterhours')).toBe(true)
+    expect(await p.bridge.updateAvailable('0.8.0', '0.7.0', brew)).toBe(true)
     expect(p.api.sent).toHaveLength(before + 1)
     const last = p.api.last()
-    expect(p.api.view(last.id).html).toContain('is out</b> (this computer has 0.6.0)')
+    expect(p.api.view(last.id).html).toContain('is out</b> (this computer has 0.7.0)')
     expect(p.api.view(last.id).html).toContain('<code>brew upgrade afterhours</code>')
+    expect(labels(p, last.id)).toEqual([])
     expect(last.silent).toBe(true)
+  })
+
+  test('Update now on that message: it says so there and the button goes; a stranger’s tap does nothing', async () => {
+    const c = computer()
+    const h = await paired({ updates: c.updates })
+    await h.bridge.updateAvailable('0.8.0', '0.7.0', null)
+    const id = h.api.last().id
+    await h.tap('g:up', id, STRANGER)
+    expect(c.t.installs).toBe(0)
+    // GitHub doesn't answer: the button stays, to try again.
+    c.t.answer = { ok: false, text: 'Couldn’t look for a new version: GitHub answered 503.' }
+    await press(h, id, 'Update now')
+    expect(h.api.answers.at(-1)!.text).toBe('Couldn’t look for a new version: GitHub answered 503.')
+    expect(labels(h, id)).toEqual(['Update now'])
+    c.t.answer = { ok: true, text: 'Updating to 0.8.0. A message follows when it’s done.' }
+    await press(h, id, 'Update now')
+    expect(c.t.installs).toBe(2)
+    expect(h.api.view(id).html).toEndWith('<b>Updating to 0.8.0. A message follows when it’s done.</b>')
+    expect(h.api.view(id).html).toContain('Afterhours 0.8.0 is out')
+    expect(labels(h, id)).toEqual([])
+  })
+
+  test('how it went: what’s new, or why not, with Try again', async () => {
+    const c = computer()
+    const h = await paired({ updates: c.updates })
+    await h.bridge.notify({ type: 'update', from: '0.7.0', to: '0.8.0', notes: '* Faster & **safer**\n* A new bot', error: null })
+    expect(h.api.last()).toMatchObject({ html: '<b>Updated to Afterhours 0.8.0</b> (from 0.7.0). What’s new:\n\n• Faster &amp; <b>safer</b>\n• A new bot', silent: true })
+    await h.bridge.notify({ type: 'update', from: '0.7.0', to: '0.8.0', notes: null, error: null })
+    expect(h.api.last().html).toBe('<b>Updated to Afterhours 0.8.0</b> (from 0.7.0).')
+    await h.bridge.notify({ type: 'update', from: '0.7.0', to: '0.8.0', notes: null, error: "the new version doesn't run on this computer (<no>)" })
+    const id = h.api.last().id
+    expect(h.api.last().html).toBe("<b>Not updated to Afterhours 0.8.0</b>: the new version doesn't run on this computer (&lt;no&gt;).\nThis computer goes on with 0.7.0.")
+    await press(h, id, 'Try again')
+    expect(c.t.installs).toBe(1)
+    expect(labels(h, id)).toEqual([])
+  })
+
+  test('Settings: the version, Update now, and updating by itself on and off', async () => {
+    const c = computer()
+    const h = await paired({ updates: c.updates })
+    await h.say('/settings')
+    const id = h.api.last().id
+    expect(h.api.view(id).html).toContain('Version: <b>0.7.0</b>, and <b>0.8.0</b> is out.')
+    expect(labels(h, id).slice(-2)).toEqual(['Update now', 'Auto-update: off'])
+    await press(h, id, 'Auto-update: off')
+    expect(c.t.info.auto).toBe(true)
+    expect(labels(h, id).slice(-2)).toEqual(['Update now', 'Auto-update: on'])
+    expect(h.api.view(id).html).toContain('A new one goes in by itself, when nothing runs or waits.')
+    await press(h, id, 'Auto-update: on')
+    expect(c.t.info.auto).toBe(false)
+    // The settings stay, and say that it's under way.
+    await press(h, id, 'Update now')
+    expect(c.t.installs).toBe(1)
+    expect(h.api.view(id).html).toContain('Version: <b>0.7.0</b>, updating to 0.8.0 now.')
+    expect(h.api.answers.at(-1)!.text).toBe('Updating to 0.8.0. A message follows when it’s done.')
+    expect(labels(h, id).slice(-2)).toEqual(['Update now', 'Auto-update: off'])
+    // It didn't go in: said here as well, for a try nobody asked for.
+    c.t.info = { ...c.t.info, stage: 'failed', error: 'the connection to GitHub failed' }
+    await h.say('/settings')
+    expect(h.api.last().html).toContain('<b>0.8.0</b> is out. It didn’t go in: the connection to GitHub failed.')
+  })
+
+  test('Settings where it can’t update itself: no buttons for it, and what to run once there’s something newer', async () => {
+    const h = await paired({ updates: computer({ byHand: brew }).updates })
+    await h.say('/settings')
+    expect(h.api.last().html).toContain('<b>0.8.0</b> is out. It came with Homebrew. On the computer, run:\n<code>brew upgrade afterhours</code>')
+    expect(labels(h, h.api.last().id).at(-1)).toBe('Chain reactions')
+    const upToDate = await paired({ updates: computer({ byHand: brew, latest: null }).updates })
+    await upToDate.say('/settings')
+    expect(upToDate.api.last().html).toContain('Version: <b>0.7.0</b>.\n')
+    expect(upToDate.api.last().html).not.toContain('Homebrew')
   })
 })
 
@@ -2324,7 +2420,7 @@ describe('chain reactions', () => {
     expect(c).toMatchObject({ kind: 'uncontrolled', focus: 'ui', direction: 'calmer <colours>', stage: 'finding' })
     expect(c.folder).toEndWith('beta')
     expect(h.api.view(card).html).toContain(`#${c.job} looks for ideas (ui).`)
-    expect(labels(h, card)).toEqual(['What to look for', 'Stop'])
+    expect(labels(h, card)).toEqual(['Steer', 'What to look for', 'Stop'])
     // /chain shows the one under way; only that message has buttons from here on.
     await h.say('/chain')
     expect(h.api.last().html).toContain('uncontrolled chain reaction')
@@ -2344,7 +2440,7 @@ describe('chain reactions', () => {
     expect(html).toContain('<b>1.</b> <b>Dark mode</b>\nDark mode &lt;helps&gt;\n<blockquote expandable>Build Dark mode</blockquote>')
     expect(html).toContain('Without an answer they’re all built at')
     expect(h.api.last().silent).toBeFalsy()
-    expect(labels(h, ask)).toEqual(['1', '2', '3', 'Start all', 'Start the picked', 'Other ideas', 'Stop'])
+    expect(labels(h, ask)).toEqual(['1', '2', '3', 'Start all', 'Start the picked', 'Other ideas', 'Steer', 'Stop'])
     await press(h, ask, 'Start the picked')
     expect(h.api.answers.at(-1)!.text).toBe('Tap the numbers you want first.')
     await press(h, ask, '3')
@@ -2385,7 +2481,7 @@ describe('chain reactions', () => {
     await h.chains.answer(1, { round: 1, answer: 'pick', ideas: [2] })
     await h.bridge.tick()
     expect(h.api.view(ask).html).toContain('<b>Now:</b> 2. Search')
-    expect(labels(h, ask)).toEqual(['Stop'])
+    expect(labels(h, ask)).toEqual(['Steer', 'Stop'])
     const edits = h.api.edits.length
     await h.bridge.tick()
     expect(h.api.edits).toHaveLength(edits)
@@ -2413,7 +2509,7 @@ describe('chain reactions', () => {
     expect(msg.silent).toBe(false)
     expect(msg.html).toContain('No answer, so it goes ahead.\n<b>Now:</b> 1. Dark mode')
     expect(msg.html).toContain('<b>Next:</b> 2. Search\n<blockquote>Search &lt;helps&gt;</blockquote>\n<i>Without an answer it’s built too at')
-    expect(labels(h, msg.id)).toEqual(['Go ahead', 'Skip it', 'Pick from the list', 'What to look for', 'Stop'])
+    expect(labels(h, msg.id)).toEqual(['Go ahead', 'Skip it', 'Pick from the list', 'Steer', 'What to look for', 'Stop'])
     await press(h, msg.id, 'Skip it')
     expect(h.api.view(msg.id).html).toContain('<b>Next:</b> 3. Export')
     await press(h, msg.id, 'Go ahead')
@@ -2432,7 +2528,7 @@ describe('chain reactions', () => {
     await h.bridge.tick()
     expect(h.api.view(msg.id).html).toContain('Without an answer it’s built too after this one.')
     await press(h, msg.id, 'Pick from the list')
-    expect(labels(h, msg.id)).toEqual(['2', '3', 'Start all', 'Start the picked', 'Other ideas', 'Back', 'Stop'])
+    expect(labels(h, msg.id)).toEqual(['2', '3', 'Start all', 'Start the picked', 'Other ideas', 'Back', 'Steer', 'Stop'])
     await press(h, msg.id, '3')
     await press(h, msg.id, 'Start the picked (1)')
     expect(h.api.answers.at(-1)!.text).toBe('After this one: 3. Tags.')
@@ -2454,7 +2550,7 @@ describe('chain reactions', () => {
     await press(h, now, 'Stop')
     expect(h.api.view(now).html).toContain('Now drops what this one hasn’t finished; the ones before stay.')
     await press(h, now, 'Never mind')
-    expect(labels(h, now)).toEqual(['What to look for', 'Stop'])
+    expect(labels(h, now)).toEqual(['Steer', 'What to look for', 'Stop'])
     await press(h, now, 'Stop')
     await press(h, now, 'After this one')
     expect(h.api.answers.at(-1)!.text).toBe('It stops once 1. Dark mode is done.')
@@ -2499,7 +2595,7 @@ describe('chain reactions', () => {
     await press(h, id, 'Chain reactions')
     expect(h.api.view(id).html).toContain('Wait: <b>10 minutes</b> for your answer')
     expect(h.api.view(id).html).toContain('Features: <b>plan first</b>, and the plan is approved by itself. With your task defaults')
-    expect(labels(h, id)).toEqual(['Wait', 'Features', 'Ideas', 'New chain reaction', 'Back'])
+    expect(labels(h, id)).toEqual(['Wait', 'Features', 'Ideas', 'Weekly limit', 'New chain reaction', 'Back'])
     await press(h, id, 'Wait')
     expect(labels(h, id)).toContain('✓ 10 min')
     await press(h, id, 'Don’t wait')
@@ -2517,7 +2613,123 @@ describe('chain reactions', () => {
     await press(h, id, '5 at most')
     expect(h.config().chain).toMatchObject({ scout: 'auto', count: 5 })
     await press(h, id, 'Ideas')
-    expect(labels(h, id)).toEqual(['Wait', 'Features', 'Ideas', 'New chain reaction', 'Back'])
+    expect(labels(h, id)).toEqual(['Wait', 'Features', 'Ideas', 'Weekly limit', 'New chain reaction', 'Back'])
+  })
+
+  test('Settings → Chain reactions → Weekly limit: how much an uncontrolled one leaves, from the list or typed', async () => {
+    const h = await paired({ chains: true })
+    await h.tap('g:ch', 1)
+    let id = h.api.edits.at(-1)!.id
+    const html = () => h.api.view(id).html
+    expect(html()).toContain('Weekly limit: an uncontrolled one <b>goes on</b>, whatever is left of it.')
+    await press(h, id, 'Weekly limit')
+    expect(labels(h, id)).toEqual(expect.arrayContaining(['✓ Goes on', '5% left', '10% left', '20% left', '30% left', '50% left', 'Another number']))
+    await press(h, id, '20% left')
+    expect(h.config().chain.keepWeekly).toBe(20)
+    expect(html()).toContain('stops once <b>20%</b> of it is left, after the task at work then')
+    await press(h, id, 'Another number')
+    await h.say('lots')
+    expect(h.api.last().html).toContain('Send a number from 0 to 95')
+    await h.say('15%')
+    expect(h.config().chain.keepWeekly).toBe(15)
+    id = h.api.last().id
+    expect(labels(h, id)).toContain('✓ 15% left')
+    // Where one is started, it says so too.
+    await h.say('/chain')
+    await press(h, h.api.last().id, 'Uncontrolled')
+    expect(h.api.view(h.api.last().id).html).toContain('until you stop it or 15% of the weekly limit is left.')
+  })
+
+  test('Steer: what you say is kept for the next ideas; it shows until then, and can be taken back', async () => {
+    const h = await paired({ chains: true })
+    const ask = await asking(h, 'Uncontrolled', 'Dark mode', 'Search')
+    await press(h, ask, 'Start all')
+    await press(h, ask, 'Steer')
+    expect(h.api.last().html).toContain('What should it keep in mind for its next ideas?')
+    await h.say('More for <small> phones')
+    let now = h.api.last().id
+    expect(h.api.view(now).html).toContain('Noted, for the next list of ideas. One is left on this one.')
+    expect(h.api.view(now).html).toContain('💬 “More for &lt;small&gt; phones” <i>for the next ideas</i>')
+    expect(kb(h, ask)).toEqual([])
+    // A reply to its message does it too, and so does the command.
+    await h.reply(now, 'and offline')
+    now = h.api.last().id
+    await h.say('/chain steer and faster')
+    expect(h.api.last().html).toContain('💬 “and faster”')
+    now = h.api.last().id
+    expect(h.store.queued()).toHaveLength(1)
+    await press(h, now, 'What to look for')
+    expect(h.api.view(now).html).toContain('<b>Said since then</b>\n<b>1.</b> “More for &lt;small&gt; phones” <i>for the next ideas</i>\n<b>2.</b> “and offline”')
+    await h.tap(choice(h.api.view(now), 'and offline'), now)
+    expect(h.api.answers.at(-1)!.text).toBe('Taken back.')
+    expect(h.api.view(now).html).not.toContain('and offline')
+    await done(h)
+    await done(h)
+    const scout = h.store.getJob(h.chains.running()[0]!.job!)!
+    expect(scout.source).toBe('scout')
+    expect(scout.prompt).toContain('- "More for <small> phones"\n- "and faster"')
+    expect(h.api.last().html).not.toContain('💬')
+  })
+
+  test('a screenshot steers as well: after Steer, or as a reply, several at once included', async () => {
+    const h = await paired({ chains: true })
+    const ask = await asking(h, 'Controlled', 'Dark mode', 'Search')
+    await press(h, ask, 'Steer')
+    await h.sendFile('s1', 'look.png', 'png', 'More like this')
+    const now = h.api.last().id
+    expect(h.api.view(now).html).toContain('💬 “More like this”')
+    await h.sendFile('s2', 'a.png', '1', undefined, 'album-1', now)
+    await h.sendFile('s3', 'b.png', '2', undefined, 'album-1', now)
+    h.later.splice(0).forEach(run => run())
+    await Bun.sleep(0)
+    expect(h.chains.running()[0]).toMatchObject({ attachments: ['look.png', 'a.png', 'b.png'], notes: [{ text: 'More like this' }, { text: 'Look at the files I attached.' }] })
+    // No task card came of any of it.
+    expect(h.api.sent.some(m => m.html.includes('attached</b>'))).toBe(false)
+    await press(h, h.api.last().id, 'Start all')
+    expect(h.store.getJob(h.chains.running()[0]!.job!)!.attachments).toHaveLength(3)
+  })
+
+  test('screenshots go on the card of a new one while that’s the card you’re on, and start with it', async () => {
+    const h = await paired({ chains: true })
+    await h.say('/chain')
+    let card = h.api.last().id
+    expect(h.api.view(card).html).toContain('📎 <i>Send screenshots or files here to show what you mean.</i>')
+    await h.sendFile('s1', 'look.png', 'png', 'calmer, like this')
+    expect(h.api.deleted).toContain(card)
+    card = h.api.last().id
+    expect(h.api.view(card).html).toContain('in your words: “calmer, like this”')
+    expect(h.api.view(card).html).toContain('📎 <b>1 file</b> for it. Send more here, or remove it below.')
+    await h.sendFile('s2', 'more.png', 'png')
+    card = h.api.last().id
+    await press(h, card, 'Remove the 2 files')
+    expect(h.api.view(card).html).toContain('📎 <i>Send screenshots')
+    // Asked for your words, a screenshot alone still leaves room for them.
+    await press(h, card, 'Change your words')
+    await h.sendFile('s3', 'last.png', 'png')
+    await h.say('calm and quick')
+    card = h.api.last().id
+    expect(h.api.view(card).html).toContain('in your words: “calm and quick”')
+    await press(h, card, 'Folder')
+    await press(h, card, 'Find by name')
+    await h.say('beta')
+    card = h.api.last().id
+    await h.tap(choice(h.api.view(card), /^beta$/), card)
+    await press(h, card, 'Start')
+    expect(h.store.getJob(1)!.attachments).toEqual([expect.stringMatching(/-last\.png$/)])
+    // They were for that one: the next starts without.
+    await h.chains.stop(1, { now: true })
+    await h.say('/chain')
+    expect(h.api.last().html).toContain('📎 <i>Send screenshots')
+
+    // A task card further down is the one you're on; and so is a new one, once the chain's was left alone for long.
+    await h.say('Fix the login')
+    await h.sendFile('s4', 'login.png', 'png')
+    expect(h.api.last().html).toContain('<b>1 attached</b>')
+    await press(h, h.api.last().id, 'Discard')
+    await h.say('/chain')
+    h.advance(2 * 60 * 60_000)
+    await h.sendFile('s5', 'x.png', 'png', 'What is this?')
+    expect(h.api.last().html).toContain('<b>1 attached</b>')
   })
 
   test('Status names it, with a button; a long list keeps every idea in one message, and In full sends the rest', async () => {
@@ -2542,5 +2754,74 @@ describe('chain reactions', () => {
     expect(h.api.view(status).html).toContain('<b>Chain reactions</b>\nbeta: 12 ideas to pick from')
     await press(h, status, 'Pick for beta')
     expect(h.api.last().html).toContain('12 ideas. Which ones?')
+  })
+})
+
+describe('limit resets', () => {
+  const HELD = { kind: 'weekly', left: 1, until: 'Oct 20', untilAt: Date.UTC(2026, 9, 20, 23, 59) }
+  const link = (h: Harness, id: number) => kb(h, id).flat().find(b => 'url' in b && b.url)
+
+  test('a task stopped by a limit: where to reset it, and that it goes on by itself then', async () => {
+    const h = await paired()
+    const job = await running(h)
+    await h.runner.onHook('StopFailure', job.id, { error: 'rate_limit', error_details: 'resets in 3h' })
+    await Bun.sleep(0)
+    let msg = h.api.last()
+    expect(msg.html).toContain('If you have a limit reset, use it on claude.ai and this goes on by itself a few minutes later.')
+    expect(link(h, msg.id)).toEqual({ text: 'Limit resets on claude.ai', url: 'https://claude.ai/settings/usage' })
+    // Known to have one, it says which, and until when.
+    h.store.kvSet('limits', { ...h.runner.limits(), resets: [HELD] })
+    await h.bridge.notify({ type: 'limit', job: h.store.getJob(job.id)!, at: null })
+    msg = h.api.last()
+    expect(msg.html).toContain('🎟 <b>1 weekly limit reset</b> to use by Oct 20')
+    expect(link(h, msg.id)!.text).toBe('Use it on claude.ai')
+  })
+
+  test('another chat at a limit: the same, and that it goes on by itself only where it does', async () => {
+    const h = await paired()
+    const c = { sessionId: 'vscode-9', cwd: '/w', title: 'Parser', lastPrompt: null, lastReply: null, updatedAt: h.now(), model: null, permissionMode: null, limit: null } as never
+    await h.bridge.notify({ type: 'session_limit', chat: c, where: 'VS Code', at: h.now() + 3_600_000, window: 'five_hour', autoAt: h.now() + 3_700_000 })
+    expect(h.api.last().html).toContain('use it on claude.ai and this goes on by itself')
+    expect(link(h, h.api.last().id)!.url).toBe('https://claude.ai/settings/usage')
+    h.store.kvSet('limits', { resets: [HELD] })
+    await h.bridge.notify({ type: 'session_limit', chat: c, where: 'VS Code', at: h.now() + 3_600_000, window: 'five_hour' })
+    expect(h.api.last().html).toContain('🎟 <b>1 weekly limit reset</b> to use by Oct 20')
+    expect(h.api.last().html).not.toContain('goes on by itself')
+  })
+
+  test('one that Claude Code names is a message of its own; one that was used says what goes on', async () => {
+    const h = await paired()
+    await h.bridge.notify({ type: 'reset_offer', resets: [{ ...HELD, until: 'Oct 20 at 1:45am' }], last: false })
+    let msg = h.api.last()
+    expect(msg.html).toBe('🎟 <b>You have 1 weekly limit reset (use it by Oct 20 at 1:45am)</b>. It gives you the limit back right away.')
+    expect(msg.silent).toBeFalsy()
+    expect(link(h, msg.id)!.text).toBe('Use it on claude.ai')
+    await h.bridge.notify({ type: 'limit_reset', window: 'seven_day', early: true, left: 100, resetsAt: null, jobs: [3, 4], chats: 0 })
+    msg = h.api.last()
+    expect(msg.html).toBe('🔋 <b>Your weekly limit was reset early</b>: 100% of it is there. #3 and #4 go on.')
+    expect(msg.silent).toBeFalsy()
+    // On its usual day, it doesn't wake you.
+    await h.bridge.notify({ type: 'limit_reset', window: 'seven_day', early: false, left: 98, resetsAt: h.now() + 7 * 86_400_000, jobs: [], chats: 0 })
+    expect(h.api.last()).toMatchObject({ silent: true, html: expect.stringContaining('<b>Your weekly limit has reset</b>: 98% of it is there. The next reset is') })
+  })
+
+  test('Status asks for the numbers first, and keeps showing a reset you have', async () => {
+    let asked = 0
+    const h: Harness = await paired({
+      usage: {
+        fresh: async () => {
+          asked++
+          h.store.kvSet('limits', { sevenDay: { usedPct: 97, resetsAt: h.now() + 86_400_000 }, updatedAt: h.now(), resets: [HELD] })
+        },
+      },
+    })
+    await h.say(KEYS.status)
+    const id = h.api.last().id
+    expect(asked).toBe(1)
+    expect(h.api.view(id).html).toContain('97%')
+    expect(h.api.view(id).html).toContain('🎟 <b>1 weekly limit reset</b> to use by Oct 20')
+    expect(link(h, id)!.text).toBe('Use it on claude.ai')
+    await press(h, id, 'Refresh')
+    expect(asked).toBe(2)
   })
 })

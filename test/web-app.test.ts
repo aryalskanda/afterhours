@@ -46,6 +46,8 @@ interface Logic {
   finishedActions(j: JobInfo): Record<string, unknown>
   limitRows(l: LimitsInfo, now: number): { rows: { label: string; pct: number; resets: number | null }[]; models: { label: string }[]; blocked: number | null; asOf: number | null }
   withoutAnswer(c: ChainInfo, now: number): string
+  heldOf(l: LimitsInfo, now: number): string
+  keepChoices(keep: number): [number, string][]
   setupOf(j: JobInfo, names?: Record<string, string>): string
   waitsFor(j: JobInfo, now: number): string
   phaseOf(j: JobInfo): string
@@ -61,7 +63,7 @@ interface Logic {
   markdown(text: string): Node[]
   patchLines(patch: string): { kind: string; was?: number; is?: number; text: string }[]
 }
-const names = ['newDraft', 'draftOf', 'localTime', 'settled', 'missing', 'optionsOf', 'defaultsOf', 'modelChoices', 'needsYou', 'goAhead', 'runningActions', 'finishedActions', 'limitRows', 'withoutAnswer', 'setupOf', 'waitsFor', 'phaseOf', 'titleOf', 'endOf', 'whyEnded', 'limitText', 'baseName', 'projectOf', 'placeOf', 'alsoNamed', 'clock', 'markdown', 'patchLines']
+const names = ['newDraft', 'draftOf', 'localTime', 'settled', 'missing', 'optionsOf', 'defaultsOf', 'modelChoices', 'needsYou', 'goAhead', 'runningActions', 'finishedActions', 'limitRows', 'withoutAnswer', 'heldOf', 'keepChoices', 'setupOf', 'waitsFor', 'phaseOf', 'titleOf', 'endOf', 'whyEnded', 'limitText', 'baseName', 'projectOf', 'placeOf', 'alsoNamed', 'clock', 'markdown', 'patchLines']
 const page = new Function(`${shared()}\n${logic}\nreturn { ${names.join(', ')} }`)() as Logic
 
 const NOW = new Date(2026, 4, 12, 14, 0).getTime()
@@ -273,6 +275,19 @@ test('usage limits: what’s used, until when, and that an old reading is one', 
   const l = page.limitRows({ fiveHour: { usedPct: 104.4, resetsAt: NOW + HOUR }, sevenDay: { usedPct: null, resetsAt: null }, models: { fable: NOW + HOUR, opus: NOW - 1 }, blockedUntil: NOW + 5, updatedAt: NOW - HOUR }, NOW)
   expect(l).toEqual({ rows: [{ label: '5 hours', pct: 100, resets: NOW + HOUR }], models: [{ label: 'Fable', until: NOW + HOUR }] as never, blocked: NOW + 5, asOf: NOW - HOUR })
   expect(page.limitRows({}, NOW)).toEqual({ rows: [], models: [], blocked: null, asOf: null })
+})
+
+test('limit resets nobody has used are named, until they’re gone', () => {
+  const weekly = { kind: 'weekly', left: 1, until: 'Jan 5', untilAt: NOW + HOUR }
+  expect(page.heldOf({}, NOW)).toBe('')
+  expect(page.heldOf({ resets: [weekly] }, NOW)).toBe('1 weekly limit reset, to use by Jan 5')
+  expect(page.heldOf({ resets: [weekly, { kind: '', left: 2, until: null, untilAt: null }] }, NOW)).toBe('1 weekly limit reset, to use by Jan 5, and 2 limit resets')
+  expect(page.heldOf({ resets: [weekly] }, NOW + HOUR)).toBe('')
+})
+
+test('when an uncontrolled chain reaction ends by itself: a number typed elsewhere is among them', () => {
+  expect(page.keepChoices(0).slice(0, 3)).toEqual([[0, 'Use all of it'], [5, 'Keep 5%'], [10, 'Keep 10%']])
+  expect(page.keepChoices(15).map(([n]) => n)).toEqual([0, 5, 10, 15, 20, 30, 50])
 })
 
 test('a chain reaction says what happens without an answer', () => {

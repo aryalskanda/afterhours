@@ -5,10 +5,11 @@
 
 import { describeAnswers } from '@afterhours/protocol'
 import { duration } from '../daemon/format'
+import { heldLabel, RESET_URL } from '../daemon/limits'
 import { labelFromId } from '../daemon/models'
 import { BRAND } from '../shared/brand'
 import { CHAIN, SCOUT } from '../shared/types'
-import { effortLabel, EFFORTS, HOW, PERMISSIONS } from '../telegram/ui'
+import { CHAIN_KEEPS, effortLabel, EFFORTS, HOW, PERMISSIONS } from '../telegram/ui'
 import { nextClock } from '../telegram/when'
 import type { Check, Line } from './doctor'
 import { BOTFATHER } from './telegram'
@@ -215,8 +216,8 @@ const ICONS = `<svg class="unseen" aria-hidden="true">
  * functions, so they can't come to differ. A function here uses nothing from outside itself.
  */
 export function shared(): string {
-  const words = { HOW, PERMISSIONS, EFFORTS, CHAINS: [CHAIN, SCOUT] }
-  const functions = { shellQuote, describeAnswers, duration, nextClock, labelFromId, effortLabel }
+  const words = { HOW, PERMISSIONS, EFFORTS, CHAINS: [CHAIN, SCOUT], CHAIN_KEEPS, RESET_URL }
+  const functions = { shellQuote, describeAnswers, duration, nextClock, labelFromId, effortLabel, heldLabel }
   return [
     // In a script, only "<" could end it early.
     ...Object.entries(words).map(([name, value]) => `const ${name} = ${JSON.stringify(value).replace(/</g, '\\u003c')}`),

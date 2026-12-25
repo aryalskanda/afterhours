@@ -61,6 +61,9 @@ export interface RemoteDeps {
   logPath: string
   /** Exits so the service starts the engine again. */
   restart: () => void
+  /** Newer versions: which one is out, and putting it in (owners only). */
+  updates?: RouterDeps['updates']
+  usage?: RouterDeps['usage']
   /** Where problem reports from apps go. */
   reportsPath: string
   /** Expo's push service (tests and private runs point it at a stand-in). */
@@ -162,6 +165,8 @@ export class Remote {
       logPath: d.logPath,
       reportsPath: d.reportsPath,
       restart: d.restart,
+      updates: d.updates,
+      usage: d.usage,
       // An owner asking for an invite is the approval.
       openOffer: role => {
         const offer = this.openOffer({ role, autoApprove: true })

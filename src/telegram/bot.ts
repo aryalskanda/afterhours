@@ -15,11 +15,13 @@ import { formatClock } from '../daemon/limits'
 import { parseClockTime } from '../daemon/digest'
 import { taskLogLines } from '../daemon/tasklog'
 import { parseSteps, type Playbook, type Playbooks } from '../daemon/playbooks'
-import type { ChainFocus, ChainInfo, ChainSettings, Digest, DigestPr } from '@afterhours/protocol'
+import type { ChainFocus, ChainInfo, ChainSettings, Digest, DigestPr, UpdateInfo } from '@afterhours/protocol'
 import type { Chains } from '../daemon/chains'
 import { settleBranch, stackBelow, type BranchGit } from '../daemon/branches'
 import type { AuthStatus, SwitchState } from '../daemon/account'
 import type { PowerControl } from '../daemon/power'
+import type { Updates } from '../daemon/updates'
+import type { Usage } from '../daemon/usage'
 import { describeAnswers, promptOf, toldByChain, type Notice, type Question, type QuestionAnswer } from '../daemon/notify'
 import type { Runner } from '../daemon/runner'
 import { MAX_UPLOAD_BYTES, saveUpload, withAttachments } from '../daemon/uploads'
@@ -47,6 +49,10 @@ export interface TelegramOptions {
   playbooks?: Playbooks
   /** Features found, picked and built one after another (/chain). */
   chains?: Chains
+  /** Newer versions: which one is out, and putting it in. */
+  updates?: Pick<Updates, 'info' | 'install' | 'setAuto'>
+  /** Asks Claude Code what's used, for a Status that's true now. */
+  usage?: Pick<Usage, 'fresh'>
   /** The daily digest: built on request (/today), and its pull requests merged from a button. */
   digest?: {
     build(): Promise<Digest>
@@ -98,6 +104,10 @@ type Pending =
   /** A chain reaction: what to look for in your own words (for the one under way, or the card), or a folder's name. */
   | { kind: 'chainwords'; chain?: number }
   | { kind: 'chainfolder' }
+  /** Steer: what the chain under way should keep in mind for its next ideas. */
+  | { kind: 'chainnote'; chain: number }
+  /** Settings → Chain reactions → Weekly limit: the percentage you type. */
+  | { kind: 'chainkeep' }
   /** An answer you type: to one question of a set (`step`), or to all of them. */
   | { kind: 'answer'; code: string; step?: number }
   | { kind: 'changes'; code: string }
@@ -116,7 +126,7 @@ interface ChainMessage {
 
 /** What a chain's message depends on. */
 function chainState(c: ChainInfo, now: number): string {
-  return JSON.stringify([c.stage, c.stopping, c.round, c.job, c.focus, c.direction, c.ask?.kind, c.ask?.n, c.ask?.until, c.ask ? c.ask.until !== null && c.ask.until <= now : null, c.ideas.map(i => i.state), c.open, c.outcome])
+  return JSON.stringify([c.stage, c.stopping, c.round, c.job, c.focus, c.direction, c.notes?.map(n => [n.at, n.used]), c.attachments?.length, c.ask?.kind, c.ask?.n, c.ask?.until, c.ask ? c.ask.until !== null && c.ask.until <= now : null, c.ideas.map(i => i.state), c.open, c.outcome])
 }
 
 /** The chat you're inside (Chats → Write here): what you type goes into it. */
@@ -186,6 +196,8 @@ const DO_IT = 'Go ahead and do what you proposed.'
 const CONFIRM_MS = 15_000
 /** How long the photos of one album are gathered before they go into a chat together. */
 const ALBUM_MS = 1500
+/** Left alone this long, a chain reaction's card isn't the one a photo is for any more. */
+const CHAIN_CARD_MS = 60 * 60_000
 /** /mac and /sleep where there's nothing to sleep. */
 const NO_POWER = 'There is nothing here to keep awake or sleep (a container).'
 const MAX_PAIR_ATTEMPTS = 5
@@ -243,6 +255,8 @@ export class TelegramBridge {
   private digests = new Map<number, DigestPr[]>()
   /** The card a chain reaction is set up on: what you type for it moves it down to where you are. */
   private chainCardAt: number | null = null
+  /** When you last did something on it. */
+  private chainCardUsed = 0
   /** The message holding each request's buttons, by code, to tidy up once it's settled anywhere. */
   private requests = new Map<string, number>()
   /** Messages showing Status, a screen, or this computer, refreshed in place. */
@@ -533,10 +547,10 @@ export class TelegramBridge {
   }
 
   /** Tells the owner a newer release is out; false when there is nobody to tell yet. */
-  async updateAvailable(latest: string, current: string, command: string): Promise<boolean> {
+  async updateAvailable(latest: string, current: string, byHand: UpdateInfo['byHand']): Promise<boolean> {
     const chat = this.owner
     if (chat === null || !this.running) return false
-    await this.deliver(chat, ui.updateView(latest, current, command, BRAND.name))
+    await this.deliver(chat, ui.updateView(latest, current, byHand, BRAND.name))
     return true
   }
 
@@ -756,6 +770,8 @@ export class TelegramBridge {
       if (pending) return this.onPendingText(chat, pending, text)
     }
     if (text.startsWith('/')) return this.onCommand(chat, text)
+    const chain = this.chainRepliedTo(m)
+    if (chain !== null) return this.steer(chat, chain, text)
 
     const pending = this.takePending()
     if (pending) return this.onPendingText(chat, pending, text)
@@ -787,12 +803,31 @@ export class TelegramBridge {
     const saved = saveUpload(dir, name === 'photo.jpg' ? got.name : name, Buffer.from(got.bytes).toString('base64'), this.o.now())
     if ('error' in saved) return void (await this.sendText(chat, saved.error))
     const caption = (m.caption ?? '').trim()
-    // Inside a chat, a photo or file goes into that conversation, like what you type.
+    // Several sent at once arrive one by one: gathered, so they go where the first one does, together.
+    const album = m.media_group_id
+    if (album && this.albums.has(album)) return this.gather(album, saved.path, caption)
+    const done = this.takerOf(chat, m, caption)
+    if (!album) return done([saved.path], caption)
+    this.gather(album, saved.path, caption, done)
+  }
+
+  /** What a photo or file you send is for: a chain reaction you're steering or setting up, the chat you're in, or the task card. */
+  private takerOf(chat: number, m: TgMessage, caption: string): (files: string[], caption: string) => Promise<void> {
+    const pending = this.pending && this.o.now() - this.pending.at < PENDING_TTL ? this.pending : null
+    const asked = pending?.kind === 'chainnote' || pending?.kind === 'chainwords' ? pending.chain : undefined
+    const steered = asked ?? this.chainRepliedTo(m)
+    if (steered !== null) {
+      if (asked !== undefined) this.setPending(null)
+      return (files, text) => this.steer(chat, steered, text, files)
+    }
+    // Inside a chat, it goes into that conversation, like what you type.
     const focus = this.focus()
-    if (focus) return this.fileToChat(chat, focus, saved.path, caption, m.media_group_id)
-    if (!m.media_group_id) return this.attachToDraft(chat, [saved.path], caption)
-    // Several sent at once arrive one by one: gathered, so the card comes back once with all of them.
-    this.gather(m.media_group_id, saved.path, caption, (files, text) => this.attachToDraft(chat, files, text))
+    if (focus) return (files, text) => this.sendToChat(chat, focus, text, files)
+    if (pending?.kind === 'chainwords' || this.onChainCard()) {
+      if (pending?.kind === 'chainwords' && caption) this.setPending(null)
+      return (files, text) => this.attachToChain(chat, files, text)
+    }
+    return (files, text) => this.attachToDraft(chat, files, text)
   }
 
   /** Screenshots and files onto the task card you're on (or a new one, with the caption as its prompt). */
@@ -811,8 +846,8 @@ export class TelegramBridge {
     if (!d.prompt && d.folder) this.setPending({ kind: 'prompt', draftId: d.id })
   }
 
-  /** Photos of one album (sent together), collected for a moment and then handled together. */
-  private gather(album: string, path: string, caption: string, done: (files: string[], caption: string) => Promise<void>): void {
+  /** Photos of one album (sent together), collected for a moment and then handled together; `done` comes with the first. */
+  private gather(album: string, path: string, caption: string, done?: (files: string[], caption: string) => Promise<void>): void {
     const gathering = this.albums.get(album)
     if (gathering) {
       gathering.files.push(path)
@@ -823,17 +858,12 @@ export class TelegramBridge {
     ;(this.o.later ?? setTimeout)(() => {
       const a = this.albums.get(album)
       this.albums.delete(album)
-      if (a) void done(a.files, a.caption).catch(err => this.o.log(`telegram: handling photos sent together failed: ${errorText(err)}`))
+      if (a) void done?.(a.files, a.caption).catch(err => this.o.log(`telegram: handling photos sent together failed: ${errorText(err)}`))
     }, ALBUM_MS)
   }
 
-  /** Photos of one album, gathered for a moment so they go into the chat together. */
+  /** The albums on their way. */
   private albums = new Map<string, { files: string[]; caption: string }>()
-
-  private async fileToChat(chat: number, f: Focus, path: string, caption: string, album: string | undefined): Promise<void> {
-    if (!album) return this.sendToChat(chat, f, caption, [path])
-    this.gather(album, path, caption, (files, text) => this.sendToChat(chat, f, text, files))
-  }
 
   private async tryPair(m: TgMessage, text: string): Promise<void> {
     const from = m.from!
@@ -1041,6 +1071,18 @@ export class TelegramBridge {
       }
       case 'chainfolder':
         return this.showChainCard(chat, undefined, text)
+      case 'chainnote':
+        return this.steer(chat, p.chain, text)
+      case 'chainkeep': {
+        const keep = Number(/^(\d{1,2})\s*%?$/.exec(text)?.[1] ?? NaN)
+        if (!(keep <= 95)) {
+          this.setPending(p)
+          await this.sendText(chat, 'Send a number from 0 to 95. At 0 it goes on, whatever is left.')
+          return
+        }
+        await this.send(chat, this.chainSettings(this.setChainSetting('k', String(keep))))
+        return
+      }
       case 'logincode': {
         const acct = this.o.account
         if (!acct) return
@@ -1486,6 +1528,7 @@ export class TelegramBridge {
 
   /** Status; `messageId` refreshes one already shown. */
   private async showStatus(chat: number, messageId?: number): Promise<void> {
+    await this.o.usage?.fresh()
     const view = ui.statusView(this.statusInfo(), this.noticeContext())
     if (messageId) await this.edit(chat, messageId, view)
     else messageId = (await this.send(chat, view)).message_id
@@ -1595,6 +1638,7 @@ export class TelegramBridge {
       watch: config.watchSessions,
       autoContinue: config.autoContinueChats,
       parallel: this.o.runner.parallel,
+      update: this.o.updates?.info(),
       now: this.o.now(),
     })
   }
@@ -1764,6 +1808,12 @@ export class TelegramBridge {
       return void (await this.sendText(chat, (await runCommand(`chain ${words}`, { ...this.o.commandContext(), chains, source: 'remote' })) ?? ''))
     }
     const running = chains.running()
+    const steer = /^(?:#?(\d+)\s+)?steer\s+(\S[\s\S]*)$/i.exec(words)
+    if (steer && running.length > 0) {
+      const id = steer[1] ? Number(steer[1]) : running.length === 1 ? running[0]!.id : null
+      if (id !== null) return this.steer(chat, id, steer[2]!)
+      return void (await this.sendText(chat, `Several are under way: say which, e.g. /chain ${running[0]!.id} steer … (${running.map(c => `${c.id}: ${this.uiContext().label(c.folder)}`).join(', ')})`))
+    }
     if (!words && running.length === 1) return this.showChain(chat, running[0]!)
     if (!words && running.length > 1) return void (await this.send(chat, ui.chainPickerView(running, this.noticeContext())))
     if (words) this.setChainDraft({ direction: words })
@@ -1774,7 +1824,7 @@ export class TelegramBridge {
   private chainDraft(): ui.ChainDraft {
     const last = this.o.store.kvGet<Partial<ui.ChainDraft>>('telegram.chain') ?? {}
     const folder = [last.folder, this.choices().folder].find((p): p is string => typeof p === 'string' && existsSync(p)) ?? null
-    return { folder, kind: last.kind ?? 'controlled', focus: last.focus ?? 'any', direction: last.direction ?? '' }
+    return { folder, kind: last.kind ?? 'controlled', focus: last.focus ?? 'any', direction: last.direction ?? '', attachments: (last.attachments ?? []).filter(existsSync) }
   }
 
   private setChainDraft(patch: Partial<ui.ChainDraft>): void {
@@ -1784,11 +1834,46 @@ export class TelegramBridge {
   /** The card for a new one, in the message you tapped or down here; `find`: its folders open, by name or (null) the recent ones. */
   private async showChainCard(chat: number, at?: number, find?: string | null): Promise<void> {
     const folders = find === undefined ? undefined : { query: find, paths: find === null ? this.recent() : (await this.o.folders.search(find, this.recent(), 8)).map(h => h.path) }
-    const view = ui.chainCard(this.chainDraft(), this.o.config().chain.wait, this.uiContext(), folders)
+    const view = ui.chainCard(this.chainDraft(), this.o.config().chain, this.uiContext(), folders)
     const old = this.chainCardAt
+    this.chainCardUsed = this.o.now()
     if (at !== undefined) await this.edit(chat, at, view)
     this.chainCardAt = at ?? (await this.send(chat, view)).message_id
     if (old !== null && old !== this.chainCardAt) await this.drop(chat, old)
+  }
+
+  /** Whether the card you're on is a chain reaction's: used lately, and further down than the last task card. */
+  private onChainCard(): boolean {
+    const now = this.o.now()
+    if (this.chainCardAt === null || now - this.chainCardUsed > CHAIN_CARD_MS) return false
+    return (this.state.latestOpenDraft(now - 24 * 3600_000)?.messageId ?? 0) < this.chainCardAt
+  }
+
+  /** Screenshots and files for the one you're setting up; a caption becomes your words, if there are none yet. */
+  private async attachToChain(chat: number, files: string[], caption: string): Promise<void> {
+    const d = this.chainDraft()
+    const room = ui.MAX_ATTACHMENTS - d.attachments.length
+    this.setChainDraft({ attachments: [...d.attachments, ...files.slice(0, Math.max(0, room))], ...(caption && !d.direction ? { direction: caption } : {}) })
+    await this.showChainCard(chat)
+    if (files.length > room) await this.sendText(chat, `A chain reaction starts with ${ui.MAX_ATTACHMENTS} files at most.`)
+  }
+
+  /** The chain under way whose message you replied to. */
+  private chainRepliedTo(m: TgMessage): number | null {
+    const to = m.reply_to_message?.message_id
+    if (to === undefined) return null
+    const id = Object.entries(this.chainMessages()).find(([, c]) => c.messageId === to)?.[0]
+    const c = id === undefined ? null : this.o.chains?.get(Number(id))
+    return c && c.stage !== 'ended' ? c.id : null
+  }
+
+  /** Something for a chain under way to keep in mind; it says from when on, with its buttons. */
+  private async steer(chat: number, id: number, note: string, files: string[] = []): Promise<void> {
+    const chains = this.o.chains
+    const r = await chains?.direct(id, { note: note || undefined, attachments: files })
+    const c = chains?.get(id)
+    if (!r?.ok || !c) return void (await this.sendText(chat, r?.text ?? 'That chain reaction is gone.'))
+    await this.showChain(chat, c, { news: [ui.esc(r.text)] })
   }
 
   private chainMessages(): Record<string, ChainMessage> {
@@ -1853,11 +1938,12 @@ export class TelegramBridge {
   }
 
   /**
-   * ch:new · ch:k|f|d|ds|w|wx|set|go   the card for a new one: kind, focus, folder (find it), your words, settings, start
+   * ch:new · ch:k|f|d|ds|w|wx|px|set|go   the card for a new one: kind, focus, folder (find it), your words, without them, without the files, settings, start
    * ch:v|s:<id>                        a chain in a new message, or again in this one
    * ch:t|p|a|m|g|n|l|i:<id>:<round>…   tick an idea, start the picked, all, other ideas, go ahead, skip, the list, in full
    * ch:x|xa|xn:<id>                    stop: how, after this one, now
    * ch:o|ow|oz:<id>[:<focus>]          what to look for: the focus, your words, without them
+   * ch:st:<id> · ch:ou:<id>:<at>       something to keep in mind for what comes next, and taking it back
    */
   private async onChainButton(chat: number, message: TgMessage | undefined, op: string, args: string[]): Promise<string | undefined> {
     const chains = this.o.chains
@@ -1899,16 +1985,19 @@ export class TelegramBridge {
       case 'wx':
         await card({ direction: '' })
         return
+      case 'px':
+        await card({ attachments: [] })
+        return
       case 'set':
         await this.send(chat, this.chainSettings(null))
         return
       case 'go': {
         const d = this.chainDraft()
         if (!d.folder) return 'Pick a folder first.'
-        const r = await chains.start({ folder: d.folder, kind: d.kind, focus: d.focus, direction: d.direction, source: 'telegram' })
+        const r = await chains.start({ folder: d.folder, kind: d.kind, focus: d.focus, direction: d.direction, attachments: d.attachments, source: 'telegram' })
         if (!r.ok) return r.text
-        // Your words were for this one; the rest is where the next one starts from.
-        this.setChainDraft({ ...d, direction: '' })
+        // Your words and files were for this one; the rest is where the next one starts from.
+        this.setChainDraft({ ...d, direction: '', attachments: [] })
         this.chainCardAt = null
         await this.showChain(chat, r.chain, { at })
         return 'Started.'
@@ -1976,6 +2065,19 @@ export class TelegramBridge {
         else await show()
         return r?.text
       }
+      case 'ou': {
+        const r = await chains.direct(c.id, { unnote: Number(args[1]) })
+        if (at !== undefined && c.stage !== 'ended') await this.edit(chat, at, ui.chainFocusView(chains.get(c.id) ?? c, this.noticeContext()))
+        return r.text
+      }
+      case 'st':
+        if (c.stage === 'ended' || c.stopping) {
+          await show()
+          return 'It won’t look for more ideas.'
+        }
+        this.setPending({ kind: 'chainnote', chain: c.id })
+        await this.ask(chat, 'What should it keep in mind for its next ideas? A screenshot or file works too.', 'Go more for…')
+        return 'Waiting for your words.'
       case 'ow':
         this.setPending({ kind: 'chainwords', chain: c.id })
         await this.ask(chat, 'What should it look for from now on?', 'What to look for')
@@ -2004,6 +2106,7 @@ export class TelegramBridge {
       n: ['i', { count: Number(value) }],
       im: ['i', { ideas: { ...s.ideas, model: some } }],
       ie: ['i', { ideas: { ...s.ideas, effort: some as Effort | null } }],
+      k: ['k', { keepWeekly: Number(value) }],
     }[what] as [ui.ChainTab, Partial<ChainSettings>] | undefined
     if (!change) return null
     this.o.saveConfig({ ...config, chain: { ...s, ...change[1] } })
@@ -2372,7 +2475,7 @@ export class TelegramBridge {
   }
 
   private noticeContext(): ui.NoticeContext {
-    return { ...this.uiContext(), now: this.o.now(), stackFrom: job => stackBelow(this.o.store, job).at(-1)?.id ?? null, chainOf: job => this.o.chains?.of(job)?.id ?? null }
+    return { ...this.uiContext(), now: this.o.now(), stackFrom: job => stackBelow(this.o.store, job).at(-1)?.id ?? null, chainOf: job => this.o.chains?.of(job)?.id ?? null, resets: this.o.runner.limits().resets }
   }
 
   private async showChats(chat: number, page: number, messageId?: number): Promise<void> {
@@ -2576,6 +2679,11 @@ export class TelegramBridge {
         // Settings → Chain reactions: t opens a tab, everything else sets something (a model's name may have a ":").
         const what = parts[1]
         const value = parts.slice(2).join(':')
+        if (what === 'ko') {
+          this.setPending({ kind: 'chainkeep' })
+          await this.ask(chat, 'At how much of the weekly limit left should it stop, in percent? For example 15.', '15')
+          return 'Waiting for the number.'
+        }
         const tab = what === undefined ? null : what === 't' ? (value as ui.ChainTab) : this.setChainSetting(what, value)
         const view = this.chainSettings(tab)
         if (at) await this.edit(chat, at, view)
@@ -2605,6 +2713,16 @@ export class TelegramBridge {
         }
         await this.send(chat, ui.accountView(await acct.status(), acct.current(), this.word))
         return
+      }
+      case 'up': {
+        // On the message about a new version, or about one that didn't go in; in Settings: s now, a by itself on/off.
+        const updates = this.o.updates
+        if (!updates) return 'Not here.'
+        const sub = parts[1]
+        const r = sub === 'a' ? updates.setAuto(!updates.info().auto) : await updates.install()
+        if (sub && at) await this.edit(chat, at, this.settingsView())
+        else if (!sub && r.ok) await this.settle(chat, message, r.text)
+        return r.text
       }
       case 'pf': {
         const sub = parts[1]

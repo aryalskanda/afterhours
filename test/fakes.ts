@@ -131,3 +131,21 @@ export async function atTerminal<T>(replies: (string | null)[], what: () => T | 
     process.exitCode = before ?? 0
   }
 }
+
+const sha256 = (text: string) => new Bun.CryptoHasher('sha256').update(text).digest('hex')
+
+/** A local "release": its files, their checksums (or `sums` instead), and what was asked for. */
+export function release(files: Record<string, string>, sums?: Record<string, string>) {
+  const asked: string[] = []
+  const list = Object.entries(files).map(([name, text]) => `${sums?.[name] ?? sha256(text)}  ${name}`)
+  const server = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const name = new URL(req.url).pathname.slice(1)
+      asked.push(name)
+      if (name === 'SHA256SUMS') return new Response(list.join('\n') + '\n')
+      return files[name] === undefined ? new Response('not found', { status: 404 }) : new Response(files[name])
+    },
+  })
+  return { url: `http://127.0.0.1:${server.port}`, asked, stop: () => server.stop(true) }
+}

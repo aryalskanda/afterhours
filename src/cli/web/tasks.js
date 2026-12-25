@@ -163,12 +163,12 @@ function stalledCard({ job }, now) {
 function chainCard({ chain: c, key }, now) {
   const free = c.ideas.filter(i => i.job === null)
   const say = (words, body) => tell('chain.answer', { chain: c.id, round: c.round, ...body }, { said: words })
-  const stop = button('Stop the chain reaction', `stop-${key}`, () => tell('chain.stop', { chain: c.id, now: false }))
+  const stop = [more(`steer-${c.id}`, 'Steer…'), button('Stop the chain reaction', `stop-${key}`, () => tell('chain.stop', { chain: c.id, now: false }))]
   const idea = i => [h('strong', `${i.n}. ${i.title}`), i.why && h('span.soft', h('br'), words(i.why))]
   const until = h('p.soft', { 'data-key': 'left' }, withoutAnswer(c, now))
   if (c.ask.kind === 'next') {
     const next = c.ideas.find(i => i.n === c.ask.n)
-    return [`Next in the chain reaction in ${baseName(c.folder)}`, next && h('p', { 'data-key': 'next' }, idea(next)), h('div.buttons', { 'data-key': 'buttons' }, button('Go ahead', `go-${key}`, () => say(undefined, { answer: 'go', n: c.ask.n }), { kind: 'main' }), button('Skip it', `skip-${key}`, () => say(undefined, { answer: 'skip', n: c.ask.n })), stop), until]
+    return [`Next in the chain reaction in ${baseName(c.folder)}`, next && h('p', { 'data-key': 'next' }, idea(next)), h('div.buttons', { 'data-key': 'buttons' }, button('Go ahead', `go-${key}`, () => say(undefined, { answer: 'go', n: c.ask.n }), { kind: 'main' }), button('Skip it', `skip-${key}`, () => say(undefined, { answer: 'skip', n: c.ask.n })), stop), steering(c), until]
   }
   const picked = (typed[key] ??= [])
   const tick = (n, on) => {
@@ -183,7 +183,17 @@ function chainCard({ chain: c, key }, now) {
         ? button(`Start the picked (${picked.length})`, `pick-${key}`, () => say(undefined, { answer: 'pick', ideas: picked }), { kind: 'main' })
         : button(free.length === 1 ? 'Start it' : 'Start all', `all-${key}`, () => say(undefined, { answer: 'all' }), { kind: 'main' }),
       button('Other ideas', `more-${key}`, () => say(undefined, { answer: 'more' })), stop),
+    steering(c),
     until,
+  ]
+}
+
+/** What you say to a chain reaction while it goes on: the field for it, and what its next ideas have yet to take in. */
+function steering(c) {
+  const direct = (body, said) => tell('chain.direct', { chain: c.id, ...body }, { said })
+  return [
+    askMore(`steer-${c.id}`, 'What should it keep in mind for its next ideas?', 'Steer', text => direct({ note: text })),
+    (c.notes ?? []).filter(n => !n.used).map(n => h('div.side', { 'data-key': `note-${n.at}` }, h('p.soft', `“${n.text}”, for its next ideas`), button('Take back', `unnote-${c.id}-${n.at}`, () => direct({ unnote: n.at }, 'Taken back.')))),
   ]
 }
 
@@ -223,8 +233,9 @@ function chainRow(c) {
   const line = [c.stage === 'finding' ? 'Looking for ideas' : now ? `Building “${now.title}”` : '', c.stopping ? 'then it stops' : then.length > 0 ? `then ${then.length} more` : '', tally].filter(Boolean).join(' · ')
   const stop = (label, key, at, sure) => button(label, `${key}-${c.id}`, () => tell('chain.stop', { chain: c.id, now: at }), { sure })
   return h('li.line', { 'data-key': `ch-${c.id}` },
-    h('div.side', h('h3', `Chain reaction in ${baseName(c.folder)}`), h('div.buttons', now && !c.stopping && stop('Stop after this one', 'after', false), stop('Stop now', 'now', true, 'Drop what it’s building?'))),
-    line && h('p.soft', line))
+    h('div.side', { 'data-key': 'side' }, h('h3', `Chain reaction in ${baseName(c.folder)}`), h('div.buttons', !c.stopping && more(`steer-${c.id}`, 'Steer…'), now && !c.stopping && stop('Stop after this one', 'after', false), stop('Stop now', 'now', true, 'Drop what it’s building?'))),
+    line && h('p.soft', { 'data-key': 'how' }, line),
+    !c.stopping && steering(c))
 }
 
 const takeBack = id => () => tell('job', { action: 'restore', job: id })
@@ -295,7 +306,7 @@ function limitsPart(now) {
   const notes = [
     l.blocked ? `New tasks wait for the reset at ${clock(l.blocked, now)}.` : '',
     ...l.models.map(m => `${m.label} is at its limit until ${clock(m.until, now)}. Tasks use another model meanwhile.`),
-    l.asOf ? `As of ${clock(l.asOf, now)}. It’s read while a task runs.` : '',
+    l.asOf ? `As of ${clock(l.asOf, now)}.` : '',
   ].filter(Boolean)
   return part('limits', 'Usage limits', null, h('div.group.rows',
     l.rows.map(r => h('div.limit', { 'data-key': r.label }, h('span', r.label), h('progress', { class: r.pct >= 90 ? 'full' : null, max: 100, value: r.pct, 'aria-label': `${r.label}: ${r.pct}% used` }), h('span.soft', `${r.pct}%${r.resets ? `, resets ${clock(r.resets, now)}` : ''}`))),
@@ -321,9 +332,11 @@ function tasksView() {
   // What you took out of the queue yourself didn't finish.
   const lately = s.recent.filter(j => j.startedAt || j.error).slice(0, 5)
   const problem = state.checks?.level === 'bad'
+  const held = heldOf(s.limits, now)
   return [
     h('div.top', { 'data-key': 'top' }, h('h1', { tabindex: '-1' }, 'Tasks'), s.paused ? null : button('Pause', 'pause', () => tell('control', { action: 'pause' }, { said: 'Paused: nothing new starts. What runs goes on.' }), { title: 'Nothing new starts until you resume' })),
     problem && h('ul.group.gap', { 'data-key': 'problem' }, h('li.line', h('div.side', icon('bad'), h('p', state.checks.title), h('a', { href: '#commands' }, 'See what')))),
+    held && h('ul.group.gap', { 'data-key': 'held' }, h('li.line', h('div.side', h('div', h('p', `You have ${held}`), h('p.soft', 'It gives you the limit back right away, and what waits for it goes on by itself.')), h('a', { href: RESET_URL, target: '_blank', rel: 'noreferrer' }, 'Use it on claude.ai')))),
     s.paused && h('ul.group.gap', { 'data-key': 'paused' }, h('li.line', h('div.side', h('p', 'Paused: nothing new starts.'), button('Resume', 'resume', () => tell('control', { action: 'go' }), { kind: 'main' })))),
     needs.length > 0 && part('needs', 'Needs you', h('span.count', String(needs.length)), h('ul.group', needs.map(n => needCard(n)))),
     part('new', 'New task', null, compose('new', { ask: 'What should Claude do?', label: 'Send task', send: d => queue('new', d) })),

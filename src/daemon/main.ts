@@ -4,6 +4,7 @@ import hookScript from '../../bin/cq-hook.sh' with { type: 'text' }
 import statusScript from '../../bin/cq-statusline.sh' with { type: 'text' }
 import { basename, join } from 'node:path'
 import { checks } from '../cli/doctor'
+import { updateByHand } from '../cli/install'
 import { localHost, pageInfo, Web } from '../cli/web'
 import { BRAND } from '../shared/brand'
 import {
@@ -35,7 +36,7 @@ import { chatSource, continueSpec } from './chats'
 import { runCommand } from './commands'
 import { FolderMap } from './folders'
 import { LidAwake } from './awake'
-import { PowerControl } from './power'
+import { PowerControl, queueDone } from './power'
 import { Notifier } from './notify'
 import { Remote, type RemoteStatus } from './remote'
 import { allowedRoots, isAllowed } from './remote/router'
@@ -43,11 +44,12 @@ import { Runner, type HookPayload, type ToolActivity } from './runner'
 import { deliverToInbox } from './inbox'
 import { CLAUDE_DIR, CLAUDE_JSON, findConversation, liveConversation, liveSessions, sessionHolders } from './sessions'
 import { pruneUploads } from './uploads'
+import { askUsage, bothWait, Usage } from './usage'
 import { Store } from './store'
 import { accountSwitched, claudeAccount } from './claude-info'
 import { AccountSwitch, authLogout, authStatus } from './account'
 import { CHECK_EVERY_MS as DISK_CHECK_MS, DiskWatch, freeBytes, isDiskFull } from './disk'
-import { startUpdateChecks, updateCommand } from './updates'
+import { startUpdateChecks, Updates } from './updates'
 import { git } from './system'
 import { hasFullDiskAccess, KeepAwake, openInVsCode, reopenInVsCode } from '../platform/desktop'
 import { powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
@@ -117,7 +119,6 @@ export async function runDaemon(): Promise<void> {
 
   const store = new Store(paths.db)
   store.pruneEvents(Date.now() - 30 * 24 * 3600_000)
-  pruneUploads(paths.uploads, Date.now())
   store.pruneLimitSamples(Date.now() - 8 * 86_400_000)
   // Hooks that were waiting on these lost their connection when the daemon stopped.
   store.expirePendingApprovals(Date.now())
@@ -244,8 +245,38 @@ export async function runDaemon(): Promise<void> {
       })
     : null
 
+  // The account's limits as Claude Code has them now: for whoever looks at them, and to go on as
+  // soon as one is reset early (a limit reset used on claude.ai).
+  const usage = new Usage({
+    ask: () => askUsage(claudePath),
+    store,
+    limits: () => runner.limits(),
+    read: (r, back) => runner.readLimits(r, back),
+    waiting: () => bothWait(runner.limitWait(), watcher.waiting()),
+    goOn: () => {
+      const chats = watcher.waiting()?.chats ?? 0
+      return { jobs: runner.limitFreed(), chats }
+    },
+    notify: notice => notifier.send(notice),
+    now: Date.now,
+    log,
+  })
+
   // Chain reactions: features found, picked and built one after another.
-  const chains = new Chains({ store, runner, git, config: getConfig, notify: notice => notifier.send(notice), now: Date.now, log })
+  const chains = new Chains({
+    store,
+    runner,
+    git,
+    config: getConfig,
+    notify: notice => notifier.send(notice),
+    now: Date.now,
+    log,
+    weekly: async () => {
+      await usage.refresh(2 * 60_000)
+      return runner.limits().sevenDay?.usedPct ?? null
+    },
+  })
+  pruneUploads(paths.uploads, Date.now(), chains.filesInUse)
 
   const commandContext = (source: 'cli' | 'remote', cwd?: string) => ({
     runner,
@@ -258,6 +289,7 @@ export async function runDaemon(): Promise<void> {
     chats,
     mac,
     chains,
+    usage,
   })
   const command = (text: string, source: 'cli', cwd?: string) => runCommand(text, commandContext(source, cwd))
 
@@ -292,7 +324,24 @@ export async function runDaemon(): Promise<void> {
     log,
   })
 
+  // New versions: put in when someone asks for it, or by itself (autoUpdate). It restarts into them.
+  const byHand = updateByHand()
+  const updates = new Updates({
+    current: VERSION,
+    byHand,
+    store,
+    auto: () => config.autoUpdate,
+    setAuto: on => putConfig({ ...config, autoUpdate: on }),
+    busy: () => accounts.switching || !queueDone({ store, runner, chained: () => chains.busy, now: Date.now }),
+    tell: outcome => notifier.send({ type: 'update', ...outcome }),
+    restart: () => shutdown(75), // non-zero, so launchd starts us again
+    now: Date.now,
+    log,
+  })
+
   const remote = new Remote({
+    updates,
+    usage,
     digest,
     playbooks,
     chains,
@@ -347,6 +396,8 @@ export async function runDaemon(): Promise<void> {
     if (!enabled || !token) return
     telegram = new TelegramBridge({
       api: new TelegramApi(token),
+      updates,
+      usage,
       digest,
       playbooks,
       chains,
@@ -401,12 +452,12 @@ export async function runDaemon(): Promise<void> {
     })
   }, 20_000)
 
-  // A newer release: say so on Telegram once per version, and save it for the terminal to mention.
+  // A newer release: say so on Telegram once per version (not when it goes in by itself: then it says that it
+  // did), and save it for the terminal to mention.
   const stopUpdateChecks = startUpdateChecks({
     current: VERSION,
-    command: updateCommand(selfCommand()),
     announced: { get: () => store.kvGet<string>('update.announced'), set: v => store.kvSet('update.announced', v) },
-    announce: async (latest, command) => (await telegram?.updateAvailable(latest, VERSION, command)) ?? false,
+    announce: async latest => (!updates.auto && (await telegram?.updateAvailable(latest, VERSION, byHand))) || false,
     log,
   })
 
@@ -534,6 +585,7 @@ export async function runDaemon(): Promise<void> {
     setPaused: on => runner.setPaused(on),
     accountChanged: () => {
       runner.accountChanged()
+      usage.accountChanged()
       refreshModels()
       // Noted as the account now, so the check below doesn't announce it a second time.
       const id = claudeAccount(CLAUDE_JSON)
@@ -547,6 +599,7 @@ export async function runDaemon(): Promise<void> {
   const checkAccount = () => {
     if (!accountSwitched({ claudeJson: CLAUDE_JSON, kv: { get: k => store.kvGet(k), set: (k, v) => store.kvSet(k, v) }, now: Date.now() })) return
     const continued = runner.accountChanged()
+    usage.accountChanged()
     refreshModels()
     const waiting = store.queued().length
     notifier.send({
@@ -587,6 +640,7 @@ export async function runDaemon(): Promise<void> {
     if (++watchTicks % 15 === 0) {
       watcher.check().catch(err => log(`watching other chats failed: ${err instanceof Error ? err.message : err}`))
       checkAccount()
+      usage.tick().catch(err => log(`usage: ${err instanceof Error ? err.message : err}`))
     }
     await runner.tick()
     // A chain's task has ended, or its time to wait is up. Not awaited: a slow git never holds up the queue.
@@ -594,8 +648,11 @@ export async function runDaemon(): Promise<void> {
     remote.tick()
     void mac?.tick()
     void accounts.tick()
-    // About once a minute: the evening digest, when it's time.
-    if (watchTicks % 30 === 0) digestClock.tick().catch(err => log(`digest: couldn't send: ${err instanceof Error ? err.message : err}`))
+    // About once a minute: the evening digest, when it's time, and a new version, when it goes in by itself.
+    if (watchTicks % 30 === 0) {
+      digestClock.tick().catch(err => log(`digest: couldn't send: ${err instanceof Error ? err.message : err}`))
+      updates.tick().catch(err => log(`update: ${err instanceof Error ? err.message : err}`))
+    }
     // Not awaited: Telegram being slow must never hold up the queue.
     telegram?.tick().catch(err => log(`telegram: tidying up failed: ${err instanceof Error ? err.message : err}`))
     // Awake while tasks run, or for a while you asked for with nothing running. On Linux the lid
@@ -629,6 +686,7 @@ export async function runDaemon(): Promise<void> {
 
   const where = isWindows ? 'terminal host (ConPTY)' : `tmux -L ${TMUX_SOCKET}`
   log(`${BRAND.name} ${VERSION} listening on 127.0.0.1:${config.port} · ${osLabel()} · claude ${claudePath} · ${where} · state ${CQ_HOME}`)
+  updates.started()
 }
 
 /** Waits up to `ms` for nothing to be listening on the port; false if something still is. */

@@ -7,7 +7,7 @@ import type { Notice } from '../notify'
 import type { Runner } from '../runner'
 import type { Store } from '../store'
 import type { RemoteDb } from './db'
-import { jobInfo, limitsInfo, wireNotice } from './wire'
+import { chainInfo, jobInfo, limitsInfo, wireNotice } from './wire'
 import { modelsForApps } from '../models'
 import type { Config } from '../../shared/config'
 
@@ -67,7 +67,7 @@ export class Feed {
       queued: this.d.store.queued().map(j => jobInfo(j, { brief: true })),
       limits: limitsInfo(this.d.runner.limits()),
       ...(this.d.config ? modelsForApps(this.d.config()) : {}),
-      ...(this.d.config && this.d.chains ? { chains: this.d.chains.running(), chainSettings: this.d.config().chain } : {}),
+      ...(this.d.config && this.d.chains ? { chains: this.d.chains.running().map(chainInfo), chainSettings: this.d.config().chain } : {}),
     }
   }
 

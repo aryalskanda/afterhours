@@ -32,6 +32,7 @@ import type {
   Role,
   Snapshot,
   TranscriptPage,
+  UpdateInfo,
 } from '@afterhours/protocol'
 import { codeRoots, COMMON_CODE_FOLDERS, expandHome, type Config } from '../../shared/config'
 import type { Effort, Job, JobSpec } from '../../shared/types'
@@ -56,11 +57,13 @@ import { findSessions } from '../sessions'
 import type { Store } from '../store'
 import type { git as gitModule } from '../system'
 import { transcriptPage } from '../transcript'
+import type { Updates } from '../updates'
+import type { Usage } from '../usage'
 import { setupLine } from '../../telegram/ui'
 import type { AuthStatus, SwitchState } from '../account'
 import type { DeviceRow, RemoteDb } from './db'
 import type { Feed } from './feed'
-import { approvalInfo, chatInfo, jobInfo, limitsInfo } from './wire'
+import { approvalInfo, chainInfo, chatInfo, jobInfo, limitsInfo } from './wire'
 
 /** What this machine can do beyond protocol 1's first version; apps hide what isn't listed. */
 export const FEATURES = [
@@ -106,6 +109,9 @@ export const FEATURES = [
   'digest',
   'playbooks',
   'chains',
+  'update',
+  // A chain reaction takes notes, files and longer words, and can leave some of the weekly limit.
+  'chains.steer',
 ]
 
 type Outcome = Omit<Result, 'type' | 'id'>
@@ -162,6 +168,7 @@ const NEEDS: Record<RequestType, Role> = {
   commands: 'viewer',
   health: 'viewer',
   restart: 'owner',
+  update: 'owner',
   claude: 'viewer',
   'claude.md': 'operator',
   'limits.history': 'viewer',
@@ -207,6 +214,7 @@ const CHANGES = new Set<RequestType>([
   'open',
   'upload',
   'restart',
+  'update',
   'claude.md',
   'pair.offer',
   'push.register',
@@ -251,6 +259,10 @@ export interface RouterDeps {
   openOffer: (role: Role) => { link: string; expires: number } | string
   /** Restarts the engine: its service starts it again. */
   restart: () => void
+  /** Newer versions: which one is out, and putting it in. */
+  updates?: Pick<Updates, 'info' | 'install' | 'setAuto'>
+  /** Asks what's used of the limits, for someone who's looking: the state that follows has it. */
+  usage?: Pick<Usage, 'refresh'>
   /** Quitting apps and sleeping the Mac; null on other systems. */
   mac?: PowerControl | null
   /** Switching the Claude account (owners only). */
@@ -364,7 +376,7 @@ function auditDetail(r: Request): string | null {
     case 'chain.answer':
       return `#${r.chain} ${r.answer}${r.n ? ` ${r.n}` : r.ideas ? ` ${r.ideas.join(', ')}` : ''}`
     case 'chain.direct':
-      return `#${r.chain}${r.focus ? ` ${r.focus}` : ''}`
+      return `#${r.chain}${r.focus ? ` ${r.focus}` : ''}${r.note !== undefined ? ' a note' : ''}`
     case 'chain.stop':
       return `#${r.chain}${r.now ? ' now' : ''}`
     case 'settings.chain':
@@ -385,6 +397,8 @@ function auditDetail(r: Request): string | null {
       return r.text.trim().split(/\s+/)[0] ?? null
     case 'mac':
       return r.pid !== undefined ? `${r.action} ${r.pid}${r.force ? ', forced' : ''}` : r.on !== undefined ? `${r.action} ${r.on ? 'on' : 'off'}` : r.action
+    case 'update':
+      return r.action === 'auto' ? `auto ${r.on ?? true ? 'on' : 'off'}` : r.action
     case 'branch':
       return `${r.action} #${r.job}`
     case 'upload':
@@ -448,8 +462,8 @@ export class Router {
       }
     }
     const result: Result = { type: 'result', id: request.id, ...outcome }
-    // Looking at the Mac changes nothing.
-    if (changes && !(request.type === 'mac' && request.action === 'status')) {
+    // Looking at the Mac, or at which version there is, changes nothing.
+    if (changes && !((request.type === 'mac' || request.type === 'update') && request.action === 'status')) {
       this.d.db.remember(session.device, request.id, result, this.d.now())
       this.d.db.audit({ at: this.d.now(), device: session.device, deviceName: name, action: request.type, detail: auditDetail(request), ok: outcome.ok })
     }
@@ -457,6 +471,7 @@ export class Router {
   }
 
   snapshot(role: Role): Snapshot {
+    void this.d.usage?.refresh(2 * 60_000)
     const config = this.d.config()
     const running = this.d.store.running()
     const active = running[0] ?? null
@@ -493,7 +508,7 @@ export class Router {
       ...modelsForApps(config),
       digestAt: config.digest.at,
       ...(config.telegram.enabled ? { notify: config.notify } : {}),
-      ...(this.d.chains ? { chains: this.d.chains.running(), chainSettings: config.chain } : {}),
+      ...(this.d.chains ? { chains: this.d.chains.running().map(chainInfo), chainSettings: config.chain } : {}),
       features: this.d.mac ? [...FEATURES, 'mac'] : FEATURES,
       ...(config.remote.relay ? { relay: config.remote.relay } : {}),
     }
@@ -714,14 +729,18 @@ export class Router {
       case 'chain.stop': {
         const chains = this.d.chains
         if (!chains) return { ok: false, code: 'invalid', error: 'This machine has no chain reactions.' }
+        const files = r.type === 'chain.start' || r.type === 'chain.direct' ? (r.attachments ?? []) : []
+        if (files.some(p => !isUpload(this.d.uploadsDir, p))) return { ok: false, code: 'invalid', error: 'An attachment is gone; add it again.' }
         if (r.type === 'chain.start') {
-          return chainOutcome(await chains.start({ folder: resolve(expandHome(r.folder)), kind: r.kind, focus: r.focus, direction: r.direction, source: name, allowed: spec => this.guard(spec, session.role) }))
+          return chainOutcome(
+            await chains.start({ folder: resolve(expandHome(r.folder)), kind: r.kind, focus: r.focus, direction: r.direction, attachments: files, source: name, allowed: spec => this.guard(spec, session.role) }),
+          )
         }
         // Any device that may stop a task may stop a chain; having it build more takes a folder apps may use.
         if (r.type === 'chain.stop') return chainOutcome(await chains.stop(r.chain, { now: r.now }))
         const folder = chains.get(r.chain)?.folder
         if (folder && !isAllowed(folder, roots)) return { ok: false, code: 'policy', error: 'That chain reaction works outside the folders this machine shares with apps.' }
-        return chainOutcome(r.type === 'chain.answer' ? await chains.answer(r.chain, { round: r.round, answer: r.answer, ideas: r.ideas, n: r.n }) : await chains.direct(r.chain, { focus: r.focus, direction: r.direction }))
+        return chainOutcome(r.type === 'chain.answer' ? await chains.answer(r.chain, { round: r.round, answer: r.answer, ideas: r.ideas, n: r.n }) : await chains.direct(r.chain, { focus: r.focus, direction: r.direction, note: r.note, unnote: r.unnote, attachments: files }))
       }
       case 'settings.chain': {
         const { type: _type, id: _id, ideas, features, ...rest } = r
@@ -866,6 +885,16 @@ export class Router {
         // After the answer is on its way. A non-zero exit, so launchd and systemd start it again.
         setTimeout(() => this.d.restart(), 500)
         return { ok: true, text: `Restarting Afterhours on ${this.d.machine().name}.` }
+      case 'update': {
+        const updates = this.d.updates
+        if (!updates) return { ok: false, code: 'unsupported', error: 'This machine can’t be updated from here.' }
+        if (r.action === 'status') return { ok: true, data: updates.info() satisfies UpdateInfo }
+        this.d.log(`${name} ${r.action === 'install' ? 'asked for the newest version' : `turned updating by itself ${r.on ?? true ? 'on' : 'off'}`}`)
+        const done = r.action === 'install' ? await updates.install() : updates.setAuto(r.on ?? true)
+        const info = updates.info() satisfies UpdateInfo
+        if (!done.ok) return { ok: false, code: info.byHand ? 'unsupported' : 'failed', error: done.text }
+        return { ok: true, text: done.text, data: info }
+      }
       case 'claude': {
         let folder: string | null = null
         if (r.folder) {

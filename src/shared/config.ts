@@ -135,6 +135,8 @@ export interface Config {
    * work stacks into one line instead of conflicting (`cq stack off`: each starts from your checkout).
    */
   stack: boolean
+  /** Put a new version in by itself, when nothing runs or waits. Off: it only says when one is out. */
+  autoUpdate: boolean
   /** Remote access from the Afterhours apps, through a relay. Set up with `cq pair`. */
   remote: RemoteConfig
   claudePath?: string
@@ -211,12 +213,13 @@ export const DEFAULT_CONFIG: Config = {
   reopenInVsCode: true,
   takeOverVsCode: true,
   digest: { at: '21:00' },
-  chain: { wait: 10, build: 'plan', scout: 'plan', ideas: { model: null, effort: null }, features: { model: null, effort: null }, count: 0 },
+  chain: { wait: 10, build: 'plan', scout: 'plan', ideas: { model: null, effort: null }, features: { model: null, effort: null }, count: 0, keepWeekly: 0 },
   parallel: 1,
   keepAwake: true,
   keepAwakeLidClosed: false,
   network: { reconnect: true, prefer: [] },
   stack: true,
+  autoUpdate: false,
   remote: { enabled: false, relay: null, name: null, allowedRoots: [], allowBypass: false, allowScreens: true, allowTyping: true, allowMac: true, serve: null, publicUrl: null },
 }
 

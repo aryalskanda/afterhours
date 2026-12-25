@@ -105,9 +105,14 @@ export class AccountSwitch {
     return this.state
   }
 
+  /** A switch is under way. */
+  get switching(): boolean {
+    return ['waiting', 'starting', 'link', 'checking'].includes(this.state.stage)
+  }
+
   /** Starts a switch (or says where the one going on is). */
   async start(): Promise<SwitchState> {
-    if (this.state.stage === 'waiting' || this.state.stage === 'starting' || this.state.stage === 'link' || this.state.stage === 'checking') return this.state
+    if (this.switching) return this.state
     const running = this.d.running()
     if (running.length > 0) {
       if (!this.d.paused()) {

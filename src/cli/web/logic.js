@@ -290,6 +290,17 @@ function limitRows(limits, now) {
   }
 }
 
+/** Limit resets nobody has used yet: "1 weekly limit reset, to use by Jan 5". Empty when none is known. */
+function heldOf(limits, now) {
+  const held = (limits.resets ?? []).filter(r => !r.untilAt || r.untilAt > now)
+  return held.map(r => `${heldLabel(r)}${r.until ? `, to use by ${r.until}` : ''}`).join(', and ')
+}
+
+/** What an uncontrolled chain reaction leaves of the weekly limit, as [percent, words]: yours is always there. */
+function keepChoices(keep) {
+  return [...new Set([...CHAIN_KEEPS, keep])].sort((a, b) => a - b).map(n => [n, n === 0 ? 'Use all of it' : `Keep ${n}%`])
+}
+
 /** What a chain reaction does if nobody answers, and when. */
 function withoutAnswer(chain, now) {
   const next = chain.ask.kind === 'next'
