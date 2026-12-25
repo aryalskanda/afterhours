@@ -10,7 +10,8 @@
 //   3. waits for the required checks, then merges it,
 //   4. tags the merge commit vX.Y.Z and pushes the tag,
 //   5. watches the Release workflow, which builds macOS (arm64, x64), Linux (arm64, x64) and Windows
-//      from that one tag and publishes them together with the checksums and the install scripts,
+//      from that one tag, and a tmux for each Mac and Linux system, and publishes them together with
+//      the checksums and the install scripts,
 //   6. checks the release has every file, and that "latest" (what the install commands download) is it.
 // Anyone who installs after that gets this version, on any system; running installs are told by
 // their daemon within hours to run `cq update`.
@@ -22,20 +23,28 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isNewer, parseVersion } from '../src/daemon/updates'
 
-/** Every file a release must have: the five builds, the checksums and the two install scripts. */
+/**
+ * Every file a release must have: the five builds, tmux for each system that uses it (the installers
+ * get it from here), the checksums, the two install scripts, and the licenses of what's in that tmux.
+ */
 export const REQUIRED_ASSETS = [
   'cq-darwin-arm64',
   'cq-darwin-x64',
   'cq-linux-arm64',
   'cq-linux-x64',
   'cq-windows-x64.exe',
+  'tmux-darwin-arm64',
+  'tmux-darwin-x64',
+  'tmux-linux-arm64',
+  'tmux-linux-x64',
   'SHA256SUMS',
   'install.sh',
   'install.ps1',
+  'NOTICE',
 ]
 
 /** The builds each listed in SHA256SUMS (the installers check their download against it). */
-export const CHECKSUMMED = REQUIRED_ASSETS.filter(a => a.startsWith('cq-'))
+export const CHECKSUMMED = REQUIRED_ASSETS.filter(a => /^(cq|tmux)-/.test(a))
 
 export type Bump = 'patch' | 'minor' | 'major'
 

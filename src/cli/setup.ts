@@ -11,10 +11,10 @@ import type { Effort, ExecMode } from '../shared/types'
 import { inContainer, installHint, isMac, isWindows, isWsl } from '../platform/os'
 import { copyText, findToken, maskToken, openLink, readClipboard } from './clipboard'
 import { called, CLAUDE_INSTALLER, claudeStatus, doctor, type ClaudeStatus } from './doctor'
-import { cqByPath, cqCommand, install, migrateIfNeeded } from './install'
+import { cqByPath, cqCommand, ensureTmux, install, installerLine, migrateIfNeeded } from './install'
 import { detectModels, type DetectedModel } from '../daemon/models'
 import { BOTFATHER, checkToken, connectBot } from './telegram'
-import { ask, confirmYes, daemonHealth, installPackage, restartAgent, run, runHere } from './util'
+import { ask, confirmYes, daemonHealth, restartAgent, run, runHere } from './util'
 
 /** "/Users/me/code" → "~/code" (on Windows "C:\Users\me\code" → "~/code" too, which expandHome reads back). */
 const tilde = (p: string) => {
@@ -189,7 +189,8 @@ export function gitStep(o: { find?: () => string | null; here?: (argv: string[])
   if (!find()) {
     console.log('  Git for Windows is missing; installing it (Windows may ask you to allow it)…')
     if (!here([...installHint('git').split(' '), '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements']) || !find()) {
-      console.log('  ✖ Git did not install. Install it from https://git-scm.com/downloads/win, open a new terminal, and run cq setup again.')
+      // Not every PC has winget; the installer has another way.
+      console.log(`  ✖ Git did not install that way. ${BRAND.name}'s installer gets it without winget. Paste this into PowerShell:\n      ${installerLine(true)}`)
       return false
     }
   }
@@ -392,21 +393,9 @@ async function walkThrough(o: { custom?: boolean }): Promise<void> {
   await doctor()
 }
 
+/** It comes with Afterhours, so nobody is asked. */
 async function tmuxStep(): Promise<boolean> {
-  if (!findExecutable('tmux')) {
-    // It comes with Afterhours: installed here without asking (sudo may ask for your password).
-    console.log('  tmux is missing; installing it…')
-    const r = installPackage('tmux')
-    if (!r.ok || !findExecutable('tmux')) {
-      const hint = installHint('tmux')
-      console.log(
-        r.ran
-          ? `  ✖ That did not work${isMac ? ' (Homebrew is from https://brew.sh)' : ''}. Install tmux yourself (${hint}), then run cq setup again.`
-          : `  ✖ No package manager found. Install tmux (${hint}), then run cq setup again.`,
-      )
-      return false
-    }
-  }
+  if (!(await ensureTmux({ say: line => console.log(`  ${line}`), again: 'cq setup' }))) return false
   console.log(`  ✔ ${run([findExecutable('tmux')!, '-V']).out}`)
   return true
 }

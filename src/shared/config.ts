@@ -34,6 +34,8 @@ export const paths = {
   statusScript: join(CQ_HOME, 'bin', 'cq-statusline'),
   /** Windows: the lid action to put back after holding it (platform/power.ts). */
   lidAction: join(CQ_HOME, 'lid.json'),
+  /** macOS and Linux: the tmux that came with Afterhours, where there was none (ensureTmux in cli/install.ts). */
+  tmux: join(CQ_HOME, 'bin', 'tmux'),
   tmuxConf: join(CQ_HOME, 'tmux.conf'),
   /** Windows: where the terminal host (what tmux is elsewhere) listens. */
   termHost: join(CQ_HOME, 'term.json'),
@@ -410,9 +412,10 @@ export function cleanEnv(extra: Record<string, string> = {}): Record<string, str
   return { ...env, ...extra }
 }
 
+/** A program: where the config says, else from the daemon's PATH, and last what came with Afterhours (paths.tmux). */
 export function findExecutable(name: string, configured?: string): string | null {
   if (configured && existsSync(configured)) return configured
-  return Bun.which(name, { PATH: searchPath() })
+  return Bun.which(name, { PATH: searchPath() }) ?? Bun.which(name, { PATH: paths.bin })
 }
 
 /** Windows: Git for Windows' bash, which Claude Code needs there (it runs its commands with it). */

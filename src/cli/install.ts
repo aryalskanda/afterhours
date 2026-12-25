@@ -100,9 +100,10 @@ export function buildLauncher(): { path: string; built: boolean } | null {
   if (existsSync(launcherPath) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === hash) {
     return { path: launcherPath, built: false }
   }
-  const clang = findExecutable('clang')
+  // Without Apple's tools there's a clang too, but it only opens their installer.
+  const clang = hasDevTools() ? findExecutable('clang') : null
   if (!clang) {
-    console.log(`No C compiler (install Xcode's command line tools to get one), so ${BRAND.name} runs without its launcher.`)
+    console.log(`No C compiler (it comes with Apple's command line tools), so ${BRAND.name} runs without its launcher.`)
     return null
   }
   const source = join(paths.bin, 'cq-launcher.c')
@@ -221,7 +222,9 @@ export interface InstallResult {
 export async function install(): Promise<InstallResult | null> {
   if (!migrateIfNeeded()) return null
   ensureHome()
-  ensureTmux()
+  // These can take minutes, so they come before the daemon is stopped.
+  await ensureDevTools()
+  await ensureTmux()
   const svc = service()
   // Stop a running daemon first: overwriting the binary under a live process can crash it.
   svc.stop()
@@ -235,15 +238,91 @@ export async function install(): Promise<InstallResult | null> {
 }
 
 /**
- * tmux runs every task, so it comes with the install (a machine set up another way, or updated
- * from a version that never needed it, gets it here). Says what to do if it can't be installed.
+ * tmux runs every task, so it comes with the install: the system's when it has one, else the one-file
+ * build from our release, in ~/.afterhours/bin, else the package manager's. Ours goes first because it
+ * takes no password and no Homebrew. `cq update` leaves it as it is, since running tasks live in it.
+ * Says what to do when none of them works.
  */
-export function ensureTmux(): boolean {
-  if (isWindows || findExecutable('tmux')) return true
-  console.log('tmux (it runs the tasks) is missing; installing it…')
-  const r = installPackage('tmux')
-  if (r.ok && findExecutable('tmux')) return true
-  console.log(`Couldn't install tmux${r.ran ? '' : ' (no package manager found)'}. Install it (${installHint('tmux')}), then run cq install again.`)
+export async function ensureTmux(
+  o: {
+    find?: () => string | null
+    /** Where our builds are, and where one goes. */
+    from?: string
+    to?: string
+    byPackage?: () => { ok: boolean; ran: boolean }
+    say?: (line: string) => void
+    /** The command that comes back here. */
+    again?: string
+  } = {},
+): Promise<boolean> {
+  const { find = () => findExecutable('tmux'), from = LATEST, to = paths.tmux, byPackage = () => installPackage('tmux'), say = console.log, again = 'cq install' } = o
+  if (isWindows || find()) return true
+  say('tmux, which runs the tasks, is missing; downloading it…')
+  const next = `${to}.${process.pid}.download`
+  try {
+    const name = releaseAsset().replace(/^cq-/, 'tmux-')
+    // `cq setup` can be the first thing that runs. Only yours, as ensureHome makes it.
+    mkdirSync(dirname(to), { recursive: true, mode: 0o700 })
+    writeFileSync(next, await verifiedDownload(`${from}/${name}`, `${from}/SHA256SUMS`), { mode: 0o755 })
+    const version = run([next, '-V'])
+    if (!version.ok) throw new Error(`it doesn't run here: ${version.out}`)
+    renameSync(next, to)
+    say(`Installed ${version.out} (${to}).`)
+    return true
+  } catch (err) {
+    rmSync(next, { force: true })
+    say(`That didn't work: ${(err instanceof Error ? err.message : String(err)).replace(/[.?!\s]+$/, '')}.`)
+  }
+  const r = byPackage()
+  if (r.ok && find()) return true
+  say(`Couldn't install tmux${r.ran ? '' : ' (no package manager found)'}. Install it (${installHint('tmux')}), then run ${again} again.`)
+  return false
+}
+
+/**
+ * Whether Apple's command line tools are on this Mac: git, and the compiler the launcher is built with.
+ * /usr/bin has a git and a clang without them too, but all those do is open Apple's installer.
+ */
+export function hasDevTools(): boolean {
+  const dir = run(['xcode-select', '-p'])
+  return dir.ok && existsSync(join(dir.out, 'usr', 'bin', 'git'))
+}
+
+/** macOS: starts Apple's installer for those tools when they're missing, and waits for it (install.sh does the same). */
+export async function ensureDevTools(
+  o: { has?: () => boolean; complete?: () => boolean; start?: () => void; installerOpen?: () => boolean; sleep?: () => Promise<void>; tty?: boolean; say?: (line: string) => void } = {},
+): Promise<boolean> {
+  const {
+    // Another git will do: then only the launcher is missing, and it runs without that.
+    has = () => !isMac || hasDevTools() || findExecutable('git') !== '/usr/bin/git',
+    // The SDK is the last part to arrive, and nothing compiles without it.
+    complete = () => hasDevTools() && run(['xcrun', '--show-sdk-path']).ok,
+    start = () => void run(['xcode-select', '--install']),
+    installerOpen = () => run(['pgrep', '-f', '[I]nstall Command Line Developer Tools.app']).ok,
+    sleep = () => Bun.sleep(2000),
+    tty = process.stdin.isTTY === true,
+    say = console.log,
+  } = o
+  if (has()) return true
+  // With nobody there to click Install, waiting would be for nothing.
+  if (!tty) {
+    say("Apple's command line tools (git and a compiler) aren't on this Mac. This gets them: xcode-select --install")
+    return false
+  }
+  start()
+  say("Apple's command line tools (git and a compiler) are missing. Apple has opened a window on this Mac's screen: click Install there, then Agree.")
+  say("It takes a few minutes. This goes on by itself when it's done.")
+  // Apple's window stays open until it's done. Half a minute without it: it was closed, or never came.
+  for (let gone = 0; gone < 15; gone = installerOpen() ? 0 : gone + 1) {
+    await sleep()
+    if (complete()) return true
+  }
+  if (has()) return true
+  say(
+    existsSync('/Library/Developer/CommandLineTools/usr/bin/git')
+      ? "They're on this Mac, but it's set to use others, which aren't. Put that right with: sudo xcode-select --reset"
+      : `They didn't install, and Apple will ask again whenever a task uses git. To get them: xcode-select --install`,
+  )
   return false
 }
 
@@ -305,15 +384,34 @@ export async function update(): Promise<void> {
   if (!asset) throw new Error(`release ${release.tag} has no build for ${process.platform} ${process.arch}`)
   const sums = release.assets.find(a => a.name === 'SHA256SUMS')
   if (!sums) throw new Error(`release ${release.tag} has no SHA256SUMS to check the download against`)
-  const expected = checksumFor(await (await fetch(sums.browser_download_url)).text(), asset.name)
-  const bytes = new Uint8Array(await (await fetch(asset.browser_download_url)).arrayBuffer())
-  const actual = new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
-  if (!expected || actual !== expected) throw new Error(`the download of ${asset.name} doesn't match its checksum; nothing was changed`)
+  const bytes = await verifiedDownload(asset.browser_download_url, sums.browser_download_url)
   // Next to the binary, so the final rename stays on one volume and is atomic.
   const tmp = `${paths.binary}.${process.pid}.download`
   writeFileSync(tmp, bytes, { mode: 0o755 })
   replaceBinary(tmp)
   console.log(`Updated to ${release.tag}. ${BRAND.name} restarts itself with it in a moment.`)
+}
+
+/** Where the newest release's files are. */
+const LATEST = `https://github.com/${BRAND.repo}/releases/latest/download`
+
+/** A file of a release, checked against the release's SHA256SUMS. */
+async function verifiedDownload(url: string, sumsUrl: string): Promise<Uint8Array> {
+  const get = async (from: string) => {
+    const res = await fetch(from)
+    if (!res.ok) throw new Error(`${from} answered ${res.status}`)
+    return res
+  }
+  const name = url.slice(url.lastIndexOf('/') + 1)
+  const bytes = new Uint8Array(await (await get(url)).arrayBuffer())
+  const expected = checksumFor(await (await get(sumsUrl)).text(), name)
+  if (!expected || new Bun.CryptoHasher('sha256').update(bytes).digest('hex') !== expected) throw new Error(`the download of ${name} doesn't match its checksum; nothing was changed`)
+  return bytes
+}
+
+/** What you paste to install it again: it gets whatever is missing, and leaves your queue and settings as they are. */
+export function installerLine(windows = isWindows): string {
+  return windows ? `irm ${LATEST}/install.ps1 | iex` : `curl -fsSL ${LATEST}/install.sh | sh`
 }
 
 /** The release file for this computer: cq-darwin-arm64, cq-linux-x64, cq-windows-x64.exe… */

@@ -16,8 +16,9 @@ import { foldersCommand } from './folders'
 import { networkCommand } from './network'
 import { auditCommand, devicesCommand, pairCommand, remoteCommand } from './remote'
 import { chooseFolder, setup, telegramStep } from './setup'
-import { installHint, isWindows } from '../platform/os'
+import { isWindows } from '../platform/os'
 import { runService } from '../platform/service'
+import { tmuxInUse } from '../daemon/tmux'
 import { telegramCommand } from './telegram'
 import { web } from './web'
 import { ask, daemonUrl, restartAgent } from './util'
@@ -142,9 +143,9 @@ async function attachWindows(): Promise<void> {
 
 function attach(): Promise<void> | void {
   if (isWindows) return attachWindows()
-  const tmux = findExecutable('tmux', loadConfig().tmuxPath)
+  const tmux = tmuxInUse(findExecutable('tmux', loadConfig().tmuxPath))
   if (!tmux) {
-    console.error(`tmux not found. Install it with: ${installHint('tmux')}`)
+    console.error('tmux not found. This gets it: cq install')
     process.exit(1)
   }
   const env = { ...process.env }

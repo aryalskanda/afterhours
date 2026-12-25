@@ -20,7 +20,7 @@ irm https://github.com/aryalskanda/afterhours/releases/latest/download/install.p
 
 It stops only for what needs you: signing in to Claude, making your bot and tapping **Start**. Step by step:
 
-1. **Git for Windows**, if it isn't installed (`winget install Git.Git`; Windows may ask you to allow it).
+1. **Git for Windows**, if it isn't installed (`winget install Git.Git`; Windows may ask you to allow it). On a PC without `winget` it downloads Git's own installer, checks who signed it and runs it without questions.
 2. **Claude Code**, if it isn't installed (`irm https://claude.ai/install.ps1 | iex`, Anthropic's installer).
 3. **Afterhours itself**: it downloads `cq.exe`, checks it against the release's checksums, puts it in `%USERPROFILE%\.afterhours\bin` and adds that folder to your Path.
 4. **`cq setup`**, which does the rest:
@@ -94,7 +94,7 @@ Use **PowerShell** or **Windows Terminal**:
 ## Troubleshooting
 
 - **`cq` is not recognized.** Open a new terminal window, since the installer changed your Path. Or run it by its full path: `& "$env:USERPROFILE\.afterhours\bin\cq.exe" doctor`.
-- **`cq doctor` says Git for Windows isn't found.** Run `winget install --id Git.Git -e`, or install it from <https://git-scm.com/downloads/win>, then open a new terminal. If Git is somewhere unusual, set `CLAUDE_CODE_GIT_BASH_PATH` to its `bash.exe`.
+- **`cq doctor` says Git for Windows isn't found.** Paste the install line above again: it gets Git, with `winget` or without, and leaves your queue and settings as they are. If Git is somewhere unusual, set `CLAUDE_CODE_GIT_BASH_PATH` to its `bash.exe`.
 - **Claude Code installed with npm.** That's fine: Afterhours finds the real `claude.exe` behind npm's `claude.cmd`. If it still can't, set `claudePath` in `%USERPROFILE%\.afterhours\config.json` to your `claude.exe`.
 - **The first task waits on a question.** The first time Claude Code runs in a folder, it asks whether to trust it. Your phone gets a 🔐 with **Allow** (or answer with `cq y <code>`). A first-run notice from Claude Code itself (for example about the Claude in Chrome extension) shows on **Screen**: use **Keys → Esc** from the bot, or `cq keys esc`.
 - **Windows Defender scans `cq.exe`** the first time it runs, so the first start can take a few seconds.

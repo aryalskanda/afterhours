@@ -81,6 +81,7 @@ Then restart the daemon and run `bun src/cli/cq.ts telegram` in the same shell. 
 | `src/platform/` | What differs by system: the background service, staying awake and sleeping |
 | `src/cli/` | `cq` and `cq setup` |
 | `bin/cq-launcher.c` | The macOS launcher that holds Full Disk Access |
+| `scripts/build-tmux.sh` | Builds the one-file `tmux` in a release, for computers without one |
 | `test/` | The tests, with fakes for tmux, Telegram and the system in `test/fakes.ts` |
 
 ## Making a change
@@ -107,7 +108,7 @@ Then restart the daemon and run `bun src/cli/cq.ts telegram` in the same shell. 
 
   It uses your Claude sign-in, runs three small Haiku tasks, and costs a few cents. If you can't run it, say so in the pull request. Maintainers also run it before every release.
 
-- **Anything system-specific** (`src/platform/`, `install.sh`, `install.ps1`): say in the pull request which systems you tested on.
+- **Anything system-specific** (`src/platform/`, `install.sh`, `install.ps1`, `scripts/build-tmux.sh`): say in the pull request which systems you tested on.
 
 ## Commit messages
 

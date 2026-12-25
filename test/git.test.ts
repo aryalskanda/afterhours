@@ -1,7 +1,8 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { searchFiles } from '../src/daemon/files'
 import { branchSlug, git, parseDiffLists } from '../src/daemon/system'
 
 function sh(cwd: string, ...args: string[]): string {
@@ -27,6 +28,31 @@ function repo(): string {
 test('branchSlug', () => {
   expect(branchSlug('Add a dark mode toggle to the settings page!')).toBe('add-a-dark-mode-toggle')
   expect(branchSlug('🚀🚀')).toBe('task')
+})
+
+test('a computer without git: every folder is one that isn’t in git, and nothing throws', async () => {
+  const root = repo()
+  const spawn = Bun.spawn
+  // What Bun does when there's no such program.
+  const missing = spyOn(Bun, 'spawn').mockImplementation(((...args: Parameters<typeof spawn>) => {
+    if ((args[0] as unknown as string[])[0] === 'git') throw Object.assign(new Error('Executable not found in $PATH: "git"'), { code: 'ENOENT' })
+    return spawn(...args)
+  }) as typeof spawn)
+  try {
+    // Null is what sends a task to run right in its folder.
+    expect(await git.worktree(root, 7, 'Add dark mode')).toBeNull()
+    expect(await git.head(root)).toBeNull()
+    expect(await git.branchOf(root)).toBeNull()
+    expect(await git.diffStat(root, null)).toBeNull()
+    expect(await git.snapshot(root)).toBeNull()
+    expect(await git.changes(root, 'HEAD', 'HEAD')).toBeNull()
+    expect(await git.commitAll(root, 'work')).toBe(false)
+    expect((await searchFiles(root, 'app')).map(f => f.path)).toEqual(['web/app.js'])
+    expect(missing).toHaveBeenCalled()
+  } finally {
+    missing.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('a task gets its own branch and worktree, and its work is committed there', async () => {

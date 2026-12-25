@@ -14,7 +14,8 @@ import { powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/po
 import { wifiSystem } from '../platform/network'
 import { service } from '../platform/service'
 import { freeBytes, gb, LOW_BYTES } from '../daemon/disk'
-import { cqCommand, launcherPath, updateLine } from './install'
+import { tmuxInUse } from '../daemon/tmux'
+import { cqCommand, hasDevTools, installerLine, launcherPath, updateLine } from './install'
 import { relayHealth } from './remote'
 import { daemonHealth, run, runAsync, shellQuote } from './util'
 
@@ -75,20 +76,6 @@ export function called(name: string, path: string): string {
   return isWindows ? path : path.replace(homedir() + '/', '~/')
 }
 
-/** What installs a package here, as lines to paste: on a Mac without Homebrew, Homebrew first. */
-function installLines(pkg: string): Line[] | undefined {
-  if (isMac) {
-    const brew = findExecutable('brew')
-    if (brew) return [{ run: `${called('brew', brew)} install ${pkg}` }]
-    return [
-      { say: 'It comes from Homebrew, which isn’t here yet. Install that first:', run: '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"' },
-      { say: `Then ${pkg}:`, run: `${process.arch === 'arm64' ? '/opt/homebrew' : '/usr/local'}/bin/brew install ${pkg}` },
-    ]
-  }
-  const line = packageLine('install', pkg)
-  return line ? [{ run: line }] : undefined
-}
-
 /** What opens config.json to correct it. */
 function editLine(): string {
   const file = shellQuote(paths.config, isWindows)
@@ -129,14 +116,25 @@ export async function checks(o: { health?: Health | null } = {}): Promise<Check[
     else bad(`${osLabel()} is too old: tasks need Windows 10 version 1809 (build ${MIN_WINDOWS_BUILD}) or newer`)
     const bash = findGitBash()
     if (bash) ok(`Git Bash: ${bash}`)
-    else bad('Git for Windows not found (Claude Code needs its bash)', { hint: `: ${installHint('git')}`, fix: installLines('git') })
+    else {
+      // Not every PC has winget; our own installer gets Git without it.
+      const line = Bun.which('winget') ? installHint('git') : installerLine()
+      bad('Git for Windows not found (Claude Code needs its bash)', { hint: `: ${line}`, fix: [{ run: line }] })
+    }
     const host = await findHost()
     info(host ? `Terminal host: running (pid ${host.pid})` : 'Terminal host: starts with the first task')
   } else {
-    const tmux = findExecutable('tmux', config.tmuxPath)
+    const tmux = tmuxInUse(findExecutable('tmux', config.tmuxPath))
     if (tmux) ok(`tmux: ${run([tmux, '-V']).out}`)
-    else bad('tmux not found', { hint: `: ${installHint('tmux')}`, fix: installLines('tmux') })
+    else bad('tmux not found', { hint: ' (cq install gets it)', fix: [{ say: `This gets it, and starts ${BRAND.name}:`, run: `${cq} install` }] })
     ready &&= tmux !== null
+    const git = findExecutable('git')
+    if (!git) {
+      const line = packageLine('install', 'git')
+      warn('git not found: tasks change your files directly, not on a branch of their own', { hint: ` (${installHint('git')})`, fix: line ? [{ run: line }] : undefined })
+    } else if (isMac && git === '/usr/bin/git' && !hasDevTools()) {
+      bad('Apple’s command line tools (git and a compiler) are missing', { hint: ' (cq install gets them)', fix: [{ say: 'This opens Apple’s installer. Click Install there, and the rest is done for you:', run: `${cq} install` }] })
+    }
   }
 
   const svc = service()

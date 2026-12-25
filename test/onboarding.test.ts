@@ -194,9 +194,11 @@ describe('what setup does without asking', () => {
     expect(installed.ran[0]!.slice(-4)).toEqual(['--source', 'winget', '--accept-package-agreements', '--accept-source-agreements'])
     expect(installed.shown).toContain(`(${bash})`)
     expect(await git(bash, bash)).toMatchObject({ value: true, ran: [] })
+    // No winget, or it can't: the installer has another way, so nobody is sent to a website.
     const failed = await git(null)
     expect(failed.value).toBe(false)
-    expect(failed.shown).toContain('https://git-scm.com/downloads/win')
+    expect(failed.shown).toMatch(/irm https:\/\/github\.com\/\S+\/install\.ps1 \| iex/)
+    expect(failed.shown).not.toContain('git-scm.com')
   })
 
   test('the folder is the best one found; folders you have stay as they are', () => {

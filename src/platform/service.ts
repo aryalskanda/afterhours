@@ -328,10 +328,12 @@ export function noServiceHelp(): string {
   const wsl = isWsl()
     ? '\n  In WSL, turn systemd on: add these lines to /etc/wsl.conf, then run `wsl --shutdown` in Windows and open Ubuntu again:\n      [boot]\n      systemd=true\n  Then run cq install again.'
     : ''
+  // The one that came with Afterhours isn't on the PATH.
+  const tmux = Bun.which('tmux') ? 'tmux' : paths.tmux
   return (
     `There's no systemd user session here, so ${BRAND.name} can't start by itself. Run it yourself:\n` +
     '  • in a container: make `cq daemon` the command (the Docker image does);\n' +
-    `  • in a terminal that stays open: tmux new -d -s ${BRAND.slug}-daemon cq daemon` +
+    `  • in a terminal that stays open: ${tmux} new -d -s ${BRAND.slug}-daemon cq daemon` +
     wsl
   )
 }

@@ -16,7 +16,7 @@ curl -fsSL https://github.com/aryalskanda/afterhours/releases/latest/download/in
 ```
 
 The script:
-- installs tmux, git and curl with your package manager (`sudo` may ask for your password) and Claude Code with Anthropic's installer, where they're missing;
+- gets what's missing: tmux from the release, as one file in `~/.afterhours/bin`; git and curl with your package manager (`sudo` may ask for your password); and Claude Code with Anthropic's installer. An account without `sudo` is fine: without git, tasks change your files directly instead of on a branch of their own;
 - downloads the build for your machine and checks it against the release's checksums;
 - runs `cq install`, which puts `cq` in `~/.afterhours/bin`, links it into `~/.local/bin`, and starts it as a **systemd user service**;
 - runs `cq setup`, which stops for two things: signing in to Claude, and your Telegram bot. It opens BotFather with `/newbot` typed and takes the token from your clipboard, or you paste it. Then it opens your new bot and shows a QR code for your phone: tap **Start**, and it's paired.
@@ -100,4 +100,4 @@ docker exec -it afterhours cq telegram <token>  # connect your Telegram bot
 
 ## Checking it
 
-- `cq doctor` checks Claude Code, tmux, the service (and whether it lingers) and Telegram.
+- `cq doctor` checks Claude Code, tmux, git, the service (and whether it lingers) and Telegram.

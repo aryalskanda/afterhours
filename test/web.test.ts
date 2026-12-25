@@ -2,7 +2,7 @@
 // with and without a daemon. Browsers are stand-ins, and every home and port is a throwaway.
 
 import { afterAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { formatChecks, type Check } from '../src/cli/doctor'
@@ -29,6 +29,7 @@ const MAC: Env = {
   update: 'cq update',
   customHome: null,
   socket: 'afterhours',
+  ownTmux: false,
   lid: true,
   wifi: true,
   lidRule: null,
@@ -100,11 +101,13 @@ describe('the commands', () => {
     const removal = card(MAC, 'Remove it completely')!.lines[0]!.run
     const scratch = card(MAC, 'Start from scratch')!.lines[0]!.run
     // One set of stand-ins for every run: macOS takes a moment to look over each new program.
-    const bin = stubs('remove', { cq: 'exit $UNINSTALL', tmux: 'echo "no server running" >&2; exit 1', curl: 'echo \'echo installed >>"$LOG"\'' }, 'echo "${0##*/} $*" >>"$LOG"')
+    const bin = stubs('remove', { cq: 'exit $UNINSTALL', tmux: 'echo "no server running" >&2; exit 1', 'own-tmux': 'echo "  which is $0" >>"$LOG"', curl: 'echo \'echo installed >>"$LOG"\'' }, 'echo "${0##*/} $*" >>"$LOG"')
     const go = (shell: string, line: string, uninstall: number) => {
       const home = mkdtempSync(join(root, 'home-'))
       const log = join(home, 'log')
-      mkdirSync(join(home, '.afterhours'))
+      mkdirSync(join(home, '.afterhours', 'bin'), { recursive: true })
+      // The tmux that came with it, which isn't on the PATH: it calls itself by where it is.
+      symlinkSync(join(bin, 'own-tmux'), join(home, '.afterhours', 'bin', 'tmux'))
       writeFileSync(join(home, '.afterhours', 'config.json'), '{}')
       Bun.spawnSync([shell, '-c', line], { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LOG: log, UNINSTALL: String(uninstall) }, stdout: 'ignore', stderr: 'ignore' })
       return { kept: existsSync(join(home, '.afterhours')), log: readFileSync(log, 'utf8').trim().split('\n') }
@@ -113,6 +116,8 @@ describe('the commands', () => {
       expect(go(shell, removal, 1)).toEqual({ kept: true, log: ['cq uninstall'] })
       expect(go(shell, removal, 0)).toEqual({ kept: false, log: ['cq uninstall', 'tmux -L afterhours kill-server'] })
       expect(go(shell, scratch, 0)).toEqual({ kept: false, log: ['cq uninstall', 'tmux -L afterhours kill-server', expect.stringMatching(/^curl -fsSL https:.*install\.sh$/), 'installed'] })
+      const own = go(shell, card({ ...MAC, ownTmux: true }, 'Remove it completely')!.lines[0]!.run, 0)
+      expect(own).toEqual({ kept: false, log: ['cq uninstall', 'tmux -L afterhours kill-server', expect.stringMatching(/which is \S+\/\.afterhours\/bin\/tmux$/)] })
     }
   }, 20_000)
 

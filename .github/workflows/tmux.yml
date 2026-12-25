@@ -1,0 +1,36 @@
+# tmux as one file for each Mac and Linux system (scripts/build-tmux.sh). A release has them for
+# computers without tmux: install.sh and `cq install` get it from there. release.yml calls this. A pull
+# request that changes the build runs it too, so a release is never the first to try it.
+name: tmux
+
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - scripts/build-tmux.sh
+      - .github/workflows/tmux.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      matrix:
+        include:
+          - { target: darwin-arm64, os: macos-15 }
+          - { target: darwin-x64, os: macos-15-intel }
+          - { target: linux-arm64, os: ubuntu-24.04-arm }
+          - { target: linux-x64, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: sh scripts/build-tmux.sh ${{ matrix.target }} dist/tmux-${{ matrix.target }}
+      - name: It runs here, too (the Linux ones are built in a container)
+        run: dist/tmux-${{ matrix.target }} -V
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tmux-${{ matrix.target }}
+          path: dist/tmux-${{ matrix.target }}
+          if-no-files-found: error

@@ -53,9 +53,9 @@ import { hasFullDiskAccess, KeepAwake, openInVsCode, reopenInVsCode } from '../p
 import { powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
 import { reachable, wifiSystem } from '../platform/network'
 import { NetworkWatch } from './network'
-import { installHint, isMac, isWindows, osLabel } from '../platform/os'
+import { isMac, isWindows, osLabel } from '../platform/os'
 import { systemProcs } from './procs'
-import { Tmux, TMUX_CONF, type TmuxDriver } from './tmux'
+import { Tmux, TMUX_CONF, tmuxInUse, type TmuxDriver } from './tmux'
 import { WinTerm } from './winterm'
 import { SessionWatcher } from './watch'
 
@@ -107,10 +107,10 @@ export async function runDaemon(): Promise<void> {
   }
 
   const claudePath = findClaude(config.claudePath)
-  const tmuxPath = isWindows ? 'conpty' : findExecutable('tmux', config.tmuxPath)
+  const tmuxPath = isWindows ? 'conpty' : tmuxInUse(findExecutable('tmux', config.tmuxPath))
   if (!claudePath || !tmuxPath) {
     const what = !claudePath ? (isWindows ? 'claude.exe' : 'claude') : 'tmux'
-    log(`can't start: ${what} not found (set ${claudePath ? 'tmuxPath' : 'claudePath'} in ${paths.config}${claudePath ? `, or install it: ${installHint('tmux')}` : ''})`)
+    log(`can't start: ${what} not found (${claudePath ? `cq install gets it, or set tmuxPath in ${paths.config}` : `set claudePath in ${paths.config}`})`)
     process.exit(1)
   }
   const terminals: TmuxDriver = isWindows ? new WinTerm(selfCommand(), cleanEnv()) : new Tmux(tmuxPath, TMUX_SOCKET, paths.tmuxConf, cleanEnv())

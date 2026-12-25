@@ -4,7 +4,8 @@
 #   irm https://github.com/{{repo}}/releases/latest/download/install.ps1 | iex
 #
 # What it does:
-#   1. Git for Windows, if it's missing (Claude Code runs its commands with Git Bash), with winget;
+#   1. Git for Windows, if it's missing (Claude Code runs its commands with Git Bash): with winget, or
+#      with Git's own installer on a PC without winget;
 #   2. Claude Code, if it's missing, with Anthropic's own installer;
 #   3. cq.exe, checked against the release's checksums, in %USERPROFILE%\.afterhours\bin, and that
 #      folder on your Path;
@@ -45,6 +46,34 @@ function Find-GitBash {
   if ($git) { $candidates += Join-Path (Split-Path (Split-Path $git.Source)) 'bin\bash.exe' }
   return $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 }
+# winget gets Git. Where there's no winget, or it can't, this runs what winget would have: the installer
+# from Git for Windows' newest release, with the same quiet switches, and only if its maker signed it.
+function Install-Git {
+  if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+    & winget.exe install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements
+    Refresh-Path
+    if (Find-GitBash) { return }
+  }
+  $build = if (@($env:PROCESSOR_ARCHITECTURE, $env:PROCESSOR_ARCHITEW6432) -contains 'ARM64') { 'arm64' } else { '64-bit' }
+  $release = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/git-for-windows/git/releases/latest'
+  $file = $release.assets | Where-Object { $_.name -match "^Git-[\d.]+-$build\.exe$" } | Select-Object -First 1
+  if (-not $file) { Fail "There is no $build installer in Git for Windows' newest release." }
+  $dir = Join-Path ([IO.Path]::GetTempPath()) "afterhours-git-$PID"
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  try {
+    $setup = Join-Path $dir $file.name
+    Say "Downloading Git's own installer, $($file.name) ($([math]::Round($file.size / 1MB)) MB)..."
+    Invoke-WebRequest -UseBasicParsing -Uri $file.browser_download_url -OutFile $setup
+    $signature = Get-AuthenticodeSignature -LiteralPath $setup
+    $signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.GetNameInfo('SimpleName', $false) } else { 'nobody' }
+    if ($signature.Status -ne 'Valid' -or $signer -ne 'Johannes Schindelin') { Fail "The installer it downloaded is not signed by Git for Windows' maker (signature: $($signature.Status), by $signer), so it was not run." }
+    Say 'Its signature is right. Running it...'
+    Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait
+  } finally {
+    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  Refresh-Path
+}
 # The real claude.exe: Anthropic's installer puts it in ~\.local\bin; npm keeps it under node_modules.
 function Find-Claude {
   $native = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
@@ -66,11 +95,9 @@ if (-not [Environment]::Is64BitOperatingSystem) { Fail 'Afterhours needs 64-bit 
 Step '1. Git for Windows'
 if (-not (Find-GitBash)) {
   Say 'Claude Code on Windows runs its commands with Git Bash, which comes with Git for Windows. Installing it (Windows may ask you to allow it)...'
-  $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-  if (-not $winget) { Fail 'Install Git for Windows from https://git-scm.com/downloads/win, open a new PowerShell window, and run this again.' }
-  & winget.exe install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements
-  Refresh-Path
-  if (-not (Find-GitBash)) { Fail 'Git did not install. Install it from https://git-scm.com/downloads/win, then run this again.' }
+  $why = ''
+  try { Install-Git } catch { $why = " $($_.Exception.Message)" }
+  if (-not (Find-GitBash)) { Fail "Git did not install.$why Install it from https://git-scm.com/downloads/win, then run this again." }
 }
 Say "Git Bash: $(Find-GitBash)"
 

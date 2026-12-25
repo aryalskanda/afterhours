@@ -3,13 +3,13 @@
 
 import { existsSync, realpathSync } from 'node:fs'
 import { BRAND } from '../shared/brand'
-import { findClaude, findExecutable, findGitBash, TMUX_SOCKET } from '../shared/config'
+import { findClaude, findExecutable, findGitBash, paths, TMUX_SOCKET } from '../shared/config'
 import { wifiSystem } from '../platform/network'
 import { isMac, isWindows, packageLine } from '../platform/os'
 import { powerSystem, SUDOERS_FILE } from '../platform/power'
 import { service, type Service } from '../platform/service'
 import type { Line } from './doctor'
-import { cqByPath, cqCommand, customHome, installKind, updateLine, type InstallKind } from './install'
+import { cqByPath, cqCommand, customHome, installerLine, installKind, updateLine, type InstallKind } from './install'
 import { shellQuote } from './util'
 
 export interface Card {
@@ -42,6 +42,8 @@ export interface Env {
   customHome: string | null
   /** The tmux server the tasks run in. */
   socket: string
+  /** A tmux came with Afterhours: in ~/.afterhours/bin, not on the PATH. It can end that server, whichever started it. */
+  ownTmux: boolean
   /** Closing the lid can be held off here; there may be Wi-Fi to reconnect. */
   lid: boolean
   wifi: boolean
@@ -66,6 +68,7 @@ export function here(name: string): Env {
     update: updateLine(install),
     customHome,
     socket: TMUX_SOCKET,
+    ownTmux: existsSync(paths.tmux),
     lid: power !== null && (power.kind !== 'linux' || Bun.which('systemd-inhibit') !== null),
     wifi: wifiSystem() !== null,
     lidRule: isMac && existsSync(SUDOERS_FILE) ? SUDOERS_FILE : null,
@@ -77,7 +80,8 @@ export function here(name: string): Env {
 /** tmux, or on Windows Git: only if it's here, and a package manager this knows put it there. */
 function toolRemoval(): string | null {
   if (isWindows) return findGitBash() && packageLine('remove', 'git')
-  return findExecutable('tmux') && (!isMac || findExecutable('brew')) ? packageLine('remove', 'tmux') : null
+  const tmux = findExecutable('tmux')
+  return tmux && tmux !== paths.tmux && (!isMac || findExecutable('brew')) ? packageLine('remove', 'tmux') : null
 }
 
 function realProgram(path: string | null): string | null {
@@ -210,14 +214,13 @@ function removing(env: Env): Card[] {
           `Remove-Item -Recurse -Force "$env:USERPROFILE\\${BRAND.homeDir}"`,
           ...then,
         ].join('; ')} }`
-      : [`${cq} uninstall`, `sh -c 'tmux -L ${env.socket} kill-server 2>/dev/null; rm -rf ~/${BRAND.homeDir}'`, ...then].join(' && ')
-  const releases = `https://github.com/${BRAND.repo}/releases/latest/download`
+      : [`${cq} uninstall`, `sh -c '${env.ownTmux ? `~/${BRAND.homeDir}/bin/tmux` : 'tmux'} -L ${env.socket} kill-server 2>/dev/null; rm -rf ~/${BRAND.homeDir}'`, ...then].join(' && ')
   const again =
     install.kind === 'homebrew'
       ? [`${install.cq} setup`]
       : install.kind === 'source'
         ? [`cd ${shellQuote(install.dir, win)}`, 'bun src/cli/cq.ts setup']
-        : [win ? `irm ${releases}/install.ps1 | iex` : `curl -fsSL ${releases}/install.sh | sh`]
+        : [installerLine(win)]
   const rest = [...(install.kind === 'homebrew' ? [`brew uninstall ${BRAND.formula}`] : []), ...(env.lidRule ? [`sudo rm ${env.lidRule}`] : [])]
   // By name: seen through a tunnel, this could end up in the wrong computer's terminal.
   const gone = `Deletes the queue, history and settings on ${env.name} for good.`

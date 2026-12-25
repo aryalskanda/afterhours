@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { join } from 'node:path'
 import { checksummedNames, CHECKSUMMED, missingAssets, nextVersion, REQUIRED_ASSETS, withVersion } from '../scripts/release'
 
 test('the next version: a bump word, or an exact newer version', () => {
@@ -14,10 +15,37 @@ test('the next version: a bump word, or an exact newer version', () => {
   expect(nextVersion('0.6.0', 'huge')).toBeNull()
 })
 
+const repo = join(import.meta.dir, '..')
+const read = (path: string) => Bun.file(join(repo, path)).text()
+
 test('a release must have every build, the checksums and both installers', () => {
   expect(REQUIRED_ASSETS).toEqual(expect.arrayContaining(['cq-darwin-arm64', 'cq-darwin-x64', 'cq-linux-arm64', 'cq-linux-x64', 'cq-windows-x64.exe', 'SHA256SUMS', 'install.sh', 'install.ps1']))
   expect(missingAssets(REQUIRED_ASSETS)).toEqual([])
   expect(missingAssets(REQUIRED_ASSETS.filter(a => a !== 'cq-windows-x64.exe' && a !== 'install.ps1'))).toEqual(['cq-windows-x64.exe', 'install.ps1'])
+})
+
+test('the workflow makes, checksums, attests and publishes every one of them', async () => {
+  const workflow = await read('.github/workflows/release.yml')
+  const between = (from: string, to: string) => {
+    const at = workflow.indexOf(from)
+    return workflow.slice(at, workflow.indexOf(to, at)).split(/[\s\\]+/)
+  }
+  expect(between('shasum -a 256', '> SHA256SUMS').filter(word => /^(cq|tmux)-/.test(word))).toEqual(CHECKSUMMED)
+  const published = between('gh release create', '--title').map(word => word.replace(/^dist\//, ''))
+  expect(missingAssets(published)).toEqual([])
+  expect(between('subject-path:', '- name')).toEqual(expect.arrayContaining(['dist/cq-*', 'dist/tmux-*']))
+  // Every tmux has a build that makes it, in a workflow this one waits for.
+  expect(workflow).toMatch(/uses: \.\/\.github\/workflows\/tmux\.yml\n  release:\n    needs: tmux\n/)
+  const targets = [...(await read('.github/workflows/tmux.yml')).matchAll(/target: ((?:darwin|linux)-\w+)/g)].map(m => `tmux-${m[1]}`)
+  expect(targets).toEqual(REQUIRED_ASSETS.filter(a => a.startsWith('tmux-')))
+})
+
+test('NOTICE credits everything that is linked into tmux', async () => {
+  const notice = await read('NOTICE')
+  const linked = [...(await read('scripts/build-tmux.sh')).matchAll(/^([A-Z0-9]+)_URL=/gm)].map(m => m[1]!.toLowerCase())
+  expect(linked).toEqual(expect.arrayContaining(['tmux', 'libevent']))
+  // The C library comes with the container the Linux ones are built in.
+  for (const name of [...linked, 'musl']) expect(notice).toMatch(new RegExp(`^${name} \\(https://`, 'm'))
 })
 
 test('checksums: the names SHA256SUMS lists', () => {

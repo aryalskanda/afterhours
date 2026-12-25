@@ -106,7 +106,9 @@ Works on Ubuntu 22.04+, Debian 12+, Fedora, Arch, Amazon Linux 2023 and the like
 
 ### What the installer does
 
-1. Installs `tmux`, `git` and `curl` with your system's package manager if they're missing, without asking (Homebrew on a Mac; `apt`, `dnf`, `yum`, `pacman`, `zypper`, `apk` or `xbps` on Linux, with `sudo`, which may ask for your password). `cq setup` and `cq install` do the same for `tmux`, so there's nothing to install first. On Windows it needs only Git for Windows (with `winget`): tasks run in Windows' own terminals instead of tmux.
+1. Gets what's missing, so there's nothing to install first:
+   - **tmux**, which runs the tasks, comes with Afterhours as one file in `~/.afterhours/bin`: no Homebrew, no `sudo`. If you have tmux, now or later, yours is used. (On Windows tasks run in Windows' own terminals, without tmux.)
+   - **Git**. On a Mac, Apple's installer opens: click **Install**, and the rest goes on by itself when it's done. On Linux, your package manager installs it (`sudo` may ask for your password); where that's not possible, Afterhours works without it, and tasks change your files directly instead of on a branch. On Windows, `winget` installs it, or Git's own installer on a PC without `winget`.
 2. Installs Claude Code with Anthropic's own installer if it isn't there, without asking either.
 3. Downloads Afterhours, checks it against the release's checksums, and puts `cq` on your PATH.
 4. Starts it in the background, so it runs whenever you're signed in (a LaunchAgent on a Mac, a systemd service on Linux, a startup app on Windows).
@@ -388,7 +390,7 @@ Follow-ups continue in the same worktree and branch. Review a branch with `git l
 | --- | --- |
 | `cq setup` | Guided setup (safe to run again) |
 | `cq web` | Open a page in your browser with whether everything works, what fixes what doesn't, and every handy command to copy: for every day, for setting up and for removing it. It works when Afterhours isn't running, too. On a server without a screen it prints the address and the `ssh -L` line that opens it on your own computer |
-| `cq doctor` | Check Claude Code, tmux (Git Bash and the terminal host on Windows), the background service, Full Disk Access (Mac) and Telegram |
+| `cq doctor` | Check Claude Code, tmux and Git (Git Bash and the terminal host on Windows), the background service, Full Disk Access (Mac) and Telegram |
 | `cq telegram <token>` · `cq telegram off` | Connect a different bot · stop using Telegram |
 | `cq` (on its own) | A short numbered menu of what people do after setup |
 | `cq folders` · `cq folders add\|remove <path>` | The project folders the bot searches · add or remove one (the bot does it too: **Settings → Project folders**) |
@@ -529,8 +531,8 @@ For an isolated instance, set `CQ_HOME=/tmp/ah-dev CQ_TMUX_SOCKET=ah-dev` and se
 Releases: run `bun run compat`, then `bun run release` (`patch`, `minor`, `major` or an exact version; `--dry-run` shows the steps without doing them). It opens a pull request that bumps `version`, waits for its required checks, merges it, tags the merge commit and watches the workflow below, then checks that the release has all its files and that `releases/latest` (what the install commands download) is the new one. One tag builds every system, so macOS, Linux and Windows get the same version. By hand: bump `version` in `package.json`, merge it, and push a matching tag (`git tag v0.6.0 && git push origin v0.6.0`). The release workflow:
 
 1. runs the type check and the tests;
-2. builds the macOS (Apple Silicon, Intel), Linux (arm64, x64) and Windows (x64) binaries, with checksums and build attestations;
-3. publishes them with `install.sh`, `install.ps1` and a filled-in Homebrew formula (macOS and Linux);
+2. builds the macOS (Apple Silicon, Intel), Linux (arm64, x64) and Windows (x64) binaries, and a `tmux` that needs nothing else for each Mac and Linux one, with checksums and build attestations;
+3. publishes them with `install.sh`, `install.ps1`, a filled-in Homebrew formula (macOS and Linux) and `NOTICE`, which has the licenses of what's in that `tmux`;
 4. updates the tap when a `HOMEBREW_TAP_TOKEN` secret is set (write access to `<owner>/homebrew-tap`).
 
 The release doesn't run the compatibility check, because the check needs a Claude sign-in. It also runs every night in CI when the repository has an `ANTHROPIC_API_KEY` secret. Without one, that run is skipped.
@@ -547,6 +549,7 @@ Where things are:
 - `src/daemon/winterm.ts`: on Windows, the terminal host the tasks run in (what tmux is elsewhere).
 - `src/cli/`: `cq` and `cq setup`. `web.ts` serves the page of `cq web`, `web-commands.ts` has its commands and `web-page.ts` is how it looks; what it says is wrong comes from `doctor.ts`.
 - `bin/cq-launcher.c`: the launcher that holds Full Disk Access.
+- `scripts/build-tmux.sh`: builds the `tmux` in a release, for computers without one (`.github/workflows/tmux.yml` runs it on each system).
 
 ## License
 
