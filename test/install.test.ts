@@ -111,9 +111,13 @@ describe('install.sh', () => {
       if (known) return known
       const dir = join(root, `system-${without.join('-')}`)
       mkdirSync(dir)
+      // By name, not by looking: a link in there can point nowhere, and /bin is often /usr/bin itself.
+      const skip = new Set([...hidden, ...without])
       for (const from of ['/usr/bin', '/bin']) {
         for (const name of readdirSync(from)) {
-          if (!hidden.has(name) && !without.includes(name) && !existsSync(join(dir, name))) symlinkSync(join(from, name), join(dir, name))
+          if (skip.has(name)) continue
+          skip.add(name)
+          symlinkSync(join(from, name), join(dir, name))
         }
       }
       systems.set(without.join(), dir)

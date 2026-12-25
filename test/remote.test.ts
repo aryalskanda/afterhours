@@ -1729,6 +1729,10 @@ describe('the page on this computer (cq web)', () => {
   test('project folders outside your home are fine here, and still not for apps', async () => {
     // Nothing set for apps: they get the home folder, and these projects aren't in it (D:\\Code, say).
     const m = machine({ remote: { allowedRoots: [] } })
+    // The temp folder itself can be in the home folder (it is on GitHub's Linux runners).
+    const home = join(dir, 'home-elsewhere')
+    mkdirSync(home, { recursive: true })
+    m.setHome(home)
     const app = await pairedApp(m)
     expect(await app.conn.request({ type: 'queue', folder: m.project, prompt: 'x' })).toMatchObject({ ok: false, code: 'policy' })
     expect(await ask(m, { type: 'queue', folder: m.project, prompt: 'x' })).toMatchObject({ ok: true })

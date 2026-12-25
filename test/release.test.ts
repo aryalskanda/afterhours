@@ -16,7 +16,8 @@ test('the next version: a bump word, or an exact newer version', () => {
 })
 
 const repo = join(import.meta.dir, '..')
-const read = (path: string) => Bun.file(join(repo, path)).text()
+// A checkout on Windows has its own line endings.
+const read = async (path: string) => (await Bun.file(join(repo, path)).text()).replaceAll('\r\n', '\n')
 
 test('a release must have every build, the checksums and both installers', () => {
   expect(REQUIRED_ASSETS).toEqual(expect.arrayContaining(['cq-darwin-arm64', 'cq-darwin-x64', 'cq-linux-arm64', 'cq-linux-x64', 'cq-windows-x64.exe', 'SHA256SUMS', 'install.sh', 'install.ps1']))
