@@ -84,6 +84,14 @@ export interface PowerDeps {
   chained?: () => boolean
 }
 
+/** Nothing is running, and nothing in the queue can start now. */
+export function queueDone(d: { store: Pick<Store, 'running' | 'queued'>; runner: Pick<Runner, 'paused'>; chained?: () => boolean; now: () => number }): boolean {
+  if (d.store.running().length > 0 || d.chained?.()) return false
+  if (d.runner.paused) return true
+  const now = d.now()
+  return d.store.queued().every(j => j.onHold || (j.notBefore !== null && j.notBefore > now))
+}
+
 export class PowerControl {
   private doneSince: number | null = null
   private idleCheckedAt = 0
@@ -256,17 +264,9 @@ export class PowerControl {
     }
   }
 
-  /** Nothing is running, and nothing in the queue can start now. */
-  private queueDone(): boolean {
-    if (this.d.store.running().length > 0 || this.d.chained?.()) return false
-    if (this.d.runner.paused) return true
-    const now = this.d.now()
-    return this.d.store.queued().every(j => j.onHold || (j.notBefore !== null && j.notBefore > now))
-  }
-
   /** Why sleep-when-done hasn't slept yet. */
   private waitingFor(): string | null {
-    if (!this.queueDone()) return this.d.store.running().length === 0 && this.d.chained?.() ? 'the chain reaction' : 'the queue'
+    if (!queueDone(this.d)) return this.d.store.running().length === 0 && this.d.chained?.() ? 'the chain reaction' : 'the queue'
     if (this.someoneThere) return `someone is using the ${this.word}`
     return null
   }
@@ -277,7 +277,7 @@ export class PowerControl {
     this.ticking = true
     try {
       const plan = this.plan()
-      if (!plan || this.goingToSleep || !this.queueDone()) {
+      if (!plan || this.goingToSleep || !queueDone(this.d)) {
         this.doneSince = null
         return
       }

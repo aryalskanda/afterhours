@@ -60,6 +60,34 @@ describe('what is pushed', () => {
     expect(setup.map(m => m.body)).toEqual(['Full Disk Access is off', 'The machine needs a look.'])
   })
 
+  test('an update that went in is news of something done, one that didn’t is something that failed', () => {
+    const targets = [
+      { device: 'd1', token: 'a', prefs: prefs({ events: { ...all, failed: false } }) },
+      { device: 'd2', token: 'b', prefs: prefs({ details: false, events: { ...all, done: false } }) },
+      { device: 'd3', token: 'c', prefs: prefs({ details: false }) },
+    ]
+    const update = { type: 'update', from: '0.7.0', to: '0.8.0', notes: '* Faster', error: null } as const
+    const done = pushesFor(targets, { machine, notice: update, text: '⬆️ Updated to Afterhours 0.8.0 (from 0.7.0).\n\n* Faster', now: at })
+    expect(done.map(m => [m.to, m.body, m.data.job, m.channelId])).toEqual([
+      ['a', 'Updated to Afterhours 0.8.0 (from 0.7.0). * Faster', null, 'updates'],
+      ['c', 'Afterhours is updated.', null, 'updates'],
+    ])
+    const not = pushesFor(targets, { machine, notice: { ...update, notes: null, error: 'x' }, text: '⚠️ Not updated', now: at })
+    expect(not.map(m => [m.to, m.body])).toEqual([['b', 'Afterhours couldn’t update itself.'], ['c', 'Afterhours couldn’t update itself.']])
+  })
+
+  test('a limit reset, used or still there, is for who wants news of the limits', () => {
+    const targets = [
+      { device: 'd1', token: 'a', prefs: prefs() },
+      { device: 'd2', token: 'b', prefs: prefs({ details: false }) },
+      { device: 'd3', token: 'c', prefs: prefs({ events: { ...all, limits: false } }) },
+    ]
+    const offer = pushesFor(targets, { machine, notice: { type: 'reset_offer', resets: [], last: false }, text: '🎟 You have 1 weekly limit reset (use it by Jan 5).', now: at })
+    expect(offer.map(m => [m.to, m.body, m.data.job])).toEqual([['a', 'You have 1 weekly limit reset (use it by Jan 5).', null], ['b', 'You have a limit reset you haven’t used.', null]])
+    const used = pushesFor(targets, { machine, notice: { type: 'limit_reset', window: 'seven_day', early: true, left: 100, resetsAt: null, jobs: [3], chats: 0 }, text: '🔋 Your weekly limit was reset early: 100% of it is there. #3 goes on.', now: at })
+    expect(used.map(m => [m.to, m.body])).toEqual([['a', 'Your weekly limit was reset early: 100% of it is there. #3 goes on.'], ['b', 'A usage limit has reset.']])
+  })
+
   test('a chain reaction: its question rings as one, the rest is news, and its tasks say nothing themselves', () => {
     const targets = [
       { device: 'd1', token: 'a', prefs: prefs() },

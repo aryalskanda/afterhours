@@ -36,11 +36,10 @@ class Afterhours < Formula
 
   def caveats
     <<~EOS
-      Finish setting up (your code folders, the background service and your Telegram bot):
+      Finish setting up (Claude Code, the background service and your Telegram bot):
         cq setup
 
-      Afterhours runs Claude Code with your own Claude sign-in. Install it first if you haven't:
-        curl -fsSL https://claude.ai/install.sh | bash
+      Afterhours runs Claude Code with your own Claude sign-in. Setup installs it if you haven't.
 
       Afterhours is not made by or affiliated with Anthropic.
     EOS

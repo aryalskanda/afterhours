@@ -1,13 +1,13 @@
 // What apps hear: every notice, stored with a sequence number so an app that was offline catches
 // up; queue changes as they happen; and approvals answered anywhere else.
 
-import type { Host, HostSession, Notice as WireNotice, Snapshot, State } from '@afterhours/protocol'
+import type { HostSession, MachineMessage, Notice as WireNotice, Snapshot, State } from '@afterhours/protocol'
 import type { Chains } from '../chains'
 import type { Notice } from '../notify'
 import type { Runner } from '../runner'
 import type { Store } from '../store'
 import type { RemoteDb } from './db'
-import { jobInfo, limitsInfo, wireNotice } from './wire'
+import { chainInfo, jobInfo, limitsInfo, wireNotice } from './wire'
 import { modelsForApps } from '../models'
 import type { Config } from '../../shared/config'
 
@@ -18,7 +18,8 @@ export interface FeedDeps {
   db: RemoteDb
   store: Store
   runner: Runner
-  host: () => Host | null
+  /** Sends to everyone listening: the apps connected now, and the pages open on this computer. */
+  broadcast: (message: MachineMessage) => void
   /** Who answered an approval from an app, by approval code. */
   resolvedBy: Map<string, string>
   now: () => number
@@ -36,6 +37,8 @@ export class Feed {
 
   /** The notifier sink. */
   record(text: string, notice: Notice): void {
+    // Known from now, not from the next tick: it may be answered before that.
+    if ('code' in notice) (this.pending ??= new Map()).set(notice.code, notice.job.id)
     this.publish(wireNotice(notice, { screens: this.d.config?.().remote.allowScreens }), text)
   }
 
@@ -64,7 +67,7 @@ export class Feed {
       queued: this.d.store.queued().map(j => jobInfo(j, { brief: true })),
       limits: limitsInfo(this.d.runner.limits()),
       ...(this.d.config ? modelsForApps(this.d.config()) : {}),
-      ...(this.d.config && this.d.chains ? { chains: this.d.chains.running(), chainSettings: this.d.config().chain } : {}),
+      ...(this.d.config && this.d.chains ? { chains: this.d.chains.running().map(chainInfo), chainSettings: this.d.config().chain } : {}),
     }
   }
 
@@ -76,7 +79,7 @@ export class Feed {
     if (key !== this.stateKey) {
       const first = this.stateKey === ''
       this.stateKey = key
-      if (!first) this.d.host()?.broadcast(state)
+      if (!first) this.d.broadcast(state)
     }
 
     const pendingNow = new Map(this.d.store.pendingApprovals().map(a => [a.code, a.jobId]))
@@ -95,6 +98,6 @@ export class Feed {
   private publish(notice: WireNotice, text: string): void {
     const at = this.d.now()
     const seq = this.d.db.addEvent(at, JSON.stringify(notice), text)
-    this.d.host()?.broadcast({ type: 'event', seq, at, notice, text })
+    this.d.broadcast({ type: 'event', seq, at, notice, text })
   }
 }

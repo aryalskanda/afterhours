@@ -1,11 +1,12 @@
 import { BRAND } from '../shared/brand'
-import { inChain, type Approval, type Job } from '../shared/types'
+import { inChain, type Approval, type HeldReset, type Job } from '../shared/types'
 import { chainText, type ChainNews } from './chain-text'
 import { duration, excerpt, jobLine, oneLine, projectLabel, taskTitle } from './format'
-import { formatClock, modelLabel, windowLabel } from './limits'
+import { formatClock, heldText, modelLabel, RESET_URL, windowLabel } from './limits'
 import type { Conversation } from './sessions'
 import type { Digest } from '@afterhours/protocol'
 import { digestText } from './digest'
+import type { Outcome } from './updates'
 
 export interface QuestionOption {
   label: string
@@ -52,6 +53,14 @@ export type Notice =
   | { type: 'prompt_default'; job: Job; title: string; picked: string }
   | { type: 'trust'; job: Job; code: string }
   | { type: 'limit'; job: Job; at: number | null; window?: string }
+  /**
+   * A usage limit has started over: the weekly one when it was due, or any before its time (`early`:
+   * a limit reset was used). `left`: how much of the week is there now, in percent. `jobs` and
+   * `chats` waited for it and go on.
+   */
+  | { type: 'limit_reset'; window: 'five_hour' | 'seven_day'; early: boolean; left: number | null; resetsAt: number | null; jobs: number[]; chats: number }
+  /** The account has limit resets nobody has used (claude.ai → Settings → Usage). `last`: they're gone within a day. */
+  | { type: 'reset_offer'; resets: HeldReset[]; last: boolean }
   /** Running again after a usage limit; `how` = who restarted it. */
   | { type: 'resumed'; job: Job; how: 'claude' | 'afterhours' | 'you' }
   /** Its model (`from`, a family such as "fable") hit its own limit, so it carries on with `to`. */
@@ -88,6 +97,8 @@ export type Notice =
   | { type: 'digest'; digest: Digest }
   /** A chain reaction has ideas, moved on to the next one, or is over. */
   | ({ type: 'chain' } & ChainNews)
+  /** An update went in, or didn't. Sent whatever the notify level: someone asked for it, or it restarted by itself. */
+  | ({ type: 'update' } & Outcome)
 
 /**
  * News of a task that its chain reaction tells instead: one message a feature, not one for every
@@ -108,6 +119,8 @@ const IMPORTANT = new Set<Notice['type']>([
   'question',
   'trust',
   'limit',
+  'limit_reset',
+  'reset_offer',
   'done',
   'held',
   'failed',
@@ -146,7 +159,7 @@ export class Notifier {
     const text = formatNotice(notice, this.o.aliases(), this.o.now())
     this.o.log(`notice ${notice.type}: ${text.replace(/\n/g, ' ⏎ ')}`)
     const level = this.o.level()
-    const filtered = level === 'off' || (level === 'important' && !IMPORTANT.has(notice.type))
+    const filtered = notice.type !== 'update' && (level === 'off' || (level === 'important' && !IMPORTANT.has(notice.type)))
     for (const { sink, unfiltered } of this.sinks) {
       if (filtered && !unfiltered) continue
       Promise.resolve()
@@ -159,6 +172,33 @@ export class Notifier {
 /** Who restarted a task after a usage limit, in words. */
 export function resumedBy(how: 'claude' | 'afterhours' | 'you'): string {
   return how === 'claude' ? 'Claude Code continued it' : how === 'afterhours' ? `${BRAND.name} typed continue` : 'you typed into it'
+}
+
+/** What's new, and what it means for you; the bot shows the first part in bold. */
+type News = [news: string, more: string]
+
+/** "Your weekly limit was reset early", ": 100% of it is there. #12 goes on." */
+export function limitResetNews(n: Extract<Notice, { type: 'limit_reset' }>, now: number): News {
+  const weekly = n.window === 'seven_day'
+  const who = [...n.jobs.map(id => `#${id}`), ...(n.chats > 0 ? [n.chats === 1 ? 'your other chat' : `${n.chats} other chats`] : [])]
+  const list = who.length > 1 ? `${who.slice(0, -1).join(', ')} and ${who.at(-1)}` : (who[0] ?? '')
+  return [
+    `Your ${weekly ? 'weekly' : '5-hour'} limit ${n.early ? 'was reset early' : 'has reset'}`,
+    [
+      weekly && n.left !== null ? `: ${n.left}% of it is there.` : '.',
+      list ? `${list[0]!.toUpperCase()}${list.slice(1)} ${who.length > 1 || n.chats > 1 ? 'go' : 'goes'} on.` : '',
+      weekly && !n.early && n.resetsAt ? `The next reset is ${formatClock(n.resetsAt, now)}.` : '',
+    ]
+      .filter(Boolean)
+      .join(' '),
+  ]
+}
+
+/** "You have 1 weekly limit reset (use it by Jan 5)", ". It gives you the limit back right away." */
+export function resetOfferNews(n: Extract<Notice, { type: 'reset_offer' }>): News {
+  const many = n.resets.length > 1 || (n.resets[0]?.left ?? 0) > 1
+  const held = heldText(n.resets)
+  return n.last ? [`Gone within a day: ${held}`, `. Nobody has used ${many ? 'them' : 'it'} yet.`] : [`You have ${held}`, `. ${many ? 'Each gives' : 'It gives'} you the limit back right away.`]
 }
 
 export function permissionDetail(tool: string, input: unknown): string {
@@ -219,6 +259,10 @@ export function formatNotice(n: Notice, aliases: Record<string, string>, now: nu
       const when = n.at ? `resets ${formatClock(n.at, now)}` : 'reset time unknown, retrying every 15m'
       return `⏸ #${n.job.id} hit the ${windowLabel(n.window)} · ${when} · it will continue on its own (reply go to try now)`
     }
+    case 'limit_reset':
+      return `🔋 ${limitResetNews(n, now).join('')}`
+    case 'reset_offer':
+      return `🎟 ${resetOfferNews(n).join('')} ${RESET_URL}`
     case 'resumed':
       return `▶️ #${n.job.id} continued after the limit reset (${resumedBy(n.how)})`
     case 'model_switched':
@@ -280,6 +324,9 @@ export function formatNotice(n: Notice, aliases: Record<string, string>, now: nu
       return digestText(n.digest, now)
     case 'chain':
       return chainText(n, aliases, now)
+    case 'update':
+      if (n.error) return `⚠️ Not updated to ${BRAND.name} ${n.to}: ${n.error}. This computer goes on with ${n.from}.`
+      return `⬆️ Updated to ${BRAND.name} ${n.to} (from ${n.from}).${n.notes ? `\n\n${n.notes}` : ''}`
     case 'stalled':
       return `⚠️ #${n.job.id} stalled: ${n.reason}${n.lines.length ? `\n${n.lines.slice(-6).join('\n')}` : ''}\nReply go to retry, kill ${n.job.id} to end it.`
   }

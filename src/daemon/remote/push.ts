@@ -4,6 +4,7 @@
 // hours in its own time zone. A device removed from the machine gets nothing more.
 
 import type { PushPrefs } from '@afterhours/protocol'
+import { BRAND } from '../../shared/brand'
 import { toldByChain, type Notice } from '../notify'
 
 export const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send'
@@ -18,6 +19,8 @@ export function pushGroup(notice: Notice): PushGroup | null {
     case 'chain':
       // New ideas wait for your pick; the rest is news.
       return notice.event === 'ideas' && notice.chain.ask ? 'requests' : 'done'
+    case 'update':
+      return notice.error ? 'failed' : 'done'
     case 'permission':
     case 'question':
     case 'plan_review':
@@ -35,6 +38,8 @@ export function pushGroup(notice: Notice): PushGroup | null {
     case 'stalled':
       return 'failed'
     case 'limit':
+    case 'limit_reset':
+    case 'reset_offer':
     case 'model_switched':
     case 'session_limit':
       return 'limits'
@@ -82,6 +87,9 @@ function generic(notice: Notice): string {
     if (notice.event === 'ended') return 'A chain reaction is over.'
     return notice.event === 'ideas' ? 'A chain reaction has new ideas.' : 'A chain reaction moved on.'
   }
+  if (notice.type === 'limit_reset') return 'A usage limit has reset.'
+  if (notice.type === 'reset_offer') return 'You have a limit reset you haven’t used.'
+  if (notice.type === 'update') return notice.error ? `${BRAND.name} couldn’t update itself.` : `${BRAND.name} is updated.`
   switch (pushGroup(notice)) {
     case 'requests':
       return notice.type === 'prompt_default' ? `${task} carried on without your answer.` : `${task} needs you.`

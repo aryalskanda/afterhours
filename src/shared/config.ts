@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import type { ChainSettings } from '@afterhours/protocol'
 import { BRAND } from './brand'
@@ -34,11 +34,17 @@ export const paths = {
   statusScript: join(CQ_HOME, 'bin', 'cq-statusline'),
   /** Windows: the lid action to put back after holding it (platform/power.ts). */
   lidAction: join(CQ_HOME, 'lid.json'),
+  /** macOS and Linux: the tmux that came with Afterhours, where there was none (ensureTmux in cli/install.ts). */
+  tmux: join(CQ_HOME, 'bin', 'tmux'),
   tmuxConf: join(CQ_HOME, 'tmux.conf'),
   /** Windows: where the terminal host (what tmux is elsewhere) listens. */
   termHost: join(CQ_HOME, 'term.json'),
   /** Windows: the background service's supervisor. */
   servicePid: join(CQ_HOME, 'service.pid'),
+  /** What was installed on this computer for Afterhours (shared/added.ts). */
+  added: join(CQ_HOME, 'added'),
+  /** The queue, history and settings `cq reset` put aside, a folder for each time. */
+  backups: join(CQ_HOME, 'backups'),
 }
 
 export const TMUX_SOCKET = process.env.CQ_TMUX_SOCKET ?? BRAND.slug
@@ -129,6 +135,8 @@ export interface Config {
    * work stacks into one line instead of conflicting (`cq stack off`: each starts from your checkout).
    */
   stack: boolean
+  /** Put a new version in by itself, when nothing runs or waits. Off: it only says when one is out. */
+  autoUpdate: boolean
   /** Remote access from the Afterhours apps, through a relay. Set up with `cq pair`. */
   remote: RemoteConfig
   claudePath?: string
@@ -172,6 +180,11 @@ export function isOwnRelay(remote: Pick<RemoteConfig, 'relay' | 'publicUrl'>): b
   }
 }
 
+/** What the apps and `cq web` call this computer. */
+export function machineName(config: Config): string {
+  return (config.remote.name ?? '').trim() || hostname().replace(/\.local$/, '')
+}
+
 export const DEFAULT_CONFIG: Config = {
   port: 7787,
   defaults: { plan: true, review: false, execMode: 'auto', model: 'sonnet', effort: 'high' },
@@ -200,12 +213,13 @@ export const DEFAULT_CONFIG: Config = {
   reopenInVsCode: true,
   takeOverVsCode: true,
   digest: { at: '21:00' },
-  chain: { wait: 10, build: 'plan', scout: 'plan', ideas: { model: null, effort: null }, features: { model: null, effort: null }, count: 0 },
+  chain: { wait: 10, build: 'plan', scout: 'plan', ideas: { model: null, effort: null }, features: { model: null, effort: null }, count: 0, keepWeekly: 0 },
   parallel: 1,
   keepAwake: true,
   keepAwakeLidClosed: false,
   network: { reconnect: true, prefer: [] },
   stack: true,
+  autoUpdate: false,
   remote: { enabled: false, relay: null, name: null, allowedRoots: [], allowBypass: false, allowScreens: true, allowTyping: true, allowMac: true, serve: null, publicUrl: null },
 }
 
@@ -405,9 +419,10 @@ export function cleanEnv(extra: Record<string, string> = {}): Record<string, str
   return { ...env, ...extra }
 }
 
+/** A program: where the config says, else from the daemon's PATH, and last what came with Afterhours (paths.tmux). */
 export function findExecutable(name: string, configured?: string): string | null {
   if (configured && existsSync(configured)) return configured
-  return Bun.which(name, { PATH: searchPath() })
+  return Bun.which(name, { PATH: searchPath() }) ?? Bun.which(name, { PATH: paths.bin })
 }
 
 /** Windows: Git for Windows' bash, which Claude Code needs there (it runs its commands with it). */

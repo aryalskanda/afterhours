@@ -1,4 +1,4 @@
-import type { LimitState, LimitWindow } from '../shared/types'
+import type { HeldReset, LimitState, LimitWindow } from '../shared/types'
 import { labelFromId, modelNames } from './models'
 
 /** Accepts epoch seconds, epoch ms, or a date string. */
@@ -28,14 +28,14 @@ function toWindow(raw: unknown): LimitWindow | undefined {
 }
 
 /**
- * The limits as they stand now. A reading only comes while a task runs (from Claude Code's status
- * line), so a window whose reset has passed since then has started over, at a usage nobody has
- * read yet: it shows as unknown rather than at its old percentage.
+ * The limits as they stand now. A window whose reset has passed since the last reading has started
+ * over, at a usage nobody has read yet: it shows as unknown rather than at its old percentage.
  */
 export function currentLimits(l: LimitState, now: number): LimitState {
   const fresh = (w: LimitWindow | undefined): LimitWindow | undefined => (w && w.resetsAt !== null && w.resetsAt <= now ? { usedPct: null, resetsAt: null } : w)
   const models = Object.fromEntries(Object.entries(l.models ?? {}).filter(([, at]) => at > now))
-  return { ...l, fiveHour: fresh(l.fiveHour), sevenDay: fresh(l.sevenDay), ...(l.models ? { models } : {}) }
+  const resets = l.resets?.filter(r => r.untilAt === null || r.untilAt > now)
+  return { ...l, fiveHour: fresh(l.fiveHour), sevenDay: fresh(l.sevenDay), ...(l.models ? { models } : {}), ...(resets ? { resets } : {}) }
 }
 
 /** Words that name the account's own limits, not a model's: "your session limit", "your weekly limit". */
@@ -231,6 +231,76 @@ export function pickResetTime(state: LimitState, failureText: string, now: numbe
     return { at: fromText, source: 'message', window }
   }
   return { at: null, source: 'unknown' }
+}
+
+/** A limit that was reset early: Claude Code gets this long to go on by itself before it's told to. */
+export const EARLY_GRACE_MS = 30_000
+
+// --- limit resets an account holds ----------------------------------------------------------------
+
+/** Where they're used, once: Settings → Usage on claude.ai, or in the Claude app. */
+export const RESET_URL = 'https://claude.ai/settings/usage'
+
+/** "weekly reset", "5-hour resets", "Fable limit reset", or only "reset". */
+const RESET = String.raw`(?:(5-hour|five-hour|weekly|limit|[A-Z][a-z]+)(?: limit)? )?resets?`
+const DATE = '(.{1,40})'
+/** An option of its menu at a limit: "2. Use a weekly reset (1 left, until Jan 5)". */
+const OPTION = new RegExp(String.raw`^(?:[❯›>]\s*)?(?:\d+\.\s*)?Use an? ${RESET} \((\d+) left, until ([^)]{1,40})\)`)
+/** Its hints: "/limit-reset to use your weekly reset · 1 left · use by Jan 5", "1 weekly reset left · use by Jan 5". */
+const HINT = new RegExp(String.raw`^/limit-reset to use your ${RESET} · (\d+) left · use by ${DATE}$`)
+const HELD = new RegExp(String.raw`^(?:/limit-reset · )?(\d+ [^·]{1,80}?)(?: left)? · (?:use by|first expires) ${DATE}$`)
+const COUNTED = new RegExp(String.raw`^(\d+) ${RESET}$`)
+
+/**
+ * The limit resets Claude Code says the account can still use. It names them nowhere but on its own
+ * screen, so that's where they're read: in its menu at a limit, and in a hint below the prompt.
+ */
+export function resetsOnScreen(screen: string, now: number): HeldReset[] {
+  const found = new Map<string, HeldReset>()
+  const add = (name: string | undefined, left: string, until: string) => {
+    const kind = !name || name === 'limit' ? '' : name.replace('five-hour', '5-hour')
+    if (Number(left) > 0) found.set(kind, { kind, left: Number(left), until: until.trim(), untilAt: expiryAt(until, now) })
+  }
+  // Things side by side on a line are far apart, and a border may stand around them.
+  for (const part of screen.split('\n').flatMap(l => l.replace(/[│┃|]/g, '  ').split(/\s{2,}/))) {
+    const one = OPTION.exec(part) ?? HINT.exec(part)
+    if (one) {
+      add(one[1], one[2]!, one[3]!)
+      continue
+    }
+    const held = HELD.exec(part)
+    const each = held?.[1]!.split(/, | and /).map(x => COUNTED.exec(x)) ?? []
+    if (held && each.every(Boolean)) for (const m of each) add(m![2], m![1]!, held[2]!)
+  }
+  return [...found.values()]
+}
+
+/** "Jan 5" (all of that day), "Jan 5 at 1:45am": when that is. */
+export function expiryAt(text: string, now: number, localZone = Intl.DateTimeFormat().resolvedOptions().timeZone): number | null {
+  const at = parseResetText(`resets ${text}`, now, localZone)
+  if (at) return at
+  const m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b/i.exec(text)
+  if (!m) return null
+  const month = MONTHS.indexOf(m[1]!.toLowerCase())
+  const year = wallDate(localZone, now).y
+  const end = (y: number) => wallToUtc(localZone, y, month, Number(m[2]), 23, 59)
+  return end(year) < now - DAY ? end(year + 1) : end(year)
+}
+
+/** "1 weekly limit reset", "2 limit resets". */
+export function heldLabel(r: Pick<HeldReset, 'kind' | 'left'>): string {
+  return `${r.left} ${r.kind ? `${r.kind} ` : ''}limit reset${r.left === 1 ? '' : 's'}`
+}
+
+/** All of them in a sentence's middle: "1 weekly limit reset (use it by Jan 5)". */
+export function heldText(resets: HeldReset[]): string {
+  return resets.map(r => `${heldLabel(r)}${r.until ? ` (use ${r.left === 1 ? 'it' : 'them'} by ${r.until})` : ''}`).join(' and ')
+}
+
+/** What's left of them after one was used. `back`: the limits that started over before their time ("weekly", "fable"), the likeliest first. */
+export function withoutUsed(resets: HeldReset[], back: string[]): HeldReset[] {
+  const used = back.map(kind => resets.find(r => r.kind.toLowerCase() === kind)).find(Boolean) ?? (back.length > 0 ? resets.find(r => !r.kind) : undefined)
+  return resets.flatMap(r => (r !== used ? [r] : r.left > 1 ? [{ ...r, left: r.left - 1 }] : []))
 }
 
 export function formatClock(ms: number, now: number, timeZone?: string): string {

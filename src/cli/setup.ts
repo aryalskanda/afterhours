@@ -1,20 +1,21 @@
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { posix, resolve } from 'node:path'
+import { noteAdded } from '../shared/added'
 import { BRAND } from '../shared/brand'
-import { expandHome, findExecutable, findGitBash, loadConfig, saveConfig, type Config } from '../shared/config'
+import { loginCommand } from '../daemon/account'
+import { codeRoots, expandHome, findExecutable, findGitBash, loadConfig, saveConfig, type Config } from '../shared/config'
 import { browse, canChoose, startNear, type BrowseEnv } from '../daemon/browse'
 import { folderLabel, folderPath, suggestProjectFolders, type FolderSuggestion } from '../daemon/folder-suggest'
 import { within } from '../shared/paths'
 import type { Effort, ExecMode } from '../shared/types'
 import { inContainer, installHint, isMac, isWindows, isWsl } from '../platform/os'
-import { awakeCommand } from './awake'
-import { findToken, maskToken, openLink, readClipboard } from './clipboard'
-import { claudeStatus, doctor } from './doctor'
-import { install, migrateIfNeeded, type InstallResult } from './install'
+import { copyText, findToken, maskToken, openLink, readClipboard } from './clipboard'
+import { called, CLAUDE_INSTALLER, claudeStatus, doctor, type ClaudeStatus } from './doctor'
+import { cqByPath, cqCommand, ensureTmux, install, installerLine, migrateIfNeeded } from './install'
 import { detectModels, type DetectedModel } from '../daemon/models'
-import { telegramCommand } from './telegram'
-import { ask, confirmYes, daemonHealth, installPackage, restartAgent, run, runHere } from './util'
+import { BOTFATHER, checkToken, connectBot } from './telegram'
+import { ask, confirmYes, daemonHealth, restartAgent, run, runHere } from './util'
 
 /** "/Users/me/code" → "~/code" (on Windows "C:\Users\me\code" → "~/code" too, which expandHome reads back). */
 const tilde = (p: string) => {
@@ -150,70 +151,146 @@ async function waitForHealth(seconds: number) {
   return null
 }
 
-async function fullDiskAccess(result: InstallResult): Promise<void> {
-  const first = await waitForHealth(15)
-  if (first?.fullDiskAccess) {
+/** Claude Code: installed without asking if it isn't here, then signed in, which takes a person. Null when setup can't go on (it says why). */
+export async function claudeStep(o: { status?: () => Promise<ClaudeStatus>; here?: (argv: string[]) => boolean; note?: typeof noteAdded } = {}): Promise<ClaudeStatus | null> {
+  const { status = claudeStatus, here = runHere, note = noteAdded } = o
+  let claude = await status()
+  if (!claude.path) {
+    console.log('  Claude Code is missing; installing it with Anthropic’s own installer…')
+    const installer = isWindows
+      ? ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', CLAUDE_INSTALLER]
+      : ['sh', '-c', CLAUDE_INSTALLER]
+    if (!here(installer)) {
+      console.log('  ✖ The Claude Code installer did not finish. See https://claude.com/claude-code, then run cq setup again.')
+      return null
+    }
+    claude = await status()
+    if (!claude.path) {
+      console.log('  ✖ Claude Code installed, but cq cannot find it. Open a new terminal and run cq setup again.')
+      return null
+    }
+    note('claude')
+  }
+  if (!claude.loggedIn) {
+    console.log('  Sign in with your Claude account (a Pro or Max plan), in the browser that opens or with the link below. Then setup goes on by itself.')
+    console.log(`  (To pay for API use instead: Ctrl+C, then ${called('claude', claude.path)} auth login --console, then cq setup again.)\n`)
+    here(loginCommand(claude.path))
+    claude = await status()
+    if (!claude.loggedIn) {
+      console.log('  ✖ Not signed in yet. Run cq setup again to go on from here.')
+      return null
+    }
+  }
+  console.log(`  ✔ ${claude.version}, signed in${claude.authMethod ? ` (${claude.authMethod})` : ''}. ${BRAND.name} uses it as you would, with your own plan.`)
+  return claude
+}
+
+/** Git for Windows, whose bash Claude Code runs its commands with: installed without asking, as tmux is elsewhere. */
+export function gitStep(o: { find?: () => string | null; here?: (argv: string[]) => boolean; note?: typeof noteAdded } = {}): boolean {
+  const { find = findGitBash, here = runHere, note = noteAdded } = o
+  if (!find()) {
+    console.log('  Git for Windows is missing; installing it (Windows may ask you to allow it)…')
+    if (!here([...installHint('git').split(' '), '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements']) || !find()) {
+      // Not every PC has winget; the installer has another way.
+      console.log(`  ✖ Git did not install that way. ${BRAND.name}'s installer gets it without winget. Paste this into PowerShell:\n      ${installerLine(true)}`)
+      return false
+    }
+    note('git')
+  }
+  const git = run(['git', '--version'])
+  console.log(`  ✔ ${git.ok ? git.out : 'Git for Windows'} (${find()})`)
+  return true
+}
+
+/**
+ * Where Claude will work, without asking: the folders you have, else the best one found. Your bot
+ * shows it once it's paired, with Change folder. With nothing found it's empty: codeRoots has what to use then.
+ */
+export function pickFolders(have: string[], find: () => FolderSuggestion[] = () => suggestProjectFolders({ wsl: isWsl() })): { path: string; why?: string }[] {
+  return have.length > 0 ? have.map(path => ({ path })) : find().slice(0, 1)
+}
+
+/** Full Disk Access, a switch only you can flip: opens the pane, with what to add there on the clipboard. */
+export async function fullDiskAccess(
+  program: string,
+  o: { health?: () => Promise<{ fullDiskAccess: boolean } | null>; copy?: (text: string) => boolean; open?: () => void; restart?: () => Promise<void> } = {},
+): Promise<void> {
+  const {
+    health = () => waitForHealth(15),
+    copy = copyText,
+    open = () => void run(['open', 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles']),
+    // It takes effect once the program starts again.
+    restart = async () => {
+      restartAgent()
+      await Bun.sleep(2000)
+    },
+  } = o
+  if ((await health())?.fullDiskAccess) {
     console.log('  ✔ Already granted.')
     return
   }
+  const name = program.split('/').pop()
+  const copied = copy(program)
   console.log(`  The Claude sessions ${BRAND.name} starts need this to work in your folders while nobody is there to click "Allow".`)
   console.log('  Opening System Settings → Privacy & Security → Full Disk Access.')
-  console.log(`  Click +, press ⌘⇧G, paste the path below, then switch it on:\n\n    ${result.program}\n`)
-  run(['open', 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'])
+  console.log(`  Click +, press ⌘⇧G, ${copied ? 'then ⌘V (the path is copied already)' : 'paste the path below'}, Return and Open. The switch next to ${name} should be on.\n\n    ${program}\n`)
+  open()
   for (let attempt = 0; attempt < 5; attempt++) {
     ask("  Press Enter when it's switched on")
-    restartAgent()
-    await Bun.sleep(2000)
-    const health = await waitForHealth(15)
-    if (health?.fullDiskAccess) {
+    await restart()
+    if ((await health())?.fullDiskAccess) {
       console.log('  ✔ Granted.')
       return
     }
-    console.log(`  ✖ Not yet. Check that the switch next to ${result.program.split('/').pop()} is on.`)
+    console.log(`  ✖ Not yet. Check that the switch next to ${name} is on.`)
   }
   console.log('  Skipping for now. Once it is on, run cq restart and then cq doctor.')
 }
 
-/** While tasks run the computer stays awake (the default); a laptop can also work with its lid closed. */
-async function awakeStep(): Promise<void> {
-  const where = isMac ? 'Mac' : isWindows || isWsl() ? 'PC' : 'computer'
-  console.log(`  While tasks run, the ${where} stays awake by itself, and sleeps as usual once they're done.`)
-  if (!confirmYes('  Is this a laptop you want to keep working with its lid closed?')) {
-    console.log('  Skipped. Turn it on later with: cq awake lid on')
-    return
+/** Your Telegram bot: the token BotFather gives you, then one tap on Start. True once your phone is paired. */
+export async function telegramStep(
+  o: {
+    telegram?: Config['telegram']
+    open?: (url: string) => Promise<boolean>
+    paste?: () => string
+    check?: (token: string) => Promise<string | null>
+    connect?: (token: string, bot: string) => Promise<boolean>
+  } = {},
+): Promise<boolean> {
+  const { telegram = loadConfig().telegram, open = openLink, paste = readClipboard, check = checkToken, connect = connectBot } = o
+  if (telegram.enabled && telegram.ownerId) {
+    console.log(`  ✔ Already connected${telegram.ownerName ? ` and paired with ${telegram.ownerName}` : ''}.`)
+    return true
   }
-  if (!(await awakeCommand(['lid', 'on']))) console.log('  Skipped. Try it again later with: cq awake lid on')
-}
-
-export async function telegramStep(): Promise<void> {
-  const config = loadConfig()
-  if (config.telegram.enabled && config.telegram.ownerId) {
-    console.log(`  ✔ Already connected${config.telegram.ownerName ? ` and paired with ${config.telegram.ownerName}` : ''}.`)
-    return
+  if (telegram.enabled && telegram.token) {
+    // The bot is there from last time: only the tap on Start is left.
+    const bot = await check(telegram.token)
+    if (bot) return connect(telegram.token, bot)
   }
-  console.log('  You talk to Afterhours through a Telegram bot that only you can use. Making one takes a minute:')
-  console.log('    1. Telegram opens on BotFather (Telegram\'s official bot for making bots). If it doesn\'t, search for @BotFather.')
-  console.log('    2. Send it /newbot, then pick a name and a username that ends in "bot".')
+  const opened = await open(BOTFATHER)
+  console.log(`  You talk to ${BRAND.name} through a Telegram bot that only you can use. BotFather, Telegram's own bot, makes it for you:`)
+  console.log(`    1. ${opened ? 'It opens in Telegram now, with /newbot typed already. Send that' : `Open ${BOTFATHER} and send the /newbot that's typed there`} (tap Start first if it shows that).`)
+  console.log("       No Telegram app on the computer you're at? Sign in at web.telegram.org, and send /newbot to @BotFather there.")
+  console.log('    2. Pick a name, and a username that ends in "bot".')
   console.log('    3. It replies with a token, a long code like 123456789:AAH4… Tap it to copy.')
-  if (confirmYes('  Open BotFather in Telegram now?')) openLink('https://t.me/BotFather')
-  for (;;) {
-    const typed = ask('  After you copy the token, press Enter (or paste it here, or type "skip")')
-    if (/^skip$/i.test(typed)) {
-      console.log('  Skipped. Connect it later with: cq telegram <token>')
-      return
-    }
+  // Where nothing opens (over SSH), what you copy isn't on this computer's clipboard either.
+  const question = opened ? 'After you copy the token, press Enter (or paste it here, or type "skip")' : 'Paste the token here (or type "skip")'
+  // Not forever: with nobody at the terminal, every answer is empty.
+  for (let tries = 0; tries < 20; tries++) {
+    const typed = ask(`  ${question}`)
+    if (/^skip$/i.test(typed)) break
     // Pasted here, or still on the clipboard.
-    const token = findToken(typed) ?? (typed ? null : findToken(readClipboard()))
+    const token = findToken(typed) ?? (typed ? null : findToken(paste()))
     if (!token) {
-      console.log(typed ? "  That doesn't look like a bot token (it looks like 123456789:AAH4…)." : "  I couldn't find a token on your clipboard. Copy it in Telegram first, then press Enter.")
+      console.log(typed ? "  That doesn't look like a bot token (it looks like 123456789:AAH4…)." : `  I couldn't find a token on your clipboard. Copy it in Telegram first, then ${opened ? 'press Enter' : 'paste it here'}.`)
       continue
     }
-    if (!typed) {
-      console.log(`  Found it: ${maskToken(token)}`)
-      if (!confirmYes('  Use this token?')) continue
-    }
-    if (await telegramCommand([token])) return
+    if (!typed) console.log(`  Found it: ${maskToken(token)}`)
+    const bot = await check(token)
+    if (bot) return connect(token, bot)
   }
+  console.log('  Skipped. Connect it later with: cq telegram <token>')
+  return false
 }
 
 const MODES: Record<'plan' | 'auto' | 'review', { plan: boolean; review: boolean; execMode: ExecMode }> = {
@@ -248,64 +325,33 @@ async function askDefaults(config: Config): Promise<void> {
   config.isolate = confirmYes('  Run each new conversation on its own git branch, so your checkout is never touched?')
 }
 
+/** `cq setup`. However it ends, the page of `cq web` says what's left to do, with the commands for it. */
 export async function setup(o: { custom?: boolean } = {}): Promise<void> {
+  await walkThrough(o)
+  if (inContainer()) return
+  // A terminal from before it was installed may not know `cq` yet.
+  const cq = Bun.which('cq') ? cqCommand() : cqByPath()
+  // Without the background service (setup stopped halfway), the page can't do anything yet.
+  const what = (await daemonHealth()) ? 'To send tasks and answer Claude in your browser' : 'To see in your browser what’s left to do'
+  console.log(`\n${what}, with every handy command ready to copy:\n  ${cq} web`)
+}
+
+async function walkThrough(o: { custom?: boolean }): Promise<void> {
   stepNo = 0
-  // Steps this run will show: Claude, Git Bash or tmux, folders, (defaults), background, (Mac: disk access), (awake), phone.
-  stepTotal = 5 + (o.custom ? 1 : 0) + (isMac ? 1 : 0) + (inContainer() ? 0 : 1)
+  // Steps this run will show: Claude, Git Bash or tmux, folder, (defaults), background, (Mac: disk access), phone.
+  stepTotal = 5 + (o.custom ? 1 : 0) + (isMac ? 1 : 0)
   console.log(`${BRAND.name} setup: queue Claude Code tasks from Telegram; they run on this ${isMac ? 'Mac' : isWindows || isWsl() ? 'PC' : 'computer'} while you're away.`)
-  console.log('It takes about five minutes. You can press Ctrl+C at any time and run cq setup again.')
+  if (!o.custom) console.log(`You sign in to Claude, ${isMac ? 'flip one switch, ' : ''}make a Telegram bot and tap Start; the rest is done for you.`)
+  console.log('You can press Ctrl+C at any time and run cq setup again.')
   if (!migrateIfNeeded()) return
 
   step('Claude Code')
-  let claude = claudeStatus()
-  if (!claude.path) {
-    console.log('  Afterhours runs Claude Code, Anthropic’s coding assistant, with your own Claude account.')
-    if (!confirmYes('  Install it now (its official installer, from claude.ai)?')) {
-      console.log('  ✖ Install Claude Code (https://claude.com/claude-code), then run cq setup again.')
-      return
-    }
-    const installer = isWindows
-      ? ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex']
-      : ['sh', '-c', 'curl -fsSL https://claude.ai/install.sh | bash']
-    if (!runHere(installer)) {
-      console.log('  ✖ The Claude Code installer did not finish. See https://claude.com/claude-code, then run cq setup again.')
-      return
-    }
-    claude = claudeStatus()
-    if (!claude.path) {
-      console.log('  ✖ Claude Code installed, but cq cannot find it. Open a new terminal and run cq setup again.')
-      return
-    }
-  }
-  if (!claude.loggedIn) {
-    console.log(`  Claude Code ${claude.version} needs you to sign in with your Claude account (a Pro or Max plan, or an API key).`)
-    console.log('  It opens now: sign in (it shows a link to open in a browser), then type /exit to come back here.')
-    if (confirmYes('  Sign in now?')) {
-      Bun.spawnSync([claude.path, '/login'], { stdio: ['inherit', 'inherit', 'inherit'] })
-      claude = claudeStatus()
-    }
-    if (!claude.loggedIn) {
-      console.log('  ✖ Not signed in yet. Run `claude`, sign in, then run cq setup again.')
-      return
-    }
-  }
-  console.log(`  ✔ ${claude.version}, signed in${claude.authMethod ? ` (${claude.authMethod})` : ''}. ${BRAND.name} uses it as you would, with your own plan.`)
+  if (!(await claudeStep())) return
 
   if (isWindows) {
     // No tmux on Windows: tasks run in cq's own terminal host. Claude Code needs Git Bash, though.
     step('Git for Windows (Claude Code runs its commands with its bash)')
-    if (!findGitBash()) {
-      const hint = installHint('git')
-      if (!confirmYes(`  Git for Windows is missing. Install it now (${hint})?`)) {
-        console.log(`  ✖ Install Git for Windows (${hint}, or https://git-scm.com/downloads/win), then run cq setup again.`)
-        return
-      }
-      if (!runHere([...hint.split(' '), '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements']) || !findGitBash()) {
-        console.log('  ✖ Git did not install. Install it from https://git-scm.com/downloads/win, open a new terminal, and run cq setup again.')
-        return
-      }
-    }
-    console.log(`  ✔ ${run(['git', '--version']).out || 'Git for Windows'} (${findGitBash()})`)
+    if (!gitStep()) return
   } else {
     step('tmux (runs Claude in the background)')
     if (!(await tmuxStep())) return
@@ -314,55 +360,47 @@ export async function setup(o: { custom?: boolean } = {}): Promise<void> {
   step('The folder that holds your projects')
   const config = loadConfig()
   const have = config.folders.roots.map(expandHome).filter(isDir)
-  if (have.length > 0 && confirmYes(`  Keep using ${have.map(p => tilde(p)).join(', ')}?`)) config.folders.roots = have.map(tilde)
-  else config.folders.roots = [tilde(chooseFolder(have[0]))]
-
   if (o.custom) {
+    const keep = have.length > 0 && confirmYes(`  Keep using ${have.map(tilde).join(', ')}?`)
+    config.folders.roots = keep ? have.map(tilde) : [tilde(chooseFolder(have[0]))]
     step('Defaults for new tasks (each task can still change them)')
     await askDefaults(config)
   } else {
-    console.log('\nNew tasks start with the recommended settings (Claude plans first, Sonnet, high effort, on its own git branch).')
-    console.log('You can change any of it on a task from your phone. For these questions here: cq setup --custom')
+    const picked = pickFolders(have)
+    config.folders.roots = picked.map(f => tilde(f.path))
+    for (const path of codeRoots(config)) {
+      const why = picked.length === 0 ? (path === homedir() ? 'your home folder, as no projects were found' : 'no projects in it yet') : picked.find(f => f.path === path)?.why
+      console.log(`  ✔ ${folderLabel(path, { wsl: isWsl() })}${why ? ` (${why})` : ''}`)
+    }
+    console.log('  Your bot shows this too, with a button to change it.')
+    console.log('  New tasks start with the recommended settings (Claude plans first, Sonnet, high effort, on its own git branch), which you')
+    console.log('  can change on any task. To choose all of this here instead: cq setup --custom')
   }
   saveConfig(config)
 
   step(`Run ${BRAND.name} in the background`)
   const result = await install()
   if (!result) return
+  // It takes a moment to answer, and the check at the end would call that not running.
+  if (result.started && result.service !== 'none') await waitForHealth(15)
 
   if (isMac) {
     step('Full Disk Access')
-    await fullDiskAccess(result)
-  }
-
-  if (!inContainer()) {
-    step('Staying awake')
-    await awakeStep()
+    await fullDiskAccess(result.program)
   }
 
   step('Your phone (Telegram)')
-  await telegramStep()
-
-  console.log(`\nAll set. Open Telegram and send your bot what Claude should do; ${BRAND.name} takes it from there.`)
-  console.log('Everything else (folders, settings, sleep) is in the bot too. In a terminal, just type cq for a short menu.\n')
+  if (await telegramStep()) {
+    console.log(`\nAll set. Send your bot what Claude should do; ${BRAND.name} takes it from there.`)
+    console.log('Everything else (folders, settings, sleep, working with the lid closed) is in the bot too. In a terminal, just type cq for a short menu.')
+  }
+  console.log()
   await doctor()
 }
 
+/** It comes with Afterhours, so nobody is asked. */
 async function tmuxStep(): Promise<boolean> {
-  if (!findExecutable('tmux')) {
-    // It comes with Afterhours: installed here without asking (sudo may ask for your password).
-    console.log('  tmux is missing; installing it…')
-    const r = installPackage('tmux')
-    if (!r.ok || !findExecutable('tmux')) {
-      const hint = installHint('tmux')
-      console.log(
-        r.ran
-          ? `  ✖ That did not work${isMac ? ' (Homebrew is from https://brew.sh)' : ''}. Install tmux yourself (${hint}), then run cq setup again.`
-          : `  ✖ No package manager found. Install tmux (${hint}), then run cq setup again.`,
-      )
-      return false
-    }
-  }
+  if (!(await ensureTmux({ say: line => console.log(`  ${line}`), again: 'cq setup' }))) return false
   console.log(`  ✔ ${run([findExecutable('tmux')!, '-V']).out}`)
   return true
 }

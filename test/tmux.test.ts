@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Tmux } from '../src/daemon/tmux'
+import { Tmux, tmuxInUse } from '../src/daemon/tmux'
 
 describe('tmux commands', () => {
   // tmux is macOS and Linux (Windows uses the terminal host, test/winterm.test.ts); the fake is a sh script.
@@ -17,6 +17,26 @@ describe('tmux commands', () => {
     await expect(tmux.sendKeys('job-1', 'Enter')).rejects.toThrow('timed out after 0.2s')
     expect(Date.now() - started).toBeLessThan(5000)
   })
+
+  // A tmux installed after ours is often older, and gets "server exited unexpectedly" from its server.
+  test.skipIf(process.platform === 'win32')('ours stays in use while tasks run in it, unless the other one can see them too', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cq-tmux-'))
+    const calls = join(dir, 'calls')
+    const tmux = (name: string, sees: boolean) => {
+      const bin = join(dir, `${name}-${sees}`)
+      if (!existsSync(bin)) writeFileSync(bin, `#!/bin/sh\necho "$*" >>${calls}\nexit ${sees ? 0 : 1}\n`, { mode: 0o755 })
+      return bin
+    }
+    const use = (theirs: boolean, ours: boolean) => tmuxInUse(tmux('theirs', theirs), tmux('ours', ours), 'sock')
+    expect(use(false, true)).toBe(tmux('ours', true))
+    expect(use(true, true)).toBe(tmux('theirs', true))
+    expect(use(false, false)).toBe(tmux('theirs', false))
+    expect(new Set(readFileSync(calls, 'utf8').trim().split('\n'))).toEqual(new Set(['-L sock list-sessions']))
+    // Only one of them here: nothing to ask.
+    expect(tmuxInUse('/usr/bin/tmux', join(dir, 'none'))).toBe('/usr/bin/tmux')
+    expect(tmuxInUse(tmux('ours', false), tmux('ours', false))).toBe(tmux('ours', false))
+    expect(tmuxInUse(null, tmux('ours', true))).toBeNull()
+  }, 20_000)
 
   // #244: has-session said no session, then new-session found one ("duplicate session").
   test.skipIf(process.platform === 'win32')('a session that appears between the check and the start gets a window instead', async () => {

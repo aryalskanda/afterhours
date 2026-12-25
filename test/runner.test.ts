@@ -738,6 +738,130 @@ describe('usage limits', () => {
   })
 })
 
+describe('a limit that is reset early', () => {
+  const pct = (usedPct: number, resetsAt: number) => ({ usedPct, resetsAt })
+
+  test('the task it stopped goes on by itself: Claude Code first, else continue is typed, and the queue moves again', async () => {
+    const h = setup()
+    expect(h.runner.limitWait()).toBeNull()
+    const j = await startJob(h, { plan: false })
+    const reset = h.now() + 3 * 24 * 60 * 60_000
+    h.runner.readLimits({ fiveHour: pct(40, h.now() + 60 * 60_000), sevenDay: pct(100, reset), models: {} })
+    await h.runner.onHook('StopFailure', j.id, { error: 'rate_limit', last_assistant_message: "You've hit your weekly limit" })
+    expect(h.runner.limitWait()).toEqual({ since: h.now(), until: reset, window: 'seven_day', models: [] })
+    h.advance(20 * 60_000)
+    await h.runner.tick()
+    expect(j.window.input).toEqual([])
+
+    h.runner.readLimits({ fiveHour: pct(40, h.now() + 60 * 60_000), sevenDay: pct(0, reset), models: {} })
+    expect(h.runner.limitFreed()).toEqual([j.id])
+    expect(h.runner.limits().blockedUntil).toBeNull()
+    // It's told once; until it runs it doesn't wait for anything any more.
+    expect(h.runner.limitWait()).toBeNull()
+    expect(h.runner.limitFreed()).toEqual([j.id])
+    h.advance(20_000)
+    await h.runner.tick()
+    expect(j.window.input).toEqual([])
+    h.advance(11_000)
+    await h.runner.tick()
+    expect(j.window.input).toEqual(['Escape', 'text:continue', 'Enter'])
+    await h.runner.onHook('UserPromptSubmit', j.id, { permission_mode: 'auto' })
+    expect(h.store.getJob(j.id)!.phase).toBe('working')
+    expect(lastNotice(h, 'resumed').how).toBe('afterhours')
+  })
+
+  test('nothing runs, but the queue waits: it starts; a paused queue, or tasks on hold, wait for you', async () => {
+    const h = setup()
+    h.store.kvSet('limits', { blockedUntil: h.now() + 3_600_000, blockedAt: h.now() - 60_000 })
+    expect(h.runner.limitWait()).toBeNull()
+    const job = h.runner.enqueue(h.spec())
+    expect(h.runner.limitWait()).toEqual({ since: h.now() - 60_000, until: h.now() + 3_600_000, window: undefined, models: [] })
+    h.runner.setPaused(true)
+    expect(h.runner.limitWait()).toBeNull()
+    h.runner.setPaused(false)
+    h.store.updateJob(job.id, { onHold: true })
+    expect(h.runner.limitWait()).toBeNull()
+    h.store.updateJob(job.id, { onHold: false })
+    expect(h.runner.limitFreed()).toEqual([])
+    await h.runner.tick()
+    expect(h.tmux.windows.size).toBe(1)
+  })
+
+  test('a session that has been idle since then goes on saying the old numbers: they don’t come back', async () => {
+    const h = setup()
+    const j = await startJob(h, { plan: false })
+    const [five, week] = [h.now() + 2 * 60 * 60_000, h.now() + 3 * 24 * 60 * 60_000]
+    const line = (f: number, w: number) => h.runner.onStatusline(j.id, { rate_limits: { five_hour: { used_percentage: f, resets_at: five / 1000 }, seven_day: { used_percentage: w, resets_at: week / 1000 } } })
+    line(30, 96)
+    h.runner.readLimits({ fiveHour: pct(30, five), sevenDay: pct(0, week), models: {} })
+    line(30, 96)
+    expect(h.runner.limits().sevenDay!.usedPct).toBe(0)
+    // One that has asked Claude something since knows better.
+    line(31, 2)
+    expect(h.runner.limits()).toMatchObject({ fiveHour: { usedPct: 31 }, sevenDay: { usedPct: 2 } })
+  })
+
+  test('a model’s own limit that has room again is free for its tasks', () => {
+    const h = setup()
+    h.store.kvSet('limits', { models: { fable: h.now() + 3_600_000, opus: h.now() + 3_600_000 } })
+    h.runner.readLimits({ models: { fable: { usedPct: 12, resetsAt: null }, opus: { usedPct: 100, resetsAt: null } } })
+    expect(Object.keys(h.runner.limits().models!)).toEqual(['opus'])
+  })
+})
+
+describe('limit resets the account has', () => {
+  test('used on claude.ai: it’s off the list once its limit is back early, and the others stay', () => {
+    const h = setup()
+    const resets = [
+      { kind: 'weekly', left: 2, until: 'Oct 20', untilAt: h.now() + 6 * 24 * 3_600_000 },
+      { kind: 'Fable', left: 1, until: 'Oct 20', untilAt: h.now() + 6 * 24 * 3_600_000 },
+    ]
+    h.store.kvSet('limits', { resets })
+    const read = (back?: string[]) => {
+      h.runner.readLimits({ sevenDay: { usedPct: 0, resetsAt: h.now() + 3 * 24 * 3_600_000 }, models: {} }, back)
+      return h.runner.limits().resets!.map(r => `${r.left} ${r.kind}`)
+    }
+    expect(read()).toEqual(['2 weekly', '1 Fable'])
+    // The weekly one may take the 5-hour limit along: that's one reset, not two.
+    expect(read(['weekly', '5-hour'])).toEqual(['1 weekly', '1 Fable'])
+    expect(read(['fable'])).toEqual(['1 weekly'])
+    expect(read(['5-hour'])).toEqual(['1 weekly'])
+    expect(read(['weekly'])).toEqual([])
+  })
+
+  test('named on Claude Code’s screen as a task starts, or in its menu at a limit: you hear of each once', async () => {
+    const h = setup()
+    const j = h.runner.enqueue(h.spec({ plan: false }))
+    await h.runner.tick()
+    const window = h.tmux.windows.get(windowName(j.id))!
+    window.screen = `${window.screen}\n  /limit-reset to use your weekly reset · 1 left · use by Oct 20`
+    await h.runner.tick()
+    await h.runner.tick()
+    expect(h.notices.filter(n => n.type === 'reset_offer')).toEqual([{ type: 'reset_offer', resets: [expect.objectContaining({ kind: 'weekly', left: 1, until: 'Oct 20' })], last: false }])
+    expect(h.runner.limits().resets).toHaveLength(1)
+
+    await h.runner.onHook('SessionStart', j.id, { session_id: h.store.getJob(j.id)!.sessionId! })
+    await h.runner.onHook('UserPromptSubmit', j.id, { permission_mode: 'auto' })
+    await h.runner.onHook('StopFailure', j.id, { error: 'rate_limit', error_details: 'resets in 3h' })
+    window.screen = 'What do you want to do?\n❯ 1. Stop and wait for the limit to reset\n  2. Use a weekly reset (1 left, until Oct 20)\n  3. Use a 5-hour reset (2 left, until Oct 21)'
+    h.advance(5_000)
+    await h.runner.tick()
+    expect(lastNotice(h, 'reset_offer').resets).toMatchObject([{ kind: '5-hour', left: 2 }])
+    expect(h.runner.limits().resets!.map(r => r.kind)).toEqual(['weekly', '5-hour'])
+
+    // The weekly one is used right away: the menu that's still on its screen doesn't bring it back.
+    const told = h.notices.filter(n => n.type === 'reset_offer').length
+    h.runner.readLimits({ sevenDay: { usedPct: 0, resetsAt: h.now() + 3 * 24 * 3_600_000 }, models: {} }, ['weekly'])
+    h.advance(5_000)
+    await h.runner.tick()
+    expect(h.runner.limits().resets!.map(r => r.kind)).toEqual(['5-hour'])
+    expect(h.notices.filter(n => n.type === 'reset_offer')).toHaveLength(told)
+
+    // Its menu is only read, never answered.
+    expect(window.input).toEqual([])
+  })
+})
+
 describe('asking you', () => {
   test('relays a permission request and returns your answer', async () => {
     const h = setup()
@@ -1416,6 +1540,35 @@ describe('keeping in sync', () => {
     expect(await h.runner.typeIfFree(j.sid, 'also add tests')).toBe(j.id)
     expect(j.window.input).toEqual(['text:also add tests', 'Enter'])
   })
+
+  test('typed just as its turn ends: the task goes on with it, and ends after that', async () => {
+    const h = setup()
+    const j = await startJob(h, { plan: false })
+    expect(await h.runner.typeIfFree(j.sid, 'also add tests')).toBe(j.id)
+    await h.runner.onHook('Stop', j.id, { permission_mode: 'auto', last_assistant_message: 'Done without tests.' })
+    expect(h.store.getJob(j.id)!.phase).toBe('finishing')
+    // Claude Code takes what was typed as the next turn.
+    await h.runner.onHook('UserPromptSubmit', j.id, { permission_mode: 'auto' })
+    expect(h.store.getJob(j.id)!.phase).toBe('working')
+    h.advance(30_000)
+    await h.runner.tick()
+    expect(j.window.input).toEqual(['text:also add tests', 'Enter'])
+    await h.runner.onHook('Stop', j.id, { permission_mode: 'auto', last_assistant_message: 'Done, with tests.' })
+    h.advance(2_000)
+    await h.runner.tick()
+    expect(j.window.input.slice(2)).toEqual(['text:/exit', 'Enter'])
+    j.window.dead = true
+    await h.runner.tick()
+    expect(h.store.getJob(j.id)).toMatchObject({ status: 'done', lastMessage: 'Done, with tests.' })
+  })
+
+  test('a prompt nobody sent from here doesn’t keep a finished task open', async () => {
+    const h = setup()
+    const j = await startJob(h, { plan: false })
+    await h.runner.onHook('Stop', j.id, { permission_mode: 'auto', last_assistant_message: 'Done.' })
+    await h.runner.onHook('UserPromptSubmit', j.id, { permission_mode: 'auto' })
+    expect(h.store.getJob(j.id)!.phase).toBe('finishing')
+  })
 })
 
 describe('ask mode', () => {
@@ -1598,7 +1751,7 @@ describe('attachments', () => {
     const job = h.runner.enqueue({ ...h.spec({ plan: false, prompt: 'Why does it crash?' }), attachments: ['/tmp/cqhome/uploads/2026-10-16/ab-crash.png'] })
     await h.runner.tick()
     const argv = h.runner.launchSpec(job.id)!.argv
-    expect(argv.at(-1)).toBe('Why does it crash?\n\nAttached from the phone (read it):\n- /tmp/cqhome/uploads/2026-10-16/ab-crash.png')
+    expect(argv.at(-1)).toBe('Why does it crash?\n\nAttached (read it):\n- /tmp/cqhome/uploads/2026-10-16/ab-crash.png')
     // Through settings, not --add-dir: that stops at a prompt with "No, exit" selected (Nov 19, #246–#253).
     expect(argv).not.toContain('--add-dir')
     expect(JSON.parse(h.files.get(settingsFile(job.id))!).permissions).toEqual({ additionalDirectories: ['/tmp/cqhome/uploads'] })

@@ -4,7 +4,7 @@
 
 import type { Digest, DigestPr, DigestTask } from '@afterhours/protocol'
 import { SCOUT, type Approval, type Job, type LimitState, type LimitWindow } from '../shared/types'
-import { formatClock } from './limits'
+import { formatClock, heldText } from './limits'
 import { oneLine, taskTitle } from './format'
 import { openPrs, prLinks, type Gh } from './prs'
 import type { Runner } from './runner'
@@ -77,7 +77,7 @@ export function buildDigest(o: DigestInput): Digest {
     waiting: waiting.slice(0, DIGEST_SHOWN),
     prs: o.prs.slice(0, DIGEST_SHOWN),
     done: done.slice(0, DIGEST_SHOWN * 2).map(j => task(j, o.label, null)),
-    limits: { fiveHour: left(o.limits.fiveHour, o.now), sevenDay: left(o.limits.sevenDay, o.now) },
+    limits: { fiveHour: left(o.limits.fiveHour, o.now), sevenDay: left(o.limits.sevenDay, o.now), ...(o.limits.resets?.length ? { resets: o.limits.resets } : {}) },
     prsNote: o.prsNote,
   }
 }
@@ -111,7 +111,7 @@ export function clockLabel(at: string): string {
 
 /** The digest as plain text (the log, and devices that only take text). */
 export function digestText(d: Digest, now: number): string {
-  const lines = [`📋 Today: ${countsLine(d)}`, limitsLine(d, now)]
+  const lines = [`📋 Today: ${countsLine(d)}`, limitsLine(d, now), d.limits.resets ? `🎟 Unused: ${heldText(d.limits.resets)}` : '']
   for (const t of d.failed) lines.push(`❌ #${t.job} ${t.folder}: ${t.detail ?? 'failed'}`)
   for (const t of d.waiting) lines.push(`✋ #${t.job} ${t.folder}: ${t.detail ?? 'waiting'}`)
   for (const p of d.prs) lines.push(`🔀 ${p.repo} #${p.number} ${p.title}`)
@@ -132,7 +132,7 @@ export function limitsLine(d: Digest, now: number): string {
   const one = (name: string, w: Digest['limits']['fiveHour']) =>
     w && w.left !== null ? `${name} ${w.left}%${w.resetsAt ? ` (resets ${formatClock(w.resetsAt, now)})` : ''}` : null
   const parts = [one('5-hour', d.limits.fiveHour), one('weekly', d.limits.sevenDay)].filter(Boolean)
-  return parts.length ? `Limits left: ${parts.join(' · ')}` : 'Limits left: no reading yet (it updates while a task runs)'
+  return parts.length ? `Limits left: ${parts.join(' · ')}` : 'Limits left: no reading yet'
 }
 
 /** Local "YYYY-MM-DD" and minutes after midnight. */

@@ -30,6 +30,12 @@ function setup(over: Partial<ChainSettings> = {}, store = new Store(':memory:'))
   const notices: Extract<Notice, { type: 'chain' }>[] = []
   const calls: string[] = []
   const gone = new Set<string>()
+  /** What was typed into a running task, and whether one takes it. */
+  const typed: string[] = []
+  let listens = true
+  /** The weekly limit's use, and how often it was asked for. */
+  let weekly: number | null = null
+  let asked = 0
   let isRepo = true
   let on: string | null = null
   const git: ChainGit = {
@@ -49,17 +55,30 @@ function setup(over: Partial<ChainSettings> = {}, store = new Store(':memory:'))
       return ''
     },
     goingDown: () => false,
+    typeIfFree: async (sessionId: string, text: string) => {
+      const job = store.running().find(j => j.sessionId === sessionId)
+      if (!listens || !job) return null
+      typed.push(text)
+      return job.id
+    },
     get paused() {
       return paused
     },
   }
-  const make = () => new Chains({ store, runner, git, config: () => config, notify: n => void (n.type === 'chain' && notices.push(n)), now: () => now, log: () => {}, exists: p => !gone.has(p) })
+  const make = () =>
+    new Chains({ store, runner, git, config: () => config, notify: n => void (n.type === 'chain' && notices.push(n)), now: () => now, log: () => {}, exists: p => !gone.has(p), weekly: async () => (asked++, weekly) })
   let chains = make()
   const h = {
     store,
     notices,
     calls,
     gone,
+    typed,
+    listen: (v: boolean) => void (listens = v),
+    used: (pct: number | null) => void (weekly = pct),
+    get asked() {
+      return asked
+    },
     get chains() {
       return chains
     },
@@ -564,6 +583,172 @@ describe('where it works', () => {
   })
 })
 
+describe('steering one that runs', () => {
+  test('what you say waits for the next list, then every search and feature knows it; a controlled one looks once more for it', async () => {
+    const h = setup()
+    await h.start('controlled', { direction: 'calm colours' })
+    await h.done(list('Dark mode', 'Search'))
+    expect(await h.chains.direct(1, { note: 'Good so far.\n\nNow more for the phone app.' })).toMatchObject({ ok: true, text: 'Noted, for the next list of ideas. 2 are left on this one.' })
+    expect(h.see()).toMatchObject({ stage: 'asking', focus: 'any', direction: 'calm colours', notes: [{ text: 'Good so far.\n\nNow more for the phone app.', used: false }] })
+    await h.chains.answer(1, { round: 1, answer: 'pick', ideas: [1] })
+    // The feature that starts now is told too, for as far as it's about it.
+    expect(h.job().prompt).toContain("Go by it where it's about this feature; the rest is for the ones after it:\n- \"Good so far.\n\nNow more for the phone app.\"")
+    await h.done()
+    expect(h.see()).toMatchObject({ stage: 'finding', round: 2, notes: [{ used: true }] })
+    const scout = h.job()
+    expect(scout.source).toBe('scout')
+    expect(scout.prompt).toContain('"calm colours"')
+    expect(scout.prompt).toContain('Let the list go that way, by the newest most of all, and keep room for the best of the rest:\n- "Good so far.')
+    // Nothing new was said since, so after this list it is over.
+    await h.done(list('Swipe to delete'))
+    await h.chains.answer(1, { round: 2, answer: 'all' })
+    await h.done()
+    expect(h.see()).toMatchObject({ stage: 'ended', ending: 'Everything you wanted from the list is done.' })
+  })
+
+  test('said while it looks: a search still in the queue starts with it, one at work is told, and so is one that was busy', async () => {
+    const h = setup()
+    await h.start('controlled')
+    expect(await h.chains.direct(1, { note: 'the checkout' })).toMatchObject({ ok: true, text: 'Noted, for the ideas it looks for now.' })
+    expect(h.job().prompt).toContain('- "the checkout"')
+    await h.launch()
+    expect(await h.chains.direct(1, { note: 'and speed' })).toMatchObject({ ok: true, text: 'Noted, for the ideas it looks for now.' })
+    expect(h.typed).toEqual([expect.stringMatching(/^The person who gets this list has just added something\..+\n\nand speed$/)])
+    // A menu is up, say: it's told once that's gone.
+    h.listen(false)
+    expect(await h.chains.direct(1, { note: 'and tests' })).toMatchObject({ ok: true, text: 'Noted, for the ideas it looks for now.' })
+    expect(h.see().notes!.map(n => n.used)).toEqual([true, true, false])
+    await h.later(1)
+    expect(h.typed).toHaveLength(1)
+    h.listen(true)
+    await h.later(1)
+    expect(h.typed.at(-1)).toEndWith('\n\nand tests')
+    expect(h.see().notes!.map(n => n.used)).toEqual([true, true, true])
+    await h.later(1)
+    expect(h.typed).toHaveLength(2)
+    await h.done(list('A'))
+    await h.chains.answer(1, { round: 1, answer: 'all' })
+    await h.done()
+    expect(h.see().stage).toBe('ended')
+  })
+
+  test('taken back, its files go with it; nothing to say is said, and one that stops can’t be steered', async () => {
+    const h = setup()
+    await h.start('controlled', { attachments: ['/up/2026-12-01/0a1b2c3d-plan.pdf'] })
+    await h.done(list('A', 'B'))
+    await h.chains.direct(1, { note: 'like this', attachments: ['/up/2026-12-02/11223344-look.png'] })
+    await h.chains.direct(1, { attachments: ['/up/2026-12-02/55667788-more.png'] })
+    expect(h.see().attachments).toEqual(['plan.pdf', 'look.png', 'more.png'])
+    expect(h.see().notes!.map(n => n.text)).toEqual(['like this', 'Look at the files I attached.'])
+    expect(await h.chains.direct(1, { unnote: h.see().notes![0]!.at })).toMatchObject({ ok: true, text: 'Taken back.' })
+    expect(h.see().attachments).toEqual(['plan.pdf', 'more.png'])
+    expect(await h.chains.direct(1, { note: '  ' })).toMatchObject({ ok: false, code: 'invalid' })
+    await h.chains.answer(1, { round: 1, answer: 'all' })
+    await h.chains.stop(1, { now: false })
+    expect(await h.chains.direct(1, { note: 'x' })).toMatchObject({ ok: false, code: 'gone', text: 'It stops after the feature it builds now, so there’s nothing left to steer.' })
+  })
+
+  test('its files go to every one of its tasks, but not one that has been cleared away since; the ones in use are kept', async () => {
+    const h = setup()
+    const [a, b] = ['/up/2026-12-01/0a1b2c3d-a.png', '/up/2026-12-01/4e5f6a7b-b.png']
+    await h.start('uncontrolled', { attachments: [a!, b!] })
+    expect(h.job().attachments).toEqual([a!, b!])
+    expect(h.chains.filesInUse).toEqual([a!, b!])
+    await h.done(list('A'))
+    h.gone.add(b!)
+    await h.chains.answer(1, { round: 1, answer: 'all' })
+    expect(h.job().attachments).toEqual([a!])
+    await h.chains.stop(1, { now: true })
+    expect(h.chains.filesInUse).toEqual([])
+  })
+
+  test('long words stay whole, with their lines', async () => {
+    const h = setup()
+    const long = `First this.\n\n${'Then a lot more of it. '.repeat(400)}\nAnd the end.`
+    await h.start('uncontrolled', { direction: `  ${long}\n\n\n\n` })
+    expect(h.see().direction).toBe(long)
+    expect(h.job().prompt).toContain('And the end."')
+  })
+
+  test('one from before there were notes takes one', async () => {
+    const h = setup()
+    await h.start('controlled')
+    await h.done(list('A'))
+    const { notes: _n, attachments: _a, ...old } = h.store.kvGet<Record<string, unknown>>('chain.1')!
+    h.store.kvSet('chain.1', old)
+    h.restart()
+    expect(h.see()).toMatchObject({ notes: [], attachments: [] })
+    expect((await h.chains.direct(1, { note: 'x' })).ok).toBe(true)
+  })
+})
+
+describe('leaving some of the weekly limit', () => {
+  test('an uncontrolled one ends with the feature it builds, once no more than that is left', async () => {
+    const h = setup({ keepWeekly: 20, wait: 0 })
+    h.used(60)
+    await h.start('uncontrolled')
+    await h.done(list('A', 'B', 'C'))
+    h.used(79.4)
+    await h.done()
+    expect(h.states()).toBe('done building idea')
+    h.used(80)
+    await h.done()
+    expect(h.see()).toMatchObject({ stage: 'ended', built: 2, skipped: 1, ending: '20% of the weekly limit is left, and it stops at 20%.' })
+    expect(h.say().at(-1)).toStartWith('🏁 shop: the chain reaction is over, 2 built, 1 left out. 20% of the weekly limit is left')
+  })
+
+  test('reached while it looks: it is over with that, instead of asking which to build', async () => {
+    const h = setup({ keepWeekly: 10 })
+    await h.start('uncontrolled')
+    h.used(93)
+    await h.done(list('A', 'B'))
+    expect(h.see()).toMatchObject({ stage: 'ended', skipped: 2, ending: '7% of the weekly limit is left, and it stops at 10%.' })
+    expect(h.notices.map(n => n.event)).toEqual(['ended'])
+  })
+
+  test('what you ask for yourself is still built; then it ends', async () => {
+    const h = setup({ keepWeekly: 10 })
+    await h.start('uncontrolled')
+    await h.done(list('A', 'B', 'C'))
+    h.used(95)
+    expect(await h.chains.answer(1, { round: 1, answer: 'pick', ideas: [2, 3] })).toMatchObject({ ok: true })
+    expect(h.states()).toBe('skipped building picked')
+    await h.done()
+    expect(h.see()).toMatchObject({ stage: 'ended', built: 1 })
+  })
+
+  test('none is started then, and it says which number did that', async () => {
+    const h = setup({ keepWeekly: 30 })
+    h.used(75)
+    expect(await h.chains.start({ folder: shop, kind: 'uncontrolled', source: 'test' })).toMatchObject({ ok: false, code: 'invalid', text: 'It wouldn’t get far: 25% of the weekly limit is left, and it stops at 30%. Settings, Chain reactions, has that number.' })
+    expect(h.chains.running()).toEqual([])
+    expect(h.store.queued()).toEqual([])
+  })
+
+  test('a controlled one, one with nothing set, and one that can’t tell go on', async () => {
+    const h = setup({ keepWeekly: 30, wait: 0 })
+    h.used(99)
+    await h.start('controlled')
+    await h.done(list('A', 'B'))
+    await h.done()
+    expect(h.states()).toBe('done building')
+    expect(h.asked).toBe(0)
+
+    const free = setup({ keepWeekly: 0, wait: 0 })
+    free.used(99)
+    await free.start('uncontrolled')
+    await free.done(list('A'))
+    expect(free.see().stage).toBe('building')
+    expect(free.asked).toBe(0)
+
+    const unknown = setup({ keepWeekly: 30, wait: 0 })
+    await unknown.start('uncontrolled')
+    await unknown.done(list('A'))
+    expect(unknown.see().stage).toBe('building')
+    expect(unknown.asked).toBeGreaterThan(0)
+  })
+})
+
 describe('the list of ideas', () => {
   test('the form it’s asked for, with whatever stands around it', () => {
     expect(parseIdeas(list('Dark mode', 'Search'))).toEqual([
@@ -641,6 +826,9 @@ describe('the text command', () => {
     expect(await run('chain')).toMatch(/^🔁 shop · uncontrolled · round 1 · nothing built\n1\. Dark mode: Dark mode helps\n2\. Search: Search helps\n3\. Export: Export helps\nWithout an answer the first is built at .+\.\nchain pick 1 3/)
     expect(await run('chain pick 1, 3')).toBe('Building 2, one after another, starting with 1. Dark mode.')
     expect(await run('chain')).toContain('Now: 1. Dark mode. Then 1 more.')
+    expect(await run('chain steer go more for the phone\nand less for the desktop')).toBe('Noted, for the next list of ideas. One is left on this one.')
+    expect(await run('chain')).toContain('For the next ideas: “go more for the phone and less for the desktop”')
+    expect(await run('chain steer')).toBe('Say what to keep in mind.')
     expect(await run('chain skip 3')).toBe('Left out 3. Export.')
     expect(await run('chain stop')).toBe('It stops once 1. Dark mode is done.')
     expect(await run('chain stop now')).toBe('Stopped.')

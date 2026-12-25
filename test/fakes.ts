@@ -106,3 +106,46 @@ export class FakeSleepSwitch implements SleepSwitch {
     return true
   }
 }
+
+/** Answers each question in turn from `replies`, and Enter after the last (null: nobody's there); records what was asked and shown, errors too. */
+export function script(replies: (string | null)[]) {
+  const asked: string[] = []
+  const shown: string[] = []
+  const { prompt } = globalThis
+  const { log, error } = console
+  globalThis.prompt = (q?: string) => (asked.push(String(q)) > replies.length ? '' : replies[asked.length - 1]!)
+  console.log = console.error = (...a: unknown[]) => void shown.push(a.join(' '))
+  return { asked, shown, done: () => ((globalThis.prompt = prompt), Object.assign(console, { log, error })) }
+}
+
+/** Runs `what` with these answers at the terminal: what it returned, asked and showed, and the exit code cq would have ended with. */
+export async function atTerminal<T>(replies: (string | null)[], what: () => T | Promise<T>): Promise<{ value: T; asked: string[]; shown: string; code: number }> {
+  const t = script(replies)
+  const before = process.exitCode
+  process.exitCode = 0
+  try {
+    const value = await what()
+    return { value, asked: t.asked, shown: t.shown.join('\n'), code: Number(process.exitCode) }
+  } finally {
+    t.done()
+    process.exitCode = before ?? 0
+  }
+}
+
+const sha256 = (text: string) => new Bun.CryptoHasher('sha256').update(text).digest('hex')
+
+/** A local "release": its files, their checksums (or `sums` instead), and what was asked for. */
+export function release(files: Record<string, string>, sums?: Record<string, string>) {
+  const asked: string[] = []
+  const list = Object.entries(files).map(([name, text]) => `${sums?.[name] ?? sha256(text)}  ${name}`)
+  const server = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const name = new URL(req.url).pathname.slice(1)
+      asked.push(name)
+      if (name === 'SHA256SUMS') return new Response(list.join('\n') + '\n')
+      return files[name] === undefined ? new Response('not found', { status: 404 }) : new Response(files[name])
+    },
+  })
+  return { url: `http://127.0.0.1:${server.port}`, asked, stop: () => server.stop(true) }
+}

@@ -28,19 +28,32 @@ export function branchSlug(text: string): string {
   return slug || 'task'
 }
 
+/**
+ * What a shell says of a program that isn't there, where Bun throws. git can be missing (install.sh goes
+ * on without it), and then every folder is one that isn't in git: tasks run right in it.
+ */
+const NOT_THERE = 127
+
 async function run(argv: string[], cwd?: string): Promise<{ code: number; out: string }> {
-  const proc = Bun.spawn(argv, { cwd, env: cleanEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
-  const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
-  return { code, out }
+  try {
+    const proc = Bun.spawn(argv, { cwd, env: cleanEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
+    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
+    return { code, out }
+  } catch {
+    return { code: NOT_THERE, out: '' }
+  }
 }
 
 /** Runs git with extra environment and a time limit; stdout as bytes. A timeout counts as failure. */
 async function gitBytes(argv: string[], o: { env?: Record<string, string>; timeoutMs?: number } = {}): Promise<{ code: number; out: Uint8Array }> {
-  const proc = Bun.spawn(['git', ...argv], { env: { ...cleanEnv(), ...o.env }, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
-  const timer = setTimeout(() => proc.kill(), o.timeoutMs ?? 30_000)
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
+    const proc = Bun.spawn(['git', ...argv], { env: { ...cleanEnv(), ...o.env }, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
+    timer = setTimeout(() => proc.kill(), o.timeoutMs ?? 30_000)
     const [out, code] = await Promise.all([new Response(proc.stdout).arrayBuffer(), proc.exited])
     return { code, out: new Uint8Array(out) }
+  } catch {
+    return { code: NOT_THERE, out: new Uint8Array() }
   } finally {
     clearTimeout(timer)
   }

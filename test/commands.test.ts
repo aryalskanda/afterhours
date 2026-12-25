@@ -9,6 +9,7 @@ import { PowerControl } from '../src/daemon/power'
 import type { Runner } from '../src/daemon/runner'
 import { Store } from '../src/daemon/store'
 import { DEFAULT_CONFIG, type Config } from '../src/shared/config'
+import type { LimitState } from '../src/shared/types'
 import { FakePower } from './fakes'
 
 const project = mkdtempSync(join(tmpdir(), 'cq-proj-'))
@@ -248,4 +249,17 @@ describe('more than one task at once', () => {
     expect(status!.split('\n').filter(l => l.startsWith('▶')).length).toBe(2)
     expect(status).toContain('Up to 2 tasks at once.')
   })
+})
+
+test('status asks what’s used first, and names a limit reset nobody has used', async () => {
+  const store = new Store(':memory:')
+  let limits: LimitState = {}
+  const runner = { parallel: 1, paused: false, limits: () => limits, runtimeInfo: () => null } as unknown as Runner
+  const now = Date.UTC(2026, 9, 14)
+  const usage = {
+    fresh: async () => void (limits = { sevenDay: { usedPct: 97, resetsAt: now + 86_400_000 }, updatedAt: now, resets: [{ kind: 'weekly', left: 1, until: 'Oct 20', untilAt: null }] }),
+  }
+  const status = await runCommand('status', { runner, store, config: () => config, saveConfig: () => {}, now: () => now, source: 'cli', usage })
+  expect(status).toContain('97%')
+  expect(status).toContain('Unused: 1 weekly limit reset (use it by Oct 20) · https://claude.ai/settings/usage')
 })

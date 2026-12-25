@@ -6,23 +6,34 @@
 // Telegram and every app see the same ones.
 
 import { existsSync, statSync } from 'node:fs'
-import type { ChainAsk, ChainFocus, ChainIdea, ChainInfo, ChainKind, ChainSettings } from '@afterhours/protocol'
+import { basename } from 'node:path'
+import { MAX_WORDS, type ChainAsk, type ChainFocus, type ChainIdea, type ChainInfo, type ChainKind, type ChainSettings } from '@afterhours/protocol'
 import type { Config } from '../shared/config'
 import { samePath, within } from '../shared/paths'
 import { CHAIN, SCOUT, type Job, type JobSpec } from '../shared/types'
 import type { ChainBranches } from './branches'
-import { againPrompt, featurePrompt, MAX_IDEAS, parseIdeas, sameTitle, scoutPrompt } from './chain-ideas'
+import { againPrompt, featurePrompt, MAX_IDEAS, notePrompt, parseIdeas, sameTitle, scoutPrompt } from './chain-ideas'
 import { named, plural, type ChainNews } from './chain-text'
 import { excerpt, oneLine } from './format'
 import type { Notice } from './notify'
 import { STOPPED, UNTRUSTED, type Runner } from './runner'
 import type { Store } from './store'
 import type { git as gitModule } from './system'
+import { withAttachments } from './uploads'
 
 /** Time that only runs while the queue does: when it's up, or what's left of it while the queue is paused. */
 interface Clock {
   until: number | null
   left: number | null
+}
+
+/** Something you've said to a chain that runs, and the files with it. */
+interface ChainNote {
+  text: string
+  at: number
+  /** The first search that knew of it; null: none yet. */
+  round: number | null
+  files: string[]
 }
 
 /** A chain as it's kept. */
@@ -32,6 +43,10 @@ interface Chain {
   folder: string
   focus: ChainFocus
   direction: string
+  /** What you've said since it started, the newest last. Missing on older ones. */
+  notes?: ChainNote[]
+  /** Files you started it with: each of its tasks is told to read them. Missing on older ones. */
+  attachments?: string[]
   stage: ChainInfo['stage']
   /** Asked to stop: once the feature being built is done, or right away. */
   stopping: 'after' | 'now' | null
@@ -70,14 +85,16 @@ export type ChainGit = Pick<typeof gitModule, 'head' | 'branchOf' | 'snapshot' |
 
 export interface ChainsDeps {
   store: Store
-  runner: Pick<Runner, 'enqueue' | 'kill' | 'goingDown' | 'paused'>
+  runner: Pick<Runner, 'enqueue' | 'kill' | 'goingDown' | 'paused' | 'typeIfFree'>
   git: ChainGit
   config: () => Config
   notify: (notice: Notice) => void
   now: () => number
   log: (line: string) => void
-  /** Whether a folder is there (tests have none). */
+  /** Whether a folder or file is there (tests have none). */
   exists?: (path: string) => boolean
+  /** How much of the weekly limit is used, in percent, as of now; null when nobody can tell. */
+  weekly?: () => Promise<number | null>
 }
 
 export type ChainReply = { ok: true; chain: ChainInfo; text: string } | { ok: false; code: 'not-found' | 'invalid' | 'policy' | 'gone'; text: string }
@@ -93,6 +110,9 @@ const MIN_HOLD = 5
 /** How many ideas of earlier rounds are kept one by one, and how many chains that are over and settled. */
 const MAX_EARLIER = 120
 const MAX_ENDED = 20
+/** How many of your notes it keeps in mind, the newest, and how many files. */
+const MAX_NOTES = 20
+export const MAX_CHAIN_FILES = 20
 const INDEX = 'chains'
 const key = (id: number) => `chain.${id}`
 
@@ -141,6 +161,11 @@ export class Chains implements ChainBranches {
     return !this.d.runner.paused && this.active.length > 0
   }
 
+  /** The files the ones under way go by, so they aren't cleared away. */
+  get filesInUse(): string[] {
+    return this.active.flatMap(given)
+  }
+
   private get settings(): ChainSettings {
     return this.d.config().chain
   }
@@ -155,6 +180,8 @@ export class Chains implements ChainBranches {
       folder: c.folder,
       focus: c.focus,
       direction: c.direction,
+      notes: (c.notes ?? []).map(n => ({ text: n.text, at: n.at, used: n.round !== null })),
+      attachments: given(c).map(p => basename(p).replace(/^[0-9a-f]{8}-/, '')),
       stage: c.stage,
       stopping: c.stopping !== null,
       round: c.round,
@@ -178,7 +205,7 @@ export class Chains implements ChainBranches {
   // --- from you -------------------------------------------------------------------
 
   /** Starts one. `allowed` checks its tasks the way the device asking may queue them. */
-  start(o: { folder: string; kind: ChainKind; focus?: ChainFocus; direction?: string; source: string; allowed?: (spec: JobSpec) => string | null }): Promise<ChainReply> {
+  start(o: { folder: string; kind: ChainKind; focus?: ChainFocus; direction?: string; attachments?: string[]; source: string; allowed?: (spec: JobSpec) => string | null }): Promise<ChainReply> {
     return this.turn(async () => {
       if (!isDir(o.folder)) return refuse('not-found', `There's no folder ${o.folder}.`)
       const there = this.active.find(c => within(c.folder, o.folder) || within(o.folder, c.folder))
@@ -188,7 +215,9 @@ export class Chains implements ChainBranches {
         kind: o.kind,
         folder: o.folder,
         focus: o.focus ?? 'any',
-        direction: oneLine(o.direction ?? '', 2000),
+        direction: words(o.direction),
+        notes: [],
+        attachments: [...new Set(o.attachments)].slice(0, MAX_CHAIN_FILES),
         stage: 'finding',
         stopping: null,
         round: 0,
@@ -214,6 +243,8 @@ export class Chains implements ChainBranches {
       }
       const why = o.allowed?.(this.scoutSpec(c)) ?? o.allowed?.(this.featureSpec(c, { title: 'x', why: '', what: '' }))
       if (why) return refuse('policy', why)
+      const spent = await this.spent(c)
+      if (spent) return refuse('invalid', `It wouldn’t get far: ${spent} Settings, Chain reactions, has that number.`)
       this.list.unshift(c)
       // One with features still to merge stays: they're settled together, through it.
       for (const old of this.list.filter(x => x.stage === 'ended' && this.info(x).settle === null).slice(MAX_ENDED)) {
@@ -253,7 +284,7 @@ export class Chains implements ChainBranches {
           c.again = false
           c.ask = null
           const list = open.filter(i => i.state === 'picked')
-          if (asking) await this.advance(c, { quiet: true })
+          if (asking) await this.advance(c, { quiet: true, asked: true })
           this.save(c)
           if (!asking) return this.reply(c, `After this one: ${list.map(named).join(', ')}.`)
           return this.reply(c, list.length === 1 ? `Building ${named(list[0]!)}.` : `Building ${list.length}, one after another, starting with ${named(list[0]!)}.`)
@@ -268,12 +299,12 @@ export class Chains implements ChainBranches {
             if (mine) c.ask = null
             // The question was about the whole list, and this is the answer to it.
             if (c.ask?.kind === 'pick') c.ask = null
-            if (asking) await this.advance(c, { quiet: true })
+            if (asking) await this.advance(c, { quiet: true, asked: true })
             this.save(c)
             return this.reply(c, asking ? `Building ${named(idea)}.` : `${named(idea)} is next.`)
           }
           if (mine) this.askNext(c)
-          if (asking && !c.ideas.some(i => i.state === 'idea' || i.state === 'picked')) await this.advance(c, { quiet: true })
+          if (asking && !c.ideas.some(i => i.state === 'idea' || i.state === 'picked')) await this.advance(c, { quiet: true, asked: true })
           this.save(c)
           const after = this.info(c)
           const next = after.ask?.kind === 'next' ? after.ideas.find(i => i.n === after.ask!.n) : undefined
@@ -283,7 +314,7 @@ export class Chains implements ChainBranches {
           for (const i of open) i.state = 'skipped'
           c.again = true
           c.ask = null
-          if (asking) await this.advance(c, { quiet: true })
+          if (asking) await this.advance(c, { quiet: true, asked: true })
           this.save(c)
           return this.reply(c, asking ? 'Looking for other ideas.' : 'It looks for other ideas after this one.')
         }
@@ -291,19 +322,42 @@ export class Chains implements ChainBranches {
     })
   }
 
-  /** Another focus or direction, from the next list on. A search that hasn't started yet takes it at once. */
-  direct(id: number, o: { focus?: ChainFocus; direction?: string }): Promise<ChainReply> {
-    return this.turn(() => {
+  /**
+   * Another focus or direction, from the next list on; or a note, which changes neither and is kept
+   * in mind besides. A search that hasn't started yet takes them at once, and one that has is told
+   * the note. `unnote` takes back the note given at that time.
+   */
+  direct(id: number, o: { focus?: ChainFocus; direction?: string; note?: string; unnote?: number; attachments?: string[] }): Promise<ChainReply> {
+    return this.turn(async () => {
       const c = this.list.find(x => x.id === id)
       if (!c) return refuse('not-found', 'No such chain reaction.')
       if (c.stage === 'ended') return refuse('gone', 'That chain reaction is over.')
+      const files = (o.attachments ?? []).filter(f => !given(c).includes(f))
+      const text = words(o.note)
+      const note: ChainNote | null = text || files.length > 0 ? { text: text || 'Look at the files I attached.', at: this.d.now(), round: null, files } : null
+      if (note && c.stopping) return refuse('gone', 'It stops after the feature it builds now, so there’s nothing left to steer.')
+      if (o.note !== undefined && !note) return refuse('invalid', 'Say what to keep in mind.')
       if (o.focus) c.focus = o.focus
-      if (o.direction !== undefined) c.direction = oneLine(o.direction, 2000)
+      if (o.direction !== undefined) c.direction = words(o.direction)
+      if (o.unnote !== undefined) c.notes = c.notes?.filter(n => n.at !== o.unnote)
+      // Two in the same moment are still told apart by their time.
+      while (note && c.notes?.some(n => n.at === note.at)) note.at++
+      if (note) c.notes = [...(c.notes ?? []), note].slice(-MAX_NOTES)
       const scout = c.stage === 'finding' && c.job !== null ? this.d.store.getJob(c.job) : null
       const waits = scout?.status === 'queued' && !c.reread
-      if (waits) this.d.store.updateJob(scout.id, { prompt: this.scoutSpec(c).prompt })
+      if (waits) {
+        this.heard(c)
+        const { prompt, attachments } = this.scoutSpec(c)
+        this.d.store.updateJob(scout.id, { prompt, attachments })
+      } else if (scout) await this.pass(c, scout)
       this.save(c)
-      return this.reply(c, waits ? 'Changed, for the ideas it looks for now.' : 'Changed, from the next list of ideas on.')
+      if (!note) return this.reply(c, waits ? 'Changed, for the ideas it looks for now.' : o.unnote !== undefined ? 'Taken back.' : 'Changed, from the next list of ideas on.')
+      // A search that's just starting, or has a menu up, is told in a moment (step).
+      const soon = scout !== null && !c.reread && (scout.status === 'running' || scout.status === 'held')
+      this.d.log(`chain ${c.id}: a note for ${note.round !== null ? `round ${note.round}` : soon ? `round ${c.round}, once it can be told` : 'the next list'}`)
+      if (note.round !== null || soon) return this.reply(c, 'Noted, for the ideas it looks for now.')
+      const left = c.ideas.filter(i => i.job === null && i.state !== 'skipped').length
+      return this.reply(c, `Noted, for the next list of ideas.${left > 0 ? ` ${left === 1 ? 'One is' : `${left} are`} left on this one.` : ''}`)
     })
   }
 
@@ -361,6 +415,8 @@ export class Chains implements ChainBranches {
     const job = c.job === null ? null : this.d.store.getJob(c.job)
     if (!job) return this.finish(c, 'The task it was waiting for is gone.')
     await this.settleIn(c, job)
+    // Said before the search could take it in: it's just starting, or a menu was up.
+    if (c.stage === 'finding' && (await this.pass(c, job))) this.save(c)
     if (job.status === 'queued' || job.status === 'running' || job.status === 'held') return this.watch(c, job)
     // A killed task's processes end, and where it left the files is noted, before anything is cleared.
     if (this.d.runner.goingDown(job.id)) return
@@ -430,12 +486,16 @@ export class Chains implements ChainBranches {
       .slice(0, most)
       .map((i, at) => ({ round: c.round, n: at + 1, ...i, state: 'idea', job: null, note: null }))
     this.d.log(`chain ${c.id}: ${plural(c.ideas.length, 'idea')} in round ${c.round} (#${job.id})`)
+    const spent = await this.spent(c)
     if (c.ideas.length === 0) {
       c.empty++
-      if (c.kind === 'controlled' || c.empty >= MAX_EMPTY) return this.finish(c, c.round === 1 ? 'It found nothing worth adding.' : 'It found nothing more worth adding.')
+      const more = c.kind === 'uncontrolled' ? c.empty < MAX_EMPTY : unheard(c).length > 0
+      if (!more) return this.finish(c, c.round === 1 ? 'It found nothing worth adding.' : 'It found nothing more worth adding.')
+      if (spent) return this.finish(c, spent)
       this.nextRound(c)
       return this.save(c)
     }
+    if (spent) return this.finish(c, spent)
     c.empty = 0
     c.job = null
     c.stage = 'asking'
@@ -470,9 +530,11 @@ export class Chains implements ChainBranches {
     await this.advance(c, { last: idea })
   }
 
-  /** Nothing is being built: what comes next, and a word about it (`quiet`: you asked for it, so you know). */
-  private async advance(c: Chain, o: { last?: ChainIdea; waited?: boolean; quiet?: boolean } = {}): Promise<void> {
+  /** Nothing is being built: what comes next, and a word about it (`quiet`: not needed). `asked`: it's what you've just told it to do. */
+  private async advance(c: Chain, o: { last?: ChainIdea; waited?: boolean; quiet?: boolean; asked?: boolean } = {}): Promise<void> {
     if (c.stopping) return this.finish(c, 'You stopped it.', o.last)
+    const spent = o.asked ? null : await this.spent(c)
+    if (spent) return this.finish(c, spent, o.last)
     const picked = c.ideas.find(i => i.state === 'picked')
     const left = c.again || !this.oneByOne(c) ? undefined : c.ideas.find(i => i.state === 'idea')
     let waited = o.waited ?? false
@@ -484,10 +546,19 @@ export class Chains implements ChainBranches {
     } else if (left) {
       waited ||= c.ask !== null
       await this.build(c, left)
-    } else if (c.again || c.kind === 'uncontrolled') this.nextRound(c)
+    } else if (c.again || c.kind === 'uncontrolled' || unheard(c).length > 0) this.nextRound(c)
     else return this.finish(c, 'Everything you wanted from the list is done.', o.last)
     this.save(c)
     if (!o.quiet) this.tell(c, 'step', o.last, waited)
+  }
+
+  /** An uncontrolled one leaves some of the weekly limit, if it's set to: why it's over, once no more than that is left. */
+  private async spent(c: Chain): Promise<string | null> {
+    const keep = this.settings.keepWeekly ?? 0
+    if (c.kind !== 'uncontrolled' || keep === 0) return null
+    const used = (await this.d.weekly?.()) ?? null
+    if (used === null || 100 - used > keep) return null
+    return `${Math.max(0, Math.floor(100 - used))}% of the weekly limit is left, and it stops at ${keep}%.`
   }
 
   /** Whether it goes through the list by itself, asking about each: nobody picked from it. */
@@ -515,8 +586,24 @@ export class Chains implements ChainBranches {
 
   private look(c: Chain): void {
     this.checkDir(c)
+    this.heard(c)
     c.job = c.scout = this.d.runner.enqueue(this.scoutSpec(c)).id
     c.stage = 'finding'
+  }
+
+  /** Its search has all you've said in its prompt. */
+  private heard(c: Chain): void {
+    for (const n of c.notes ?? []) n.round ??= c.round
+  }
+
+  /** What no search knows of yet is typed into the one at work, if it listens; whether it was. */
+  private async pass(c: Chain, scout: Job): Promise<boolean> {
+    const news = unheard(c)
+    if (news.length === 0 || c.reread || scout.status !== 'running' || !scout.sessionId) return false
+    const text = `${notePrompt()}\n\n${news.map(n => n.text).join('\n\n')}`
+    if ((await this.d.runner.typeIfFree(scout.sessionId, withAttachments(text, this.there(news.flatMap(n => n.files))))) === null) return false
+    this.heard(c)
+    return true
   }
 
   /** Queues the task that builds an idea; meanwhile, the one after it is asked about. */
@@ -571,7 +658,8 @@ export class Chains implements ChainBranches {
     const reads = scout === 'plan'
     return {
       projectDir: c.folder,
-      prompt: scoutPrompt({ focus: c.focus, direction: c.direction, round: c.round, count, reads, earlier: c.earlier }),
+      prompt: scoutPrompt({ focus: c.focus, direction: c.direction, notes: this.said(c), round: c.round, count, reads, earlier: c.earlier }),
+      attachments: this.there(given(c)),
       plan: false,
       review: false,
       execMode: reads ? 'plan' : 'auto',
@@ -593,7 +681,8 @@ export class Chains implements ChainBranches {
     const plan = build === 'plan'
     return {
       projectDir: c.folder,
-      prompt: featurePrompt({ idea, direction: c.direction, folder: c.folder, own: !c.inPlace }),
+      prompt: featurePrompt({ idea, direction: c.direction, notes: this.said(c), folder: c.folder, own: !c.inPlace }),
+      attachments: this.there(given(c)),
       plan,
       review: false,
       execMode: 'auto',
@@ -608,6 +697,16 @@ export class Chains implements ChainBranches {
       group: chainGroup(c.id),
       source: CHAIN,
     }
+  }
+
+  private said(c: Chain): string[] {
+    return (c.notes ?? []).map(n => n.text)
+  }
+
+  /** The ones of these files that haven't been cleared away since. */
+  private there(files: string[]): string[] | null {
+    const kept = files.filter(this.d.exists ?? existsSync)
+    return kept.length > 0 ? kept : null
   }
 
   /** The last feature finished on the chain's branch: what the next one builds on. */
@@ -747,6 +846,15 @@ export class Chains implements ChainBranches {
 }
 
 const refuse = (code: Extract<ChainReply, { ok: false }>['code'], text: string): ChainReply => ({ ok: false, code, text })
+
+/** Every file you gave it, at the start or with a note; the newest, if there are too many. */
+const given = (c: Chain): string[] => [...(c.attachments ?? []), ...(c.notes ?? []).flatMap(n => n.files)].slice(-MAX_CHAIN_FILES)
+
+/** What you've said that no search knows of yet. */
+const unheard = (c: Chain): ChainNote[] => (c.notes ?? []).filter(n => n.round === null)
+
+/** Your words as they're kept: whole, line breaks and all, without space around them. */
+const words = (text: string | undefined): string => (text ?? '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_WORDS)
 
 const reasonOf = (job: Job, held: { reason: string } | null): string => excerpt(oneLine(held?.reason ?? job.error ?? 'it ended without an answer', 300), 300)
 

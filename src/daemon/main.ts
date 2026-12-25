@@ -3,7 +3,9 @@ import { homedir } from 'node:os'
 import hookScript from '../../bin/cq-hook.sh' with { type: 'text' }
 import statusScript from '../../bin/cq-statusline.sh' with { type: 'text' }
 import { basename, join } from 'node:path'
-import pkg from '../../package.json' with { type: 'json' }
+import { checks } from '../cli/doctor'
+import { updateByHand } from '../cli/install'
+import { localHost, pageInfo, Web } from '../cli/web'
 import { BRAND } from '../shared/brand'
 import {
   cleanEnv,
@@ -20,6 +22,7 @@ import {
   writeFileAtomic,
   type Config,
 } from '../shared/config'
+import { selfCommand, VERSION } from '../shared/self'
 import { TelegramApi } from '../telegram/api'
 import { TelegramBridge, type TelegramStatus } from '../telegram/bot'
 import { claudeVersion } from './health'
@@ -33,7 +36,7 @@ import { chatSource, continueSpec } from './chats'
 import { runCommand } from './commands'
 import { FolderMap } from './folders'
 import { LidAwake } from './awake'
-import { PowerControl } from './power'
+import { PowerControl, queueDone } from './power'
 import { Notifier } from './notify'
 import { Remote, type RemoteStatus } from './remote'
 import { allowedRoots, isAllowed } from './remote/router'
@@ -41,32 +44,25 @@ import { Runner, type HookPayload, type ToolActivity } from './runner'
 import { deliverToInbox } from './inbox'
 import { CLAUDE_DIR, CLAUDE_JSON, findConversation, liveConversation, liveSessions, sessionHolders } from './sessions'
 import { pruneUploads } from './uploads'
+import { askUsage, bothWait, Usage } from './usage'
 import { Store } from './store'
 import { accountSwitched, claudeAccount } from './claude-info'
 import { AccountSwitch, authLogout, authStatus } from './account'
 import { CHECK_EVERY_MS as DISK_CHECK_MS, DiskWatch, freeBytes, isDiskFull } from './disk'
-import { startUpdateChecks, updateCommand } from './updates'
+import { startUpdateChecks, Updates } from './updates'
 import { git } from './system'
 import { hasFullDiskAccess, KeepAwake, openInVsCode, reopenInVsCode } from '../platform/desktop'
 import { powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
 import { reachable, wifiSystem } from '../platform/network'
 import { NetworkWatch } from './network'
-import { installHint, isMac, isWindows, osLabel } from '../platform/os'
+import { isMac, isWindows, osLabel } from '../platform/os'
 import { systemProcs } from './procs'
-import { Tmux, TMUX_CONF, type TmuxDriver } from './tmux'
+import { Tmux, TMUX_CONF, tmuxInUse, type TmuxDriver } from './tmux'
 import { WinTerm } from './winterm'
 import { SessionWatcher } from './watch'
 
-/** From package.json, which a release tag must match. */
-export const VERSION: string = pkg.version
-
 export function log(line: string): void {
   console.log(`${new Date().toISOString()} ${line}`)
-}
-
-/** How to run this program again: `bun src/cli/cq.ts` while developing, the binary once installed. */
-export function selfCommand(): string[] {
-  return /(^|[\\/])bun(-debug)?(\.exe)?$/i.test(process.execPath) ? [process.execPath, Bun.main] : [process.execPath]
 }
 
 export interface Health {
@@ -113,17 +109,16 @@ export async function runDaemon(): Promise<void> {
   }
 
   const claudePath = findClaude(config.claudePath)
-  const tmuxPath = isWindows ? 'conpty' : findExecutable('tmux', config.tmuxPath)
+  const tmuxPath = isWindows ? 'conpty' : tmuxInUse(findExecutable('tmux', config.tmuxPath))
   if (!claudePath || !tmuxPath) {
     const what = !claudePath ? (isWindows ? 'claude.exe' : 'claude') : 'tmux'
-    log(`can't start: ${what} not found (set ${claudePath ? 'tmuxPath' : 'claudePath'} in ${paths.config}${claudePath ? `, or install it: ${installHint('tmux')}` : ''})`)
+    log(`can't start: ${what} not found (${claudePath ? `cq install gets it, or set tmuxPath in ${paths.config}` : `set claudePath in ${paths.config}`})`)
     process.exit(1)
   }
   const terminals: TmuxDriver = isWindows ? new WinTerm(selfCommand(), cleanEnv()) : new Tmux(tmuxPath, TMUX_SOCKET, paths.tmuxConf, cleanEnv())
 
   const store = new Store(paths.db)
   store.pruneEvents(Date.now() - 30 * 24 * 3600_000)
-  pruneUploads(paths.uploads, Date.now())
   store.pruneLimitSamples(Date.now() - 8 * 86_400_000)
   // Hooks that were waiting on these lost their connection when the daemon stopped.
   store.expirePendingApprovals(Date.now())
@@ -250,8 +245,38 @@ export async function runDaemon(): Promise<void> {
       })
     : null
 
+  // The account's limits as Claude Code has them now: for whoever looks at them, and to go on as
+  // soon as one is reset early (a limit reset used on claude.ai).
+  const usage = new Usage({
+    ask: () => askUsage(claudePath),
+    store,
+    limits: () => runner.limits(),
+    read: (r, back) => runner.readLimits(r, back),
+    waiting: () => bothWait(runner.limitWait(), watcher.waiting()),
+    goOn: () => {
+      const chats = watcher.waiting()?.chats ?? 0
+      return { jobs: runner.limitFreed(), chats }
+    },
+    notify: notice => notifier.send(notice),
+    now: Date.now,
+    log,
+  })
+
   // Chain reactions: features found, picked and built one after another.
-  const chains = new Chains({ store, runner, git, config: getConfig, notify: notice => notifier.send(notice), now: Date.now, log })
+  const chains = new Chains({
+    store,
+    runner,
+    git,
+    config: getConfig,
+    notify: notice => notifier.send(notice),
+    now: Date.now,
+    log,
+    weekly: async () => {
+      await usage.refresh(2 * 60_000)
+      return runner.limits().sevenDay?.usedPct ?? null
+    },
+  })
+  pruneUploads(paths.uploads, Date.now(), chains.filesInUse)
 
   const commandContext = (source: 'cli' | 'remote', cwd?: string) => ({
     runner,
@@ -264,6 +289,7 @@ export async function runDaemon(): Promise<void> {
     chats,
     mac,
     chains,
+    usage,
   })
   const command = (text: string, source: 'cli', cwd?: string) => runCommand(text, commandContext(source, cwd))
 
@@ -298,7 +324,24 @@ export async function runDaemon(): Promise<void> {
     log,
   })
 
+  // New versions: put in when someone asks for it, or by itself (autoUpdate). It restarts into them.
+  const byHand = updateByHand()
+  const updates = new Updates({
+    current: VERSION,
+    byHand,
+    store,
+    auto: () => config.autoUpdate,
+    setAuto: on => putConfig({ ...config, autoUpdate: on }),
+    busy: () => accounts.switching || !queueDone({ store, runner, chained: () => chains.busy, now: Date.now }),
+    tell: outcome => notifier.send({ type: 'update', ...outcome }),
+    restart: () => shutdown(75), // non-zero, so launchd starts us again
+    now: Date.now,
+    log,
+  })
+
   const remote = new Remote({
+    updates,
+    usage,
     digest,
     playbooks,
     chains,
@@ -316,7 +359,7 @@ export async function runDaemon(): Promise<void> {
     folders,
     config: getConfig,
     saveConfig: putConfig,
-    command: (text, guard) => runCommand(text, { ...commandContext('remote'), guard }),
+    command: (text, guard, here) => runCommand(text, { ...commandContext(here ? 'cli' : 'remote'), guard }),
     version: VERSION,
     git,
     openInVsCode: sessionId => openInVsCode(sessionId, log),
@@ -353,6 +396,8 @@ export async function runDaemon(): Promise<void> {
     if (!enabled || !token) return
     telegram = new TelegramBridge({
       api: new TelegramApi(token),
+      updates,
+      usage,
       digest,
       playbooks,
       chains,
@@ -407,12 +452,12 @@ export async function runDaemon(): Promise<void> {
     })
   }, 20_000)
 
-  // A newer release: say so on Telegram once per version, and save it for the terminal to mention.
+  // A newer release: say so on Telegram once per version (not when it goes in by itself: then it says that it
+  // did), and save it for the terminal to mention.
   const stopUpdateChecks = startUpdateChecks({
     current: VERSION,
-    command: updateCommand(selfCommand()),
     announced: { get: () => store.kvGet<string>('update.announced'), set: v => store.kvSet('update.announced', v) },
-    announce: async (latest, command) => (await telegram?.updateAvailable(latest, VERSION, command)) ?? false,
+    announce: async latest => (!updates.auto && (await telegram?.updateAvailable(latest, VERSION, byHand))) || false,
     log,
   })
 
@@ -454,6 +499,20 @@ export async function runDaemon(): Promise<void> {
     return new Response('not found', { status: 404 })
   }
 
+  const health = (): Health => ({
+    ok: true,
+    version: VERSION,
+    pid: process.pid,
+    home: CQ_HOME,
+    claude: claudePath,
+    tmux: tmuxPath,
+    telegram: telegram ? { ...telegram.status(), pairCode: null } : { ok: false, error: 'not set up (cq telegram <token>)' },
+    remote: remote.status(),
+    fullDiskAccess: hasFullDiskAccess(),
+  })
+  // The page `cq web` opens. Its cookies are signed with the token, so an open page outlives a restart.
+  const web = new Web({ secret: token, info: () => pageInfo(config, false), checks: () => checks({ health: health() }), control: remote })
+
   // Windows: right after a restart, the daemon before this one can still hold the port for a moment.
   if (isWindows) await portFree(config.port, 10_000)
   let server: ReturnType<typeof Bun.serve>
@@ -463,23 +522,19 @@ export async function runDaemon(): Promise<void> {
       port: config.port,
       idleTimeout: 30,
       async fetch(req, srv) {
+        // A website can point its own name at 127.0.0.1, and would then reach this from your browser.
+        if (!localHost(req.headers.get('host'))) return new Response('not here', { status: 403 })
         const url = new URL(req.url)
-        if (url.pathname === '/api/health') {
-          const health: Health = {
-            ok: true,
-            version: VERSION,
-            pid: process.pid,
-            home: CQ_HOME,
-            claude: claudePath,
-            tmux: tmuxPath,
-            telegram: telegram ? { ...telegram.status(), pairCode: null } : { ok: false, error: 'not set up (cq telegram <token>)' },
-            remote: remote.status(),
-            fullDiskAccess: hasFullDiskAccess(),
-          }
-          return Response.json(health)
+        if (url.pathname === '/api/health') return Response.json(health())
+        if (url.pathname === '/web' || url.pathname.startsWith('/web/')) {
+          // The checks ask Claude Code and the relay, which can take a while. What the page asks for can
+          // take longer (a merge, a pull request), and its news go on while it's open.
+          srv.timeout(req, req.method === 'POST' ? 0 : 120)
+          return web.handle(req, srv.port)
         }
         if (req.headers.get('x-cq-token') !== token) return new Response('unauthorized', { status: 401 })
 
+        if (url.pathname === '/api/web' && req.method === 'POST') return Response.json({ path: web.link() })
         if (url.pathname === '/api/telegram' && req.method === 'GET') {
           return Response.json(telegram?.status() ?? { ok: false, bot: null, paired: false, owner: null, pairCode: null, error: 'not set up' })
         }
@@ -530,6 +585,7 @@ export async function runDaemon(): Promise<void> {
     setPaused: on => runner.setPaused(on),
     accountChanged: () => {
       runner.accountChanged()
+      usage.accountChanged()
       refreshModels()
       // Noted as the account now, so the check below doesn't announce it a second time.
       const id = claudeAccount(CLAUDE_JSON)
@@ -543,6 +599,7 @@ export async function runDaemon(): Promise<void> {
   const checkAccount = () => {
     if (!accountSwitched({ claudeJson: CLAUDE_JSON, kv: { get: k => store.kvGet(k), set: (k, v) => store.kvSet(k, v) }, now: Date.now() })) return
     const continued = runner.accountChanged()
+    usage.accountChanged()
     refreshModels()
     const waiting = store.queued().length
     notifier.send({
@@ -583,6 +640,7 @@ export async function runDaemon(): Promise<void> {
     if (++watchTicks % 15 === 0) {
       watcher.check().catch(err => log(`watching other chats failed: ${err instanceof Error ? err.message : err}`))
       checkAccount()
+      usage.tick().catch(err => log(`usage: ${err instanceof Error ? err.message : err}`))
     }
     await runner.tick()
     // A chain's task has ended, or its time to wait is up. Not awaited: a slow git never holds up the queue.
@@ -590,8 +648,11 @@ export async function runDaemon(): Promise<void> {
     remote.tick()
     void mac?.tick()
     void accounts.tick()
-    // About once a minute: the evening digest, when it's time.
-    if (watchTicks % 30 === 0) digestClock.tick().catch(err => log(`digest: couldn't send: ${err instanceof Error ? err.message : err}`))
+    // About once a minute: the evening digest, when it's time, and a new version, when it goes in by itself.
+    if (watchTicks % 30 === 0) {
+      digestClock.tick().catch(err => log(`digest: couldn't send: ${err instanceof Error ? err.message : err}`))
+      updates.tick().catch(err => log(`update: ${err instanceof Error ? err.message : err}`))
+    }
     // Not awaited: Telegram being slow must never hold up the queue.
     telegram?.tick().catch(err => log(`telegram: tidying up failed: ${err instanceof Error ? err.message : err}`))
     // Awake while tasks run, or for a while you asked for with nothing running. On Linux the lid
@@ -625,6 +686,7 @@ export async function runDaemon(): Promise<void> {
 
   const where = isWindows ? 'terminal host (ConPTY)' : `tmux -L ${TMUX_SOCKET}`
   log(`${BRAND.name} ${VERSION} listening on 127.0.0.1:${config.port} · ${osLabel()} · claude ${claudePath} · ${where} · state ${CQ_HOME}`)
+  updates.started()
 }
 
 /** Waits up to `ms` for nothing to be listening on the port; false if something still is. */

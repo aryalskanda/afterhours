@@ -121,9 +121,13 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.e
 
 /** File paths under the root (relative), from git when it's a repo, else a bounded walk. */
 async function allFiles(root: string): Promise<string[]> {
-  const proc = Bun.spawn(['git', '-C', root, 'ls-files', '-co', '--exclude-standard'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
-  const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
-  if (code === 0) return out.split('\n').filter(Boolean)
+  try {
+    const proc = Bun.spawn(['git', '-C', root, 'ls-files', '-co', '--exclude-standard'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
+    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
+    if (code === 0) return out.split('\n').filter(Boolean)
+  } catch {
+    // no git on this computer
+  }
   const found: string[] = []
   const walk = (dir: string, depth: number) => {
     if (depth > 8 || found.length > 20_000) return

@@ -1,10 +1,22 @@
+import { existsSync } from 'node:fs'
 import { BRAND } from '../shared/brand'
-import { TMUX_SESSION } from '../shared/config'
+import { cleanEnv, paths, TMUX_SESSION, TMUX_SOCKET } from '../shared/config'
 
 export interface PaneInfo {
   dead: boolean
   deadStatus: number | null
   pid: number | null
+}
+
+/**
+ * The tmux to use when `found` is the one to prefer. It's often installed after ours, and older, and an
+ * older tmux gets no answer from a newer one's server: tasks still running in ours would seem gone. So
+ * it stays ours for as long as there are any.
+ */
+export function tmuxInUse(found: string | null, ours = paths.tmux, socket = TMUX_SOCKET): string | null {
+  if (!found || found === ours || !existsSync(ours)) return found
+  const seesTasks = (tmux: string) => Bun.spawnSync([tmux, '-L', socket, 'list-sessions'], { env: cleanEnv(), stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', timeout: 5000 }).exitCode === 0
+  return seesTasks(ours) && !seesTasks(found) ? ours : found
 }
 
 /** The slice of tmux the runner needs; tests swap in a fake. */

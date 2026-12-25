@@ -1,10 +1,11 @@
 import type { Job, LimitState } from '../shared/types'
 import { CONTINUE_INBOX } from './chats'
 import type { Delivery } from './inbox'
-import { pickResetTime } from './limits'
+import { EARLY_GRACE_MS, pickResetTime } from './limits'
 import type { Notice } from './notify'
 import { whereLabel, type Conversation, type LiveSession } from './sessions'
 import type { Store, Watch } from './store'
+import type { LimitWait } from './usage'
 
 /** A limit stop older than this was seen by you already (or the daemon was off); stay quiet. */
 const FRESH_MS = 30 * 60_000
@@ -60,6 +61,15 @@ export class SessionWatcher {
     }
   }
 
+  /** Chats that wait for a reset, as usage.ts asks: since the last one stopped, until the first is due. */
+  waiting(): (LimitWait & { chats: number }) | null {
+    if (!this.d.autoContinue()) return null
+    const freed = this.d.limits().freedAt ?? 0
+    const open = this.d.store.openWatches().filter(w => w.state === 'waiting' && w.stopAt > freed)
+    if (open.length === 0) return null
+    return { since: Math.max(...open.map(w => w.stopAt)), until: Math.min(...open.map(w => w.dueAt - this.d.graceMs())), models: [], chats: open.length }
+  }
+
   /** New usage-limit stops in open chats: tell you, and schedule the continue. */
   private spot(): void {
     const now = this.d.now()
@@ -99,8 +109,11 @@ export class SessionWatcher {
   /** Chats whose reset has come: continue them, and check that continue took. */
   private async continueDue(): Promise<void> {
     const now = this.d.now()
+    const freed = this.d.limits().freedAt ?? 0
     for (const w of this.d.store.openWatches()) {
-      if (w.state === 'waiting' && now < w.dueAt) continue
+      // The limit was reset before its time: it's due then, once Claude Code has had its chance.
+      const due = freed > w.stopAt ? Math.min(w.dueAt, freed + EARLY_GRACE_MS) : w.dueAt
+      if (w.state === 'waiting' && now < due) continue
       if (this.d.queued(w.sessionId)) {
         this.d.store.setWatchState(w.sessionId, 'handed', now)
         continue

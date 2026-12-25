@@ -2,10 +2,10 @@
 // tasks and answers requests, under the machine's own rules.
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { AppClient, newIdentity, parsePairingLink, peerId, type Event, type HostSession, type MacInfo, type MachineConnection, type Request, type Role, type Snapshot, type State } from '@afterhours/protocol'
+import { AppClient, newIdentity, parsePairingLink, peerId, type Event, type HostSession, type MacInfo, type MachineConnection, type MachineMessage, type Request, type Role, type Snapshot, type State, type UpdateInfo } from '@afterhours/protocol'
 import { testRelay, type TestRelay } from '../relay/test/target'
 import type { Chat, ChatSource } from '../src/daemon/chats'
 import { runCommand } from '../src/daemon/commands'
@@ -72,7 +72,7 @@ const chats: ChatSource = {
   },
 }
 
-function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; account?: RouterDeps['account']; digest?: RouterDeps['digest']; playbooks?: boolean; chains?: boolean } = {}) {
+function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; account?: RouterDeps['account']; digest?: RouterDeps['digest']; playbooks?: boolean; chains?: boolean; updates?: RouterDeps['updates']; usage?: RouterDeps['usage'] } = {}) {
   const projects = join(dir, 'projects')
   const project = join(projects, 'shop')
   const outside = join(dir, 'elsewhere')
@@ -118,6 +118,8 @@ function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; accou
     account: o.account,
     chains,
     digest: o.digest,
+    updates: o.updates,
+    usage: o.usage,
     playbooks: o.playbooks ? new Playbooks({ store, runner, now: Date.now, log: () => {}, isolate: () => false }) : undefined,
     mac,
     store,
@@ -127,8 +129,8 @@ function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; accou
     config: () => config,
     home: () => homeFolder,
     saveConfig: c => (config = c),
-    command: (text, guard) =>
-      runCommand(text, { runner, store, config: () => config, saveConfig: c => (config = c), now: Date.now, source: 'remote', guard, chats }),
+    command: (text, guard, here) =>
+      runCommand(text, { runner, store, config: () => config, saveConfig: c => (config = c), now: Date.now, source: here ? 'cli' : 'remote', guard, chats, mac }),
     version: '0.1.0-test',
     git,
     uploadsDir: join(dir, 'uploads'),
@@ -481,6 +483,64 @@ describe('remote access', () => {
     const audit = (await owner.conn.request({ type: 'audit', limit: 30 })).data as { entries: { action: string; detail: string | null; ok: boolean }[] }
     expect(audit.entries.filter(e => e.action.includes('chain') && e.ok).map(e => `${e.action} ${e.detail}`).reverse()).toEqual([`chain.start controlled in ${m.project}`, 'chain.answer #1 pick 2', 'chain.direct #1 speed', 'settings.chain wait, features', 'chain.stop #1 now'])
     expect(JSON.stringify(audit)).not.toContain('keep this quiet')
+  })
+
+  test('steering a chain reaction: a note and files while it runs, long ones too; how much of the week it leaves', async () => {
+    const m = machine({ chains: true })
+    const owner = await pairedApp(m)
+    expect(owner.snapshots[0]).toMatchObject({ features: expect.arrayContaining(['chains.steer']), chainSettings: { keepWeekly: 0 } })
+    const operator = await pairedApp(m, { role: 'operator', name: 'Tablet' })
+    const viewer = await pairedApp(m, { role: 'viewer', name: 'TV' })
+    m.remote.tick()
+    const states: State[] = []
+    viewer.conn.on('state', s => states.push(s))
+    const upload = async (name: string) => ((await operator.conn.request({ type: 'upload', name, data: 'aGk=' })).data as { path: string }).path
+
+    expect(await operator.conn.request({ type: 'chain.start', folder: m.project, kind: 'uncontrolled', attachments: ['/etc/hosts'] })).toMatchObject({ ok: false, code: 'invalid' })
+    const long = `First this. ${'Then more of it. '.repeat(600)}And last that.`
+    const started = await operator.conn.request({ type: 'chain.start', folder: m.project, kind: 'uncontrolled', direction: long, attachments: [await upload('look.png')] })
+    expect(started).toMatchObject({ ok: true, data: { chain: { direction: long, attachments: ['look.png'] } } })
+    // Whole for the task, and where you look it up; the live state, sent on every change, has its beginning.
+    expect(m.store.getJob(m.chains.running()[0]!.job!)!.prompt).toContain('And last that.')
+    m.remote.tick()
+    await until(() => states.some(s => s.chains?.length === 1))
+    expect(states.at(-1)!.chains![0]!.direction).toHaveLength(2000)
+    expect(await viewer.conn.request({ type: 'chains' })).toMatchObject({ data: { chains: [{ direction: long }] } })
+
+    // Its search is at work: one that still waited would take the note in at once.
+    m.store.updateJob(m.chains.running()[0]!.job!, { status: 'running' })
+    expect(await viewer.conn.request({ type: 'chain.direct', chain: 1, note: 'hi' })).toMatchObject({ ok: false, code: 'forbidden' })
+    expect(await operator.conn.request({ type: 'chain.direct', chain: 1, note: 'x', attachments: [join(dir, 'nope.png')] })).toMatchObject({ ok: false, code: 'invalid' })
+    const noted = await operator.conn.request({ type: 'chain.direct', chain: 1, note: 'more for phones', attachments: [await upload('phone.png')] })
+    expect(noted).toMatchObject({ ok: true, data: { chain: { direction: long, notes: [{ text: 'more for phones', used: false }], attachments: ['look.png', 'phone.png'] } } })
+    m.remote.tick()
+    await until(() => states.at(-1)!.chains?.[0]?.notes?.length === 1)
+    const at = (noted.data as { chain: { notes: { at: number }[] } }).chain.notes[0]!.at
+    expect(await operator.conn.request({ type: 'chain.direct', chain: 1, unnote: at })).toMatchObject({ ok: true, data: { chain: { notes: [] } } })
+
+    expect(await owner.conn.request({ type: 'settings.chain', keepWeekly: 96 })).toMatchObject({ ok: false })
+    expect(await owner.conn.request({ type: 'settings.chain', keepWeekly: 20 })).toMatchObject({ ok: true, data: { keepWeekly: 20, wait: 10 } })
+    expect(m.config().chain.keepWeekly).toBe(20)
+    const audit = (await owner.conn.request({ type: 'audit', limit: 30 })).data as { entries: { action: string; detail: string | null; ok: boolean }[] }
+    expect(audit.entries.filter(e => e.action === 'chain.direct' && e.ok).map(e => e.detail).reverse()).toEqual(['#1 a note', '#1'])
+    expect(JSON.stringify(audit)).not.toContain('more for phones')
+  })
+
+  test('limit resets nobody has used are in the live state; one used or found is an event; opening an app asks for the numbers', async () => {
+    const asked: number[] = []
+    const m = machine({ usage: { refresh: async olderThan => void asked.push(olderThan!) } })
+    const held = { kind: 'weekly', left: 1, until: 'Jan 5', untilAt: Date.now() + 5 * 86_400_000 }
+    m.store.kvSet('limits', { sevenDay: { usedPct: 97, resetsAt: null }, resets: [held] })
+    const app = await pairedApp(m, { role: 'viewer' })
+    expect(app.snapshots[0]!.limits).toMatchObject({ sevenDay: { usedPct: 97 }, resets: [held] })
+    expect(asked).toEqual([2 * 60_000])
+    m.remote.notice('reset_offer', { type: 'reset_offer', resets: [held], last: true })
+    m.remote.notice('limit_reset', { type: 'limit_reset', window: 'seven_day', early: true, left: 100, resetsAt: null, jobs: [4], chats: 1 })
+    await until(() => app.events.length === 2)
+    expect(app.events.map(e => e.notice)).toEqual([
+      { type: 'reset_offer', resets: [held], last: true },
+      { type: 'limit_reset', window: 'seven_day', early: true, left: 100, resetsAt: null, jobs: [4], chats: 1 },
+    ])
   })
 
   test("a task's log: the engine's lines about it, and its terminal only where screens are allowed", async () => {
@@ -1141,6 +1201,32 @@ describe('steering', () => {
     expect(await owner.conn.request({ type: 'branch', job: plain.id, action: 'merge' })).toMatchObject({ ok: false, code: 'invalid' })
   })
 
+  test('a reply to a task on its own branch goes on there, as the project’s task, and is merged with it', async () => {
+    const m = machine()
+    sh(m.project, 'init', '-q', '-b', 'main')
+    sh(m.project, 'config', 'user.email', 't@example.com')
+    sh(m.project, 'config', 'user.name', 'T')
+    sh(m.project, 'commit', '-q', '--allow-empty', '-m', 'init')
+    const wt = (await git.worktree(m.project, 201, 'Add coupons'))!
+    const first = m.store.addJob({ ...base, projectDir: m.project, prompt: 'Add coupons' }, Date.now())
+    m.store.updateJob(first.id, { status: 'done', branch: wt.branch, workDir: wt.dir, sessionId: 's-1', finishedAt: Date.now() })
+    conversations = [{ sessionId: 's-1', cwd: wt.dir, title: 'Add coupons', lastPrompt: null, lastReply: null, updatedAt: 1, model: null, permissionMode: null, limit: null, where: null, busy: false, running: false }]
+    const { conn } = await pairedApp(m, { role: 'operator' })
+    const reply = { type: 'queue', folder: m.project, prompt: 'And gift cards', options: { policy: 'session', session: 's-1' } } as const
+    const { job } = (await conn.request(reply)).data as { job: Job }
+    expect(m.store.getJob(job.id)).toMatchObject({ projectDir: m.project, sessionId: 's-1' })
+    await m.runner.tick()
+    // Where the conversation is, on its branch.
+    expect(m.store.getJob(job.id)).toMatchObject({ status: 'running', workDir: wt.dir, branch: wt.branch, launchSpec: { cwd: wt.dir } })
+    require('node:fs').writeFileSync(join(wt.dir, 'cards.js'), 'export {}\n')
+    m.store.updateJob(job.id, { status: 'done', finishedAt: Date.now() })
+    expect(await conn.request({ type: 'branch', job: job.id, action: 'merge' })).toMatchObject({ ok: true, text: `Merged ${wt.branch} into main. It has the work of #${first.id}–#${job.id}.` })
+    expect(existsSync(join(m.project, 'cards.js'))).toBe(true)
+    expect(m.store.getJob(first.id)!.branchNote).toBe(`Merged with #${job.id}`)
+    // Merged, its copy is gone, and the conversation with it.
+    expect(await conn.request({ ...reply, prompt: 'And wish lists' })).toMatchObject({ ok: false, code: 'not-found', error: expect.stringContaining('can’t go on') })
+  })
+
   test('the features of a chain reaction share a branch: thrown away only when that was said, merged together', async () => {
     const m = machine({ chains: true })
     sh(m.project, 'init', '-q', '-b', 'main')
@@ -1311,6 +1397,62 @@ describe('machines, money, safety', () => {
     expect(audit.entries.find(e => e.action === 'settings.parallel')?.detail).toBe('2 at once')
   })
 
+  test('updates, for owners: which version is out, putting it in, by itself on and off, and how it went', async () => {
+    let info: UpdateInfo = { version: '0.7.0', latest: '0.8.0', stage: 'idle', error: null, byHand: null, auto: false }
+    let [installs, reachable] = [0, true]
+    const m = machine({
+      updates: {
+        info: () => info,
+        install: async () => {
+          installs++
+          if (!reachable) return { ok: false, text: 'Couldn’t look for a new version: GitHub answered 503.' }
+          info = { ...info, stage: 'installing' }
+          return { ok: true, text: 'Updating to 0.8.0. A message follows when it’s done.' }
+        },
+        setAuto: on => {
+          info = { ...info, auto: on }
+          return { ok: true, text: 'Saved.' }
+        },
+      },
+    })
+    for (const role of ['viewer', 'operator'] as const) {
+      const other = await pairedApp(m, { role, name: role })
+      expect(await other.conn.request({ type: 'update', action: 'status' })).toMatchObject({ ok: false, code: 'forbidden' })
+      expect(await other.conn.request({ type: 'update', action: 'install' })).toMatchObject({ ok: false, code: 'forbidden' })
+    }
+    expect(installs).toBe(0)
+    const owner = await pairedApp(m)
+    expect(owner.snapshots[0]!.features).toContain('update')
+    expect((await owner.conn.request({ type: 'update', action: 'status' })).data).toEqual(info)
+    expect((await owner.conn.request({ type: 'update', action: 'auto', on: true })).data).toMatchObject({ auto: true })
+    reachable = false
+    expect(await owner.conn.request({ type: 'update', action: 'install' })).toMatchObject({ ok: false, code: 'failed', error: 'Couldn’t look for a new version: GitHub answered 503.' })
+    reachable = true
+    expect(await owner.conn.request({ type: 'update', action: 'install' })).toMatchObject({ ok: true, text: 'Updating to 0.8.0. A message follows when it’s done.', data: { stage: 'installing' } })
+    // Looking changes nothing and isn't audited; the rest is.
+    expect(m.remote.auditLog(20).filter(e => e.action === 'update' && e.deviceName === 'Test phone').map(e => `${e.detail}${e.ok ? '' : ' (refused)'}`)).toEqual(['install', 'install (refused)', 'auto on'])
+    // Where it can't update itself, the answer says what to run.
+    info = { ...info, byHand: { say: 'It came with Homebrew. On the computer, run:', run: 'brew upgrade afterhours' } }
+    reachable = false
+    expect(await owner.conn.request({ type: 'update', action: 'install' })).toMatchObject({ ok: false, code: 'unsupported' })
+    const done: Notice = { type: 'update', from: '0.7.0', to: '0.8.0', notes: '* Faster', error: null }
+    m.remote.notice('Updated', done)
+    await until(() => owner.events.some(e => e.notice.type === 'update'))
+    expect(owner.events.find(e => e.notice.type === 'update')!.notice).toEqual(done)
+  })
+
+  test('an update asked for twice by the same request (its answer got lost) is asked for once', async () => {
+    let installs = 0
+    const info: UpdateInfo = { version: '0.7.0', latest: null, stage: 'idle', error: null, byHand: null, auto: false }
+    const m = machine({ updates: { info: () => info, install: async () => (installs++, { ok: true, text: 'Updating.' }), setAuto: () => ({ ok: true, text: '' }) } })
+    const request = { type: 'update', action: 'install', id: 'the-same-request-id' } as Request
+    const one = await m.remote.ask(request)
+    const two = await m.remote.ask(request)
+    expect(one).toMatchObject({ ok: true, text: 'Updating.' })
+    expect(two).toEqual(one)
+    expect(installs).toBe(1)
+  })
+
   test('health for everyone, the log only for owners; restart and invites for owners', async () => {
     const m = machine()
     require('node:fs').writeFileSync(join(dir, 'cqd.log'), 'line one\nline two\n')
@@ -1448,5 +1590,167 @@ describe('this machine runs its own relay', () => {
     m.remote.apply()
     expect(m.remote.status().serving).toBeNull()
     await expect(fetch(`http://127.0.0.1:${port}/health`)).rejects.toThrow()
+  })
+})
+
+describe('the page on this computer (cq web)', () => {
+  /** No relay, no key, no paired device: what somebody has who only uses the page. */
+  const alone = (o: Parameters<typeof machine>[0] = {}) => machine({ ...o, remote: { enabled: false, relay: null, ...o.remote } })
+  const base = { plan: false, review: false, execMode: 'auto' as const, model: 'haiku', effort: 'low' as const, sessionPolicy: 'new' as const, source: 'remote' }
+  let asked = 0
+  const ask = (m: ReturnType<typeof machine>, request: Parameters<MachineConnection['request']>[0]) => m.remote.ask({ ...request, id: `page-${String(++asked).padStart(4, '0')}` } as Request)
+
+  test('it needs no remote access: an owner’s whole view, and no key is made for it', async () => {
+    const m = alone()
+    const snap = (await ask(m, { type: 'snapshot' })).data as Snapshot
+    expect(snap).toMatchObject({ role: 'owner', machine: { name: 'build-box' }, policy: { allowBypass: true, allowScreens: true, allowTyping: true } })
+    expect(snap.machine.id).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(existsSync(join(dir, 'identity.json'))).toBe(false)
+    expect(m.remote.status()).toMatchObject({ enabled: false, machine: null })
+    // There's nobody to invite over a relay that's off, and it says so.
+    expect(await ask(m, { type: 'pair.offer', role: 'viewer' })).toMatchObject({ ok: false })
+  })
+
+  test('with a key from when remote access was on, it says the id apps knew', async () => {
+    const m = machine()
+    await until(() => m.remote.status().connected)
+    const id = m.remote.machineId()
+    const later = alone()
+    expect(((await ask(later, { type: 'snapshot' })).data as Snapshot).machine.id).toBe(id!)
+  })
+
+  test('what it does is said to come from this computer', async () => {
+    const m = alone({ mac: new FakePower() })
+    const queued = await ask(m, { type: 'queue', folder: m.project, prompt: 'x', options: { plan: false, policy: 'new', isolate: false } })
+    const { id } = (queued.data as { job: Job }).job
+    await m.runner.tick()
+    expect(m.store.getJob(id)!.status).toBe('running')
+    m.store.addApproval('ab12', id, 'permission', { tool: 'Bash' }, Date.now())
+    m.remote.tick()
+    expect(await ask(m, { type: 'answer', code: 'ab12', decision: 'allow' })).toMatchObject({ ok: true })
+    m.remote.tick()
+    expect(m.remote.db.eventsForJob(id).map(e => e.text)).toContain(`#${id}'s request ab12 was allowed from this computer.`)
+    expect(await ask(m, { type: 'control', action: 'kill', job: id })).toMatchObject({ ok: true })
+    expect(m.store.getJob(id)).toMatchObject({ status: 'cancelled', error: 'Killed by this computer' })
+    expect((await ask(m, { type: 'command', text: 'awake 2h' })).ok).toBe(true)
+    expect(m.remote.auditLog(10).map(e => `${e.deviceName}: ${e.action} ${e.detail}`)).toEqual([
+      'this computer: command awake',
+      `this computer: control kill #${id}`,
+      'this computer: answer ab12 allow',
+      `this computer: queue ${m.project} · 1 characters`,
+    ])
+  })
+
+  test('a permission request says what to look at twice; apps work that out themselves', async () => {
+    const m = machine()
+    const app = await pairedApp(m)
+    const job = m.runner.enqueue({ ...base, projectDir: m.project, prompt: 'x' })
+    m.store.addApproval('ab12', job.id, 'permission', { tool: 'Bash', input: { command: 'rm -rf build' } }, Date.now())
+    m.store.addApproval('cd34', job.id, 'question', { questions: [{ question: 'Which?' }] }, Date.now())
+    const approvals = async (snap: unknown) => (snap as Snapshot).approvals.map(a => [a.kind, a.risk?.level, a.risk?.reasons.length])
+    expect(await approvals((await ask(m, { type: 'snapshot' })).data)).toEqual([['permission', 'high', 1], ['question', undefined, undefined]])
+    expect(await approvals((await app.conn.request({ type: 'snapshot' })).data)).toEqual([['permission', undefined, undefined], ['question', undefined, undefined]])
+  })
+
+  test('Claude isn’t told that you’re away when you answer at the computer', async () => {
+    const m = alone()
+    const { id } = m.runner.enqueue({ ...base, projectDir: m.project, prompt: 'x' })
+    await m.runner.tick()
+    const asking = async (event: string, payload: Record<string, unknown>, answer: object) => {
+      const told = m.runner.onHook(event, id, payload)
+      await Bun.sleep(0)
+      const { code } = m.store.pendingApprovals()[0]!
+      expect(await ask(m, { type: 'answer', code, ...answer } as Parameters<typeof ask>[1])).toMatchObject({ ok: true })
+      return JSON.stringify(await told)
+    }
+    const denied = await asking('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'make deploy' } }, { decision: 'deny', text: 'Not today' })
+    expect(denied).toContain('The user denied this. Their note: Not today')
+    const answered = await asking('PreToolUse', { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Which?', options: [{ label: 'red' }, { label: 'blue' }] }] } }, { decision: 'answer', text: 'b' })
+    expect(answered).toContain('The user answered: ')
+    expect(answered).not.toMatch(/phone|away/)
+  })
+
+  test('the same request sent twice is carried out once', async () => {
+    const m = alone()
+    const request: Request = { type: 'command', id: 'page-twice', text: 'default opus' }
+    const first = await m.remote.ask(request)
+    await m.remote.ask({ type: 'command', id: 'page-other', text: 'default haiku' })
+    expect(await m.remote.ask(request)).toEqual(first)
+    expect(m.config().defaults.model).toBe('haiku')
+  })
+
+  test('it hears how things stand when it opens, then every change, until it closes', async () => {
+    const m = alone()
+    m.remote.tick()
+    const heard: MachineMessage[] = []
+    const stop = m.remote.listen(message => heard.push(message))
+    expect(heard.map(h => h.type)).toEqual(['snapshot'])
+    await ask(m, { type: 'control', action: 'pause' })
+    m.remote.tick()
+    expect(heard.at(-1)).toMatchObject({ type: 'state', paused: true })
+    m.remote.activity({ job: 4, at: 1, phase: 'start', tool: 'Bash', detail: 'npm test' })
+    expect(heard.at(-1)).toEqual({ type: 'activity', job: 4, at: 1, phase: 'start', tool: 'Bash', detail: 'npm test' })
+    m.remote.notice('empty', { type: 'empty' })
+    expect(heard.at(-1)).toMatchObject({ type: 'event', notice: { type: 'empty' } })
+    stop()
+    m.remote.notice('empty', { type: 'empty' })
+    expect(heard).toHaveLength(4)
+  })
+
+  test('apps go on hearing everything beside it, and who answered on the computer', async () => {
+    const m = machine()
+    const phone = await pairedApp(m)
+    const heard: MachineMessage[] = []
+    m.remote.listen(message => heard.push(message))
+    const job = m.runner.enqueue({ projectDir: m.project, prompt: 'x', plan: false, review: false, execMode: 'auto', model: 'haiku', effort: 'low', sessionPolicy: 'new', source: 'test' })
+    m.store.addApproval('ab12', job.id, 'permission', { tool: 'Bash' }, Date.now())
+    m.remote.tick()
+    await ask(m, { type: 'answer', code: 'ab12', decision: 'deny' })
+    m.remote.tick()
+    await until(() => phone.events.some(e => e.notice.type === 'resolved'))
+    expect(phone.events.find(e => e.notice.type === 'resolved')!.notice).toMatchObject({ code: 'ab12', status: 'denied', by: 'this computer' })
+    expect(heard.some(h => h.type === 'event' && h.notice.type === 'resolved')).toBe(true)
+  })
+
+  test('a request that’s answered at once is news all the same', async () => {
+    const m = alone()
+    m.remote.tick()
+    const { id } = m.runner.enqueue({ ...base, projectDir: m.project, prompt: 'x' })
+    const heard: string[] = []
+    m.remote.listen(message => void (message.type === 'event' && heard.push(message.text)))
+    m.store.addApproval('ab12', id, 'trust', { folder: m.project }, Date.now())
+    m.remote.notice('Trust it?', { type: 'trust', job: m.store.getJob(id)!, code: 'ab12' })
+    expect(await ask(m, { type: 'answer', code: 'ab12', decision: 'allow' })).toMatchObject({ ok: true })
+    m.remote.tick()
+    m.remote.tick()
+    expect(heard).toEqual(['Trust it?', `#${id}'s request ab12 was allowed from this computer.`])
+  })
+
+  test('project folders outside your home are fine here, and still not for apps', async () => {
+    // Nothing set for apps: they get the home folder, and these projects aren't in it (D:\\Code, say).
+    const m = machine({ remote: { allowedRoots: [] } })
+    // The temp folder itself can be in the home folder (it is on GitHub's Linux runners).
+    const home = join(dir, 'home-elsewhere')
+    mkdirSync(home, { recursive: true })
+    m.setHome(home)
+    const app = await pairedApp(m)
+    expect(await app.conn.request({ type: 'queue', folder: m.project, prompt: 'x' })).toMatchObject({ ok: false, code: 'policy' })
+    expect(await ask(m, { type: 'queue', folder: m.project, prompt: 'x' })).toMatchObject({ ok: true })
+    expect((await ask(m, { type: 'folders', query: '' })).data).toContainEqual(expect.objectContaining({ path: join(dir, 'projects'), group: 'root' }))
+    // Nor is any other folder, until it's one of them.
+    const refused = await ask(m, { type: 'queue', folder: m.outside, prompt: 'y' })
+    expect(refused).toMatchObject({ ok: false, code: 'policy' })
+    expect(refused.error).toContain('project folders')
+    expect(await ask(m, { type: 'folders.roots.set', action: 'add', path: m.outside })).toMatchObject({ ok: true })
+    expect(await ask(m, { type: 'queue', folder: m.outside, prompt: 'y' })).toMatchObject({ ok: true })
+    expect(await app.conn.request({ type: 'queue', folder: m.outside, prompt: 'z' })).toMatchObject({ ok: false, code: 'policy' })
+  })
+
+  test('how much the bot says is there to change only where there is a bot', async () => {
+    const m = alone()
+    expect(((await ask(m, { type: 'snapshot' })).data as Snapshot).notify).toBeUndefined()
+    m.config().telegram = { enabled: true, token: 'x', ownerId: 1, ownerName: null }
+    await ask(m, { type: 'command', text: 'notify important' })
+    expect(((await ask(m, { type: 'snapshot' })).data as Snapshot).notify).toBe('important')
   })
 })

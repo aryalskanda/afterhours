@@ -24,6 +24,8 @@ export interface TgMessage {
   document?: { file_id: string; file_name?: string; file_size?: number }
   /** Photos sent together (an album) arrive as one message each, sharing this. */
   media_group_id?: string
+  /** The message this one replies to. */
+  reply_to_message?: { message_id: number }
   /** A message's buttons, as Telegram gives them with a tap on one. */
   reply_markup?: { inline_keyboard?: InlineKeyboard }
 }
