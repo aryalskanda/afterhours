@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { currentLimits, fallbackModel, formatClock, modelFamily, modelLimit, modelLimited, parseResetText, pickResetTime, toMs, wallToUtc, windowLabel, windowsFromStatusline } from '../src/daemon/limits'
+import { currentLimits, expiryAt, fallbackModel, formatClock, heldText, modelFamily, modelLimit, modelLimited, parseResetText, pickResetTime, resetsOnScreen, toMs, wallToUtc, windowLabel, windowsFromStatusline, withoutUsed } from '../src/daemon/limits'
 
 const NY = 'America/New_York'
 // 2026-10-14 10:00 in New York (EDT, UTC-4)
@@ -146,5 +146,56 @@ describe("one model's own limit", () => {
     expect(fallbackModel({ current: 'fable', preferred: 'opus', offered, limits: most, now })).toBe('sonnet')
     const all = { models: Object.fromEntries(offered.map(m => [m, now + 60_000])) }
     expect(fallbackModel({ current: 'fable', preferred: 'opus', offered, limits: all, now })).toBeNull()
+  })
+})
+
+describe('limit resets nobody has used, as Claude Code’s screen names them', () => {
+  const kinds = (screen: string) => resetsOnScreen(screen, now).map(r => [r.kind, r.left, r.until])
+
+  test('in its menu at a limit', () => {
+    const menu = ['│ What do you want to do?                          │', '│ ❯ 1. Stop and wait for the limit to reset         │', '│   2. Use a weekly reset (1 left, until Oct 20)    │'].join('\n')
+    expect(resetsOnScreen(menu, now)).toEqual([{ kind: 'weekly', left: 1, until: 'Oct 20', untilAt: expiryAt('Oct 20', now) }])
+    expect(kinds('❯ 1. Use a five-hour reset (2 left, until Oct 20 at 1:45am)')).toEqual([['5-hour', 2, 'Oct 20 at 1:45am']])
+    expect(kinds('2. Use a Fable reset (1 left, until Oct 20)')).toEqual([['Fable', 1, 'Oct 20']])
+    expect(kinds('2. Use a reset (3 left, until Oct 20)')).toEqual([['', 3, 'Oct 20']])
+  })
+
+  test('in the hint below its prompt', () => {
+    expect(kinds('  ? for shortcuts                     /limit-reset to use your weekly reset · 1 left · use by Oct 20')).toEqual([['weekly', 1, 'Oct 20']])
+    expect(kinds('/limit-reset · 1 weekly reset and 2 five-hour resets · first expires Oct 20')).toEqual([
+      ['weekly', 1, 'Oct 20'],
+      ['5-hour', 2, 'Oct 20'],
+    ])
+    expect(kinds('1 weekly reset left · use by Oct 20')).toEqual([['weekly', 1, 'Oct 20']])
+  })
+
+  test('nothing else counts, not even a conversation about them', () => {
+    expect(kinds('5-hour limit reached · resets 3pm')).toEqual([])
+    expect(kinds('You can use a weekly reset if you have one left.')).toEqual([])
+    expect(kinds('3 tests left · use by hand')).toEqual([])
+    expect(kinds('')).toEqual([])
+  })
+
+  test('good until the end of its day, or the time it says; the year turns with it', () => {
+    expect(expiryAt('Oct 20', now, 'UTC')).toBe(Date.UTC(2026, 9, 20, 23, 59))
+    expect(expiryAt('Oct 20 at 1:45am', now, 'UTC')).toBe(Date.UTC(2026, 9, 20, 1, 45))
+    expect(expiryAt('Jan 5', Date.UTC(2026, 11, 30), 'UTC')).toBe(Date.UTC(2027, 0, 5, 23, 59))
+    expect(expiryAt('Oct 14', now, 'UTC')).toBe(Date.UTC(2026, 9, 14, 23, 59))
+    expect(expiryAt('soon', now, 'UTC')).toBeNull()
+  })
+
+  test('one that has expired is gone; the rest are named in a sentence', () => {
+    const resets = [
+      { kind: 'weekly', left: 1, until: 'Oct 20', untilAt: now + 1 },
+      { kind: '5-hour', left: 2, until: null, untilAt: null },
+    ]
+    expect(currentLimits({ resets }, now).resets).toEqual(resets)
+    expect(currentLimits({ resets }, now + 1).resets).toEqual([resets[1]!])
+    expect(currentLimits({}, now)).not.toHaveProperty('resets')
+    expect(heldText(resets)).toBe('1 weekly limit reset (use it by Oct 20) and 2 5-hour limit resets')
+    // One that Claude Code only calls "limit reset" can be of any kind.
+    const plain = [{ kind: '', left: 1, until: 'Oct 20', untilAt: null }]
+    expect(withoutUsed(plain, ['5-hour'])).toEqual([])
+    expect(withoutUsed(plain, [])).toEqual(plain)
   })
 })

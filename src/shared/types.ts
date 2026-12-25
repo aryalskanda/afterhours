@@ -183,12 +183,30 @@ export interface LimitWindow {
   resetsAt: number | null
 }
 
+/** A limit reset the account can still use (claude.ai → Settings → Usage), as Claude Code's own screen named it. */
+export interface HeldReset {
+  /** "weekly", "5-hour", or a model's name ("Fable"); "" when it doesn't say. */
+  kind: string
+  left: number
+  /** Until when: as it's written ("Jan 5"), and as a time where that can be read. */
+  until: string | null
+  untilAt: number | null
+}
+
 export interface LimitState {
   fiveHour?: LimitWindow
   sevenDay?: LimitWindow
   updatedAt?: number
   /** Set while a job is stopped by a usage limit: no new job starts before this time. */
   blockedUntil?: number | null
+  /** When the stop behind `blockedUntil` was. */
+  blockedAt?: number
+  /** When a limit something waited for was free again before its time. */
+  freedAt?: number
+  /** What was read of a limit until it was reset early (at `at`): a session that's idle goes on saying it. */
+  before?: { at: number; fiveHour?: LimitWindow; sevenDay?: LimitWindow }
+  /** Limit resets the account can still use, the last time Claude Code named them. */
+  resets?: HeldReset[]
   /** Models at their own limit (lower-case family → when it resets): other models carry on meanwhile. */
   models?: Record<string, number>
 }

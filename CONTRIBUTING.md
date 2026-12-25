@@ -59,7 +59,7 @@ echo '{ "port": 7797 }' > /tmp/ah-dev/config.json
 bun src/cli/cq.ts daemon
 ```
 
-Don't run `cq setup`, `cq install` or `cq telegram <token>` for a development copy. They install or restart the background service, which would replace the Afterhours you have installed.
+Don't run `cq setup`, `cq install`, `cq uninstall` or `cq telegram <token>` for a development copy. They act on the background service, and would replace or remove the Afterhours you have installed. (`cq reset` and `cq uninstall --all` notice that, and refuse.)
 
 To try the bot, make a second bot with [@BotFather](https://t.me/BotFather), because only one Afterhours can use a bot token at a time. Add it to the config:
 
@@ -67,7 +67,7 @@ To try the bot, make a second bot with [@BotFather](https://t.me/BotFather), bec
 { "port": 7797, "telegram": { "enabled": true, "token": "<your test bot's token>" } }
 ```
 
-Then restart the daemon and run `bun src/cli/cq.ts telegram` in the same shell. It prints the code to send to the bot.
+Then restart the daemon and run `bun src/cli/cq.ts telegram` in the same shell. It shows the link that pairs your phone, as a QR code too.
 
 ## Where things are
 
@@ -81,6 +81,7 @@ Then restart the daemon and run `bun src/cli/cq.ts telegram` in the same shell. 
 | `src/platform/` | What differs by system: the background service, staying awake and sleeping |
 | `src/cli/` | `cq` and `cq setup` |
 | `bin/cq-launcher.c` | The macOS launcher that holds Full Disk Access |
+| `scripts/build-tmux.sh` | Builds the one-file `tmux` in a release, for computers without one |
 | `test/` | The tests, with fakes for tmux, Telegram and the system in `test/fakes.ts` |
 
 ## Making a change
@@ -107,7 +108,7 @@ Then restart the daemon and run `bun src/cli/cq.ts telegram` in the same shell. 
 
   It uses your Claude sign-in, runs three small Haiku tasks, and costs a few cents. If you can't run it, say so in the pull request. Maintainers also run it before every release.
 
-- **Anything system-specific** (`src/platform/`, `install.sh`, `install.ps1`): say in the pull request which systems you tested on.
+- **Anything system-specific** (`src/platform/`, `install.sh`, `install.ps1`, `scripts/build-tmux.sh`): say in the pull request which systems you tested on.
 
 ## Commit messages
 

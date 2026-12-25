@@ -248,7 +248,7 @@ export function within(path: string, roots: string[]): boolean {
 }
 
 /** Places in a home folder that are never where projects live. */
-const NOT_PROJECTS = new Set(['Library', 'Applications', 'Movies', 'Music', 'Pictures', 'Public', 'Downloads', 'Desktop', 'Sites'])
+export const NOT_PROJECTS = new Set(['Library', 'Applications', 'Movies', 'Music', 'Pictures', 'Public', 'Downloads', 'Desktop', 'Sites'])
 
 /** Git repos directly in `dir`, or one level further in: a place that holds projects has several. */
 function reposIn(dir: string, stop = 20): number {

@@ -4,7 +4,6 @@
 // With `remote.serve` the machine runs the relay itself, on 127.0.0.1.
 
 import { existsSync, readFileSync } from 'node:fs'
-import { hostname } from 'node:os'
 import {
   decodeIdentity,
   encodeIdentity,
@@ -13,15 +12,19 @@ import {
   newIdentity,
   peerId,
   PROTOCOL,
+  type HostSession,
   type Identity,
   type MachineInfo,
+  type MachineMessage,
   type Hello,
   type OfferView,
+  type Request,
+  type Result,
   type Role,
   type SocketFactory,
 } from '@afterhours/protocol'
 import { startRelay, type Relay } from '../../../relay/src/server'
-import { isOwnRelay, paths, writeFileAtomic, type Config } from '../../shared/config'
+import { isOwnRelay, machineName, paths, writeFileAtomic, type Config } from '../../shared/config'
 import type { JobSpec } from '../../shared/types'
 import type { ChatSource } from '../chats'
 import type { FolderMap } from '../folders'
@@ -42,7 +45,8 @@ export interface RemoteDeps {
   config: () => Config
   saveConfig: (config: Config) => void
   home?: () => string | undefined
-  command: (text: string, guard: (spec: JobSpec) => string | null) => Promise<string | null>
+  /** Runs a text command; `here`: typed on the page on this computer, not in an app. */
+  command: (text: string, guard: (spec: JobSpec) => string | null, here?: boolean) => Promise<string | null>
   version: string
   log: (line: string) => void
   now: () => number
@@ -57,6 +61,9 @@ export interface RemoteDeps {
   logPath: string
   /** Exits so the service starts the engine again. */
   restart: () => void
+  /** Newer versions: which one is out, and putting it in (owners only). */
+  updates?: RouterDeps['updates']
+  usage?: RouterDeps['usage']
   /** Where problem reports from apps go. */
   reportsPath: string
   /** Expo's push service (tests and private runs point it at a stand-in). */
@@ -82,6 +89,12 @@ export interface RemoteDeps {
 
 const RELAY_MOVE_MS = 3000
 
+/** The page on this computer (`cq web`), as the router, the audit trail and other apps know it. */
+const HERE = { device: 'this-computer', hello: { v: PROTOCOL, app: 'cq web', name: 'this computer', platform: 'web' } } as const
+
+/** This machine's id where it has no key: remote access was never on, so no app knows it by any. */
+const NO_KEY = 'A'.repeat(43)
+
 export interface RemoteStatus {
   enabled: boolean
   relay: string | null
@@ -100,6 +113,10 @@ export class Remote {
   readonly db: RemoteDb
   private readonly feed: Feed
   private readonly router: Router
+  /** The same, for the page on this computer. */
+  private readonly hereRouter: Router
+  /** The pages open on this computer, and how to reach each. */
+  private readonly pages = new Set<(message: MachineMessage) => void>()
   private readonly resolvedBy = new Map<string, string>()
   private readonly lastTouch = new Map<string, number>()
   private host: Host | null = null
@@ -119,8 +136,8 @@ export class Remote {
   constructor(private readonly d: RemoteDeps) {
     this.db = new RemoteDb(d.store.db)
     this.pusher = new PushSender({ ...d.push, gone: token => this.db.dropPushToken(token), log: d.log, now: d.now })
-    this.feed = new Feed({ db: this.db, store: d.store, runner: d.runner, host: () => this.host, resolvedBy: this.resolvedBy, now: d.now, config: d.config, chains: d.chains })
-    this.router = new Router({
+    this.feed = new Feed({ db: this.db, store: d.store, runner: d.runner, broadcast: m => this.broadcast(m), resolvedBy: this.resolvedBy, now: d.now, config: d.config, chains: d.chains })
+    const deps: RouterDeps = {
       mac: d.mac ?? null,
       account: d.account,
       digest: d.digest,
@@ -148,6 +165,8 @@ export class Remote {
       logPath: d.logPath,
       reportsPath: d.reportsPath,
       restart: d.restart,
+      updates: d.updates,
+      usage: d.usage,
       // An owner asking for an invite is the approval.
       openOffer: role => {
         const offer = this.openOffer({ role, autoApprove: true })
@@ -155,7 +174,41 @@ export class Remote {
       },
       now: d.now,
       log: d.log,
-    })
+    }
+    this.router = new Router(deps)
+    this.hereRouter = new Router({ ...deps, here: true, command: (text, guard) => d.command(text, guard, true) })
+  }
+
+  // --- the page on this computer --------------------------------------------------------------
+
+  /** Carries out one request from the page `cq web` opens, as an owner's app would have it done. Needs no remote access. */
+  async ask(request: Request): Promise<Result> {
+    let result: Result | undefined
+    const session: HostSession = {
+      ...HERE,
+      role: 'owner',
+      subscribed: false,
+      lastActive: this.d.now(),
+      send: message => {
+        if (message.type === 'result') result = message
+        return true
+      },
+    }
+    await this.hereRouter.handle(session, request)
+    return result ?? { type: 'result', id: request.id, ok: false, code: 'failed', error: 'It gave no answer.' }
+  }
+
+  /** What a page hears while it's open: how everything stands now, then each change. Returns how to stop. */
+  listen(send: (message: MachineMessage) => void): () => void {
+    send(this.hereRouter.snapshot('owner'))
+    this.pages.add(send)
+    return () => void this.pages.delete(send)
+  }
+
+  /** To the apps connected now, and to the pages open on this computer. */
+  private broadcast(message: MachineMessage): void {
+    this.host?.broadcast(message)
+    for (const send of this.pages) send(message)
   }
 
   /** Starts, restarts or stops the relay connection (and the relay this machine runs) to match config.json. */
@@ -269,7 +322,7 @@ export class Remote {
 
   status(): RemoteStatus {
     const r = this.d.config().remote
-    const id = this.identity ?? (existsSync(this.identityPath()) ? this.tryLoadIdentity() : null)
+    const id = this.savedIdentity()
     return {
       enabled: r.enabled,
       relay: r.relay,
@@ -296,7 +349,7 @@ export class Remote {
 
   /** A tool call in the running task, to the apps listening (not stored). */
   activity(a: ToolActivity): void {
-    this.host?.broadcast({ type: 'activity', ...a })
+    this.broadcast({ type: 'activity', ...a })
   }
 
   /** Call every few seconds from the daemon's loop. */
@@ -384,12 +437,13 @@ export class Remote {
   }
 
   private machineName(): string {
-    return (this.d.config().remote.name ?? '').trim() || hostname().replace(/\.local$/, '')
+    return machineName(this.d.config())
   }
 
   private machine(): MachineInfo {
+    const id = this.savedIdentity()
     return {
-      id: peerId(this.identity!.publicKey),
+      id: id ? peerId(id.publicKey) : NO_KEY,
       name: this.machineName(),
       os: OS_NAMES[process.platform] ?? process.platform,
       arch: process.arch,
@@ -410,6 +464,11 @@ export class Remote {
     writeFileAtomic(path, encodeIdentity(identity) + '\n', 0o600)
     this.d.log(`remote: created this machine's key (${fingerprint(peerId(identity.publicKey))})`)
     return identity
+  }
+
+  /** The key in use, or the one from when remote access was on; never a new one. */
+  private savedIdentity(): Identity | null {
+    return this.identity ?? (existsSync(this.identityPath()) ? this.tryLoadIdentity() : null)
   }
 
   private tryLoadIdentity(): Identity | null {

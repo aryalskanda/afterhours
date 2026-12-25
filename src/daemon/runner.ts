@@ -4,11 +4,11 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { samePath, within } from '../shared/paths'
 import { BRAND } from '../shared/brand'
 import type { Config } from '../shared/config'
-import { inChain, SCOUT, type Approval, type ExecMode, type Job, type JobSpec, type LaunchSpec, type LimitState } from '../shared/types'
+import { inChain, SCOUT, type Approval, type ExecMode, type Job, type JobSpec, type LaunchSpec, type LimitState, type LimitWindow } from '../shared/types'
 import { duration, excerpt, modeLabel, oneLine, taskTitle } from './format'
 import type { Worktree } from './system'
 import { claudeArgv, sessionName, sessionSettings, type ScriptPaths } from './launch'
-import { currentLimits, fallbackModel, modelFamily, modelLimited, pickResetTime, windowsFromStatusline } from './limits'
+import { currentLimits, EARLY_GRACE_MS, fallbackModel, modelFamily, modelLimited, pickResetTime, resetsOnScreen, windowsFromStatusline, withoutUsed } from './limits'
 import { describeAnswers, permissionDetail, promptOf, type Notice, type Question, type TerminalPrompt } from './notify'
 import { addDirDialog, choosePlanOption, exitSelected, feedbackOption, matchOption, menuDialog, planDialog, themeDialog, trustDialog, type MenuOption, type PromptDialog } from './screens'
 import { whereLabel, type LiveSession } from './sessions'
@@ -17,6 +17,7 @@ import { tail, type TmuxDriver } from './tmux'
 import { suggestionLabel, usableSuggestions } from './rules'
 import { toolName, toolSummary } from './tools'
 import { withAttachments } from './uploads'
+import type { LimitWait } from './usage'
 import { isDiskFull } from './disk'
 import { endProcesses, systemProcs, type Procs } from './procs'
 import { costOf, mentionedSince, readTranscript, usageOf } from './transcript'
@@ -105,6 +106,8 @@ interface Resolution {
   answer: string | null
   /** Allowed with one of the request's suggestions applied (its index). */
   rule?: number
+  /** Answered at this computer, on the page `cq web` opens: Claude isn't told that you're away. */
+  here?: boolean
 }
 
 /** In-memory state for the job being supervised. Rebuilt from the database after a restart. */
@@ -128,7 +131,7 @@ interface Runtime {
   /** Plan approved with "manually approve edits"; switch to the job's mode on the next permission prompt. */
   switchAfter?: ExecMode
   trust?: { since: number; code?: string; approved?: boolean }
-  limit?: { at: number | null; window?: string; since: number; stage: 0 | 1 | 2; sentAt?: number; force?: boolean; /** Its model hit its own limit: start it again on the model it was moved to. */ switched?: boolean }
+  limit?: { at: number | null; window?: string; since: number; stage: 0 | 1 | 2; sentAt?: number; force?: boolean; /** Its model hit its own limit: start it again on the model it was moved to. */ switched?: boolean; /** Reset before its time, at `at`. */ early?: boolean; /** When its screen was last read for limit resets the account has. */ lookedAt?: number }
   retry?: { at: number; count: number }
   /** The turn ended with background commands still running; Claude wakes again when they finish. */
   background?: { since: number; bounded: boolean }
@@ -237,6 +240,16 @@ const CODE_LETTERS = 'abcdefghijkmnopqrstuvwxyz' // no "l": it reads like 1 and 
 
 /** A key typed right after Esc arrives as one Alt+key sequence; wait this long in between. */
 const ESC_SETTLE_MS = 600
+
+/** A percentage only grows until its window is over, give or take the rounding. */
+const EARLY_DROP = 5
+
+/** After a limit came back early, a screen may still name the limit reset that did it for this long. */
+const USED_RESET_MS = 10 * 60_000
+
+/** Whether two readings of a window say the same, as one that's only repeated does. */
+const sameReading = (a: LimitWindow | undefined, b: LimitWindow | undefined): boolean =>
+  a?.usedPct != null && b?.usedPct != null && Math.abs(a.usedPct - b.usedPct) < 1.5 && Math.abs((a.resetsAt ?? 0) - (b.resetsAt ?? 0)) < 5 * 60_000
 
 /** Events that prove a turn ran again after a usage-limit stop. */
 const ACTIVITY_EVENTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest', 'Stop'])
@@ -375,6 +388,76 @@ export class Runner {
 
   private saveLimits(state: LimitState): void {
     this.d.store.kvSet('limits', state)
+  }
+
+  /** The limits as Claude Code gives them when it's asked (usage.ts), a model's own included, and which of them came `back` early. */
+  readLimits(r: Pick<LimitState, 'fiveHour' | 'sevenDay'> & { models: Record<string, LimitWindow> }, back: string[] = []): void {
+    const now = this.d.now()
+    const was = this.limits()
+    // Used less than before, in a window that isn't over: it was reset early.
+    const early = (a: LimitWindow | undefined, b: LimitWindow | undefined) => (a?.usedPct != null && a.resetsAt !== null && b?.usedPct != null && a.usedPct - b.usedPct >= EARLY_DROP ? a : undefined)
+    const [five, week] = [early(was.fiveHour, r.fiveHour), early(was.sevenDay, r.sevenDay)]
+    const models = Object.fromEntries(Object.entries(was.models ?? {}).filter(([family]) => (r.models[family]?.usedPct ?? 100) >= 100))
+    this.saveLimits({
+      ...was,
+      ...(r.fiveHour ? { fiveHour: r.fiveHour } : {}),
+      ...(r.sevenDay ? { sevenDay: r.sevenDay } : {}),
+      ...(was.models ? { models } : {}),
+      ...(five || week || back.length > 0 ? { before: { at: now, fiveHour: five ?? was.before?.fiveHour, sevenDay: week ?? was.before?.sevenDay } } : {}),
+      // Back early: that's what a limit reset is for, so one of that kind has been used.
+      ...(was.resets ? { resets: withoutUsed(was.resets, back) } : {}),
+      updatedAt: now,
+    })
+    this.sampleLimits(now)
+  }
+
+  /** What waits on a usage limit now: tasks stopped by one, and the queue behind them. */
+  limitWait(): LimitWait | null {
+    const now = this.d.now()
+    const { blockedUntil, blockedAt } = this.limits()
+    const stops = this.d.store
+      .running()
+      .filter(j => j.phase === 'limited' && j.status === 'running')
+      .map(j => this.runtime(j).limit)
+      .filter((l): l is NonNullable<typeof l> => l !== undefined && !l.switched && !l.early && !l.force && l.stage === 0)
+    const queued = blockedUntil && blockedUntil > now && !this.paused && this.d.store.queued().some(j => !j.onHold)
+    if (stops.length === 0 && !queued) return null
+    const last = stops.length > 0 ? stops.reduce((a, b) => (b.since > a.since ? b : a)) : null
+    return {
+      since: last?.since ?? blockedAt ?? 0,
+      until: last ? (stops.some(l => l.at === null) ? null : Math.max(...stops.map(l => l.at!))) : blockedUntil!,
+      window: last?.window,
+      models: stops.flatMap(l => (l.window?.startsWith('model:') ? [l.window.slice('model:'.length)] : [])),
+    }
+  }
+
+  /** The limit is free again before its time: new tasks start, and the ones it stopped go on. Returns those. */
+  limitFreed(): number[] {
+    const now = this.d.now()
+    this.saveLimits({ ...this.limits(), blockedUntil: null, freedAt: now })
+    const going = this.d.store.running().filter(j => {
+      const limit = j.phase === 'limited' && j.status === 'running' ? this.runtime(j).limit : undefined
+      if (!limit || limit.switched || limit.stage > 0) return false
+      Object.assign(limit, { at: now, early: true })
+      return true
+    })
+    if (going.length > 0) this.d.log(`${going.map(j => `#${j.id}`).join(', ')}: ${BRAND.name} types continue in ${EARLY_GRACE_MS / 1000}s unless Claude Code continues first`)
+    return going.map(j => j.id)
+  }
+
+  /** Claude Code names the limit resets an account has on its screen only: what it says is kept, and new ones are news. */
+  private noteResets(screen: string): void {
+    const now = this.d.now()
+    const resets = resetsOnScreen(screen, now)
+    const l = this.limits()
+    if (resets.length === 0 || (l.before && now - l.before.at < USED_RESET_MS)) return
+    const known = l.resets ?? []
+    // Each screen may name only some of them.
+    const all = [...known.filter(k => !resets.some(r => r.kind === k.kind)), ...resets]
+    if (JSON.stringify(all) === JSON.stringify(known)) return
+    this.saveLimits({ ...l, resets: all })
+    const fresh = resets.filter(r => r.left > (known.find(k => k.kind === r.kind && k.until === r.until)?.left ?? 0))
+    if (fresh.length > 0) this.d.notify({ type: 'reset_offer', resets: fresh, last: false })
   }
 
   /**
@@ -830,6 +913,7 @@ export class Runner {
     // Until Claude takes the prompt (it can open, then sit on a screen before it): watched for dialogs and the launch limit.
     if (!rt.sessionStarted || (job.phase === 'launching' && !rt.moved)) {
       const screen = await this.d.tmux.capture(rt.window, 60)
+      this.noteResets(screen)
       if (trustDialog(screen).present) return this.handleTrust(job, rt, screen)
       // Trusted (or not) on the machine itself: nothing left to ask.
       if (rt.trust?.code && !rt.trust.approved && this.d.store.getApproval(rt.trust.code)?.status === 'pending') {
@@ -1261,12 +1345,17 @@ export class Runner {
       this.limitNotified.delete(job.id)
       return
     }
-    const due = (limit.at ?? limit.since + 15 * 60_000) + config.timeouts.limitGraceSec * 1000
+    // Its menu at the limit comes up a moment after the stop, and may name a limit reset you have.
+    if (now - limit.since < 60_000 && now - (limit.lookedAt ?? limit.since) >= 4_000) {
+      limit.lookedAt = now
+      this.noteResets(tail(await this.d.tmux.capture(rt.window, 60), 25))
+    }
+    const due = (limit.at ?? limit.since + 15 * 60_000) + (limit.early ? EARLY_GRACE_MS : config.timeouts.limitGraceSec * 1000)
     if (!limit.force && now < due) return
     if (limit.stage === 0) {
       // Claude Code's own auto-continue should have fired at the reset. It didn't, so type it.
       // Esc first closes any limit menu; the pause stops the terminal reading Esc+"c" as Alt-c.
-      this.d.log(`#${job.id}: ${limit.force ? 'continuing now as you asked' : "the limit has reset and Claude Code hasn't continued"}; typing continue`)
+      this.d.log(`#${job.id}: ${limit.force ? 'continuing now as you asked' : `the limit ${limit.early ? 'was reset early' : 'has reset'} and Claude Code hasn't continued`}; typing continue`)
       await this.d.tmux.sendKeys(rt.window, 'Escape')
       await Bun.sleep(ESC_SETTLE_MS)
       await this.typeLine(rt.window, 'continue')
@@ -1429,6 +1518,8 @@ export class Runner {
       case 'UserPromptSubmit': {
         rt.sessionStarted = true
         this.notWaiting(job)
+        // Said from a phone just as its turn ended: it goes on with that, and ends after it.
+        if (rt.finishing && !rt.finishing.exitSentAt && rt.saidAt && now - rt.saidAt < 2 * 60_000) rt.finishing = undefined
         // An ask task runs in plan mode too, but it's answering, not planning.
         const patch: Partial<Job> = { phase: payload.permission_mode === 'plan' && job.plan ? 'planning' : 'working' }
         if (payload.transcript_path) patch.transcriptPath = payload.transcript_path
@@ -1539,7 +1630,7 @@ export class Runner {
     if (r.status === 'allowed') return permissionDecision({ behavior: 'allow' })
     const message =
       r.status === 'denied'
-        ? `The user denied this from their phone.${r.answer ? ` Their note: ${r.answer}` : ''} Don't retry it; take another approach.`
+        ? `The user denied this${r.here ? '' : ' from their phone'}.${r.answer ? ` Their note: ${r.answer}` : ''} Don't retry it; take another approach.`
         : "The user is away and didn't approve this in time. Don't retry it; find another way, or skip this step and say so in your final summary."
     return permissionDecision({ behavior: 'deny', message })
   }
@@ -1554,7 +1645,7 @@ export class Runner {
     rt.lastActivity = this.d.now()
     const reason =
       r.status === 'answered' && r.answer
-        ? `The user is away from the keyboard and answered from their phone: ${expandAnswer(r.answer, questions)}`
+        ? `The user ${r.here ? '' : 'is away from the keyboard and '}answered${r.here ? '' : ' from their phone'}: ${expandAnswer(r.answer, questions)}`
         : "The user is away and didn't answer. Proceed with your best judgment, pick sensible defaults, and list your assumptions in your final summary."
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
   }
@@ -1648,7 +1739,7 @@ export class Runner {
           `(from the ${pick.source}); ${BRAND.name} types continue at ${new Date(due).toISOString()} unless Claude Code continues first`,
       )
       this.d.store.updateJob(job.id, { phase: 'limited' })
-      this.saveLimits({ ...this.limits(), blockedUntil: pick.at ?? now + 15 * 60_000 })
+      this.saveLimits({ ...this.limits(), blockedUntil: pick.at ?? now + 15 * 60_000, blockedAt: now })
       if (!this.limitNotified.has(job.id)) {
         this.limitNotified.add(job.id)
         this.d.notify({ type: 'limit', job, at: pick.at, window: pick.window })
@@ -1695,7 +1786,16 @@ export class Runner {
   onStatusline(jobId: number, payload: { rate_limits?: unknown; context_window?: unknown; cost?: unknown }): string {
     const now = this.d.now()
     if (payload?.rate_limits) {
-      this.saveLimits({ ...this.limits(), ...windowsFromStatusline(payload.rate_limits), updatedAt: now })
+      const l = this.limits()
+      const read = windowsFromStatusline(payload.rate_limits)
+      // A session that hasn't asked Claude anything since an early reset still says what was true before it.
+      const old = (w: LimitWindow | undefined, was: LimitWindow | undefined) => l.before !== undefined && now - l.before.at < 24 * 3600_000 && sameReading(w, was)
+      this.saveLimits({
+        ...l,
+        fiveHour: old(read.fiveHour, l.before?.fiveHour) ? l.fiveHour : read.fiveHour,
+        sevenDay: old(read.sevenDay, l.before?.sevenDay) ? l.sevenDay : read.sevenDay,
+        updatedAt: now,
+      })
       this.sampleLimits(now)
     }
     let job = this.d.store.getJob(jobId)
@@ -1750,9 +1850,9 @@ export class Runner {
 
   /**
    * Your reply to a 🔐/❓/📝 message. Returns the text to send back. `rule`: allow with that suggestion
-   * applied. `mode`: approve a plan and work on in that mode.
+   * applied. `mode`: approve a plan and work on in that mode. `here`: you're at this computer.
    */
-  answer(code: string, decision: 'allow' | 'deny' | 'answer', text: string | null, o: { rule?: number; mode?: ExecMode } = {}): string {
+  answer(code: string, decision: 'allow' | 'deny' | 'answer', text: string | null, o: { rule?: number; mode?: ExecMode; here?: boolean } = {}): string {
     const approval = this.d.store.getApproval(code.toLowerCase())
     if (!approval) return `No request with code ${code}.`
     if (approval.status !== 'pending') return `${code} was already ${approval.status}.`
@@ -1774,7 +1874,7 @@ export class Runner {
     const status = decision === 'answer' ? 'answered' : decision === 'allow' ? 'allowed' : 'denied'
     if (status === 'allowed' && o.mode && approval.kind === 'review') this.d.store.updateJob(approval.jobId, { execMode: o.mode })
     this.d.store.resolveApproval(approval.code, status, text, this.d.now())
-    this.waiters.get(approval.code)?.({ status, answer: text, ...(status === 'allowed' && o.rule !== undefined ? { rule: o.rule } : {}) })
+    this.waiters.get(approval.code)?.({ status, answer: text, here: o.here, ...(status === 'allowed' && o.rule !== undefined ? { rule: o.rule } : {}) })
     const verb = { permission: 'request', question: 'question', review: 'plan', trust: 'folder' }[approval.kind]
     if (status === 'answered') return `Sent your answer to #${approval.jobId}.`
     return `${status === 'allowed' ? '✅ Approved' : '❌ Declined'} #${approval.jobId}'s ${verb}.`

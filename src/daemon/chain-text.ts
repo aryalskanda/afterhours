@@ -55,10 +55,11 @@ export function nowAndNext(c: ChainInfo): string {
 
 /** Where a chain stands, for the terminal: its list while it asks, else what it does and what's next. */
 export function chainStatus(c: ChainInfo, aliases: Record<string, string>, now: number): string {
-  const head = `🔁 ${projectLabel(c.folder, aliases)} · ${c.kind} · round ${c.round} · ${tally(c)}`
+  const kept = c.stopping ? [] : (c.notes ?? []).filter(n => !n.used).map(n => `\nFor the next ideas: “${oneLine(n.text, 160)}”`)
+  const head = `🔁 ${projectLabel(c.folder, aliases)} · ${c.kind} · round ${c.round} · ${tally(c)}${kept.join('')}`
   if (c.stage === 'finding') return `${head}\n#${c.job} looks for ideas.`
-  if (c.ask?.kind === 'pick') return `${head}\n${c.ideas.map(i => `${named(i)}${i.why ? `: ${oneLine(i.why, 160)}` : ''}`).join('\n')}\n${withoutAnswer(c, now)}\nchain pick 1 3 · chain all · chain more (other ideas) · chain stop`
-  const answers = c.ask ? `\n${withoutAnswer(c, now)}\nchain go · chain skip · chain pick <numbers> · chain stop` : c.stopping ? '' : '\nchain stop: after this one · chain stop now'
+  if (c.ask?.kind === 'pick') return `${head}\n${c.ideas.map(i => `${named(i)}${i.why ? `: ${oneLine(i.why, 160)}` : ''}`).join('\n')}\n${withoutAnswer(c, now)}\nchain pick 1 3 · chain all · chain more (other ideas) · chain steer <words> · chain stop`
+  const answers = c.ask ? `\n${withoutAnswer(c, now)}\nchain go · chain skip · chain pick <numbers> · chain steer <words> · chain stop` : c.stopping ? '' : '\nchain steer <words>: for the next ideas · chain stop: after this one · chain stop now'
   return `${head}\n${nowAndNext(c)}${answers}`
 }
 

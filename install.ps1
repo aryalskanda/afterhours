@@ -3,18 +3,22 @@
 #
 #   irm https://github.com/{{repo}}/releases/latest/download/install.ps1 | iex
 #
-# What it does, asking before it installs anything:
-#   1. Git for Windows, if it's missing (Claude Code runs its commands with Git Bash), with winget;
+# What it does:
+#   1. Git for Windows, if it's missing (Claude Code runs its commands with Git Bash): with winget, or
+#      with Git's own installer on a PC without winget;
 #   2. Claude Code, if it's missing, with Anthropic's own installer;
 #   3. cq.exe, checked against the release's checksums, in %USERPROFILE%\.afterhours\bin, and that
 #      folder on your Path;
-#   4. `cq setup`: signing Claude in, your code folders, the defaults, starting Afterhours in the
-#      background whenever you sign in to Windows, and your Telegram bot.
+#   4. `cq setup`: signing Claude in, starting Afterhours in the background whenever you sign in to
+#      Windows, and connecting your Telegram bot.
+#
+# What it installs besides Afterhours it notes in %USERPROFILE%\.afterhours\added, so that
+# `cq uninstall --all` can offer to remove that as well.
 #
 # Settings, as environment variables:
 #   AFTERHOURS_REPO=owner/repo      where releases come from
 #   AFTERHOURS_VERSION=v0.6.0       install that release instead of the latest
-#   AFTERHOURS_YES=1                answer yes to every question
+#   AFTERHOURS_YES=1                remove the scheduled task of an old install in WSL without asking
 #   AFTERHOURS_BINARY=C:\...\cq.exe install this file instead of downloading one (for testing a build)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest is many times slower with its progress bar
@@ -25,6 +29,11 @@ $asset = 'cq-windows-x64.exe'
 function Say($text) { Write-Host $text }
 function Step($text) { Write-Host ""; Write-Host $text -ForegroundColor Cyan }
 function Fail($text) { throw $text }
+# One thing this installed that wasn't here before.
+function Note($what) {
+  New-Item -ItemType Directory -Force -Path $home_ | Out-Null
+  Add-Content -LiteralPath (Join-Path $home_ 'added') -Value $what -Encoding ASCII
+}
 function Ask($question) {
   if ($env:AFTERHOURS_YES -eq '1') { return $true }
   $answer = Read-Host "$question [Y/n]"
@@ -45,6 +54,34 @@ function Find-GitBash {
   if ($git) { $candidates += Join-Path (Split-Path (Split-Path $git.Source)) 'bin\bash.exe' }
   return $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 }
+# winget gets Git. Where there's no winget, or it can't, this runs what winget would have: the installer
+# from Git for Windows' newest release, with the same quiet switches, and only if its maker signed it.
+function Install-Git {
+  if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+    & winget.exe install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements
+    Refresh-Path
+    if (Find-GitBash) { return }
+  }
+  $build = if (@($env:PROCESSOR_ARCHITECTURE, $env:PROCESSOR_ARCHITEW6432) -contains 'ARM64') { 'arm64' } else { '64-bit' }
+  $release = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/git-for-windows/git/releases/latest'
+  $file = $release.assets | Where-Object { $_.name -match "^Git-[\d.]+-$build\.exe$" } | Select-Object -First 1
+  if (-not $file) { Fail "There is no $build installer in Git for Windows' newest release." }
+  $dir = Join-Path ([IO.Path]::GetTempPath()) "afterhours-git-$PID"
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  try {
+    $setup = Join-Path $dir $file.name
+    Say "Downloading Git's own installer, $($file.name) ($([math]::Round($file.size / 1MB)) MB)..."
+    Invoke-WebRequest -UseBasicParsing -Uri $file.browser_download_url -OutFile $setup
+    $signature = Get-AuthenticodeSignature -LiteralPath $setup
+    $signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.GetNameInfo('SimpleName', $false) } else { 'nobody' }
+    if ($signature.Status -ne 'Valid' -or $signer -ne 'Johannes Schindelin') { Fail "The installer it downloaded is not signed by Git for Windows' maker (signature: $($signature.Status), by $signer), so it was not run." }
+    Say 'Its signature is right. Running it...'
+    Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait
+  } finally {
+    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  Refresh-Path
+}
 # The real claude.exe: Anthropic's installer puts it in ~\.local\bin; npm keeps it under node_modules.
 function Find-Claude {
   $native = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
@@ -56,6 +93,7 @@ function Find-Claude {
 function Install-Afterhours {
 if ($repo -like '*{*' -and -not $env:AFTERHOURS_BINARY) { Fail 'Set $env:AFTERHOURS_REPO to owner/repo: this copy of the script did not come with a release.' }
 Say 'Afterhours: line up Claude Code tasks from Telegram; they run on this PC while you are away.'
+$home_ = if ($env:CQ_HOME) { $env:CQ_HOME } else { Join-Path $env:USERPROFILE '.afterhours' }
 
 # --- Windows itself ------------------------------------------------------------------------------
 $build = [Environment]::OSVersion.Version.Build
@@ -65,30 +103,27 @@ if (-not [Environment]::Is64BitOperatingSystem) { Fail 'Afterhours needs 64-bit 
 # --- 1. Git for Windows ----------------------------------------------------------------------------
 Step '1. Git for Windows'
 if (-not (Find-GitBash)) {
-  Say 'Claude Code on Windows runs its commands with Git Bash, which comes with Git for Windows.'
-  $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-  if (-not $winget) { Fail 'Install Git for Windows from https://git-scm.com/downloads/win, open a new PowerShell window, and run this again.' }
-  if (-not (Ask 'Install Git for Windows now (winget install Git.Git)?')) { Fail 'Afterhours needs Git for Windows. Run this again when you are ready.' }
-  & winget.exe install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements
-  Refresh-Path
-  if (-not (Find-GitBash)) { Fail 'Git did not install. Install it from https://git-scm.com/downloads/win, then run this again.' }
+  Say 'Claude Code on Windows runs its commands with Git Bash, which comes with Git for Windows. Installing it (Windows may ask you to allow it)...'
+  $why = ''
+  try { Install-Git } catch { $why = " $($_.Exception.Message)" }
+  if (-not (Find-GitBash)) { Fail "Git did not install.$why Install it from https://git-scm.com/downloads/win, then run this again." }
+  Note 'git'
 }
 Say "Git Bash: $(Find-GitBash)"
 
 # --- 2. Claude Code ----------------------------------------------------------------------------------
 Step '2. Claude Code'
 if (-not (Find-Claude)) {
-  Say 'Afterhours runs Claude Code, Anthropic''s coding assistant, with your own Claude account.'
-  if (-not (Ask 'Install Claude Code now (its official installer, from claude.ai)?')) { Fail 'Install Claude Code (https://claude.com/claude-code), then run this again.' }
+  Say 'Afterhours runs Claude Code, Anthropic''s coding assistant, with your own Claude account. Installing it with its official installer, from claude.ai...'
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command 'irm https://claude.ai/install.ps1 | iex'
   Refresh-Path
   if (-not (Find-Claude)) { Fail 'Claude Code did not install. See https://claude.com/claude-code, then run this again.' }
+  Note 'claude'
 }
 Say 'Claude Code is installed.'
 
 # --- 3. cq.exe -----------------------------------------------------------------------------------
 Step '3. Afterhours'
-$home_ = if ($env:CQ_HOME) { $env:CQ_HOME } else { Join-Path $env:USERPROFILE '.afterhours' }
 $bin = Join-Path $home_ 'bin'
 $cq = Join-Path $bin 'cq.exe'
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
@@ -142,10 +177,9 @@ if ($old -and $old.Actions.Execute -match 'wsl') {
 
 # --- 4. cq setup -------------------------------------------------------------------------------------
 Step '4. Setting it up (cq setup)'
+# It ends with the page that has every handy command: cq web.
 & $cq setup
-Say ''
-Say 'To check anything later, open PowerShell or Windows Terminal and run: cq doctor'
-Say "(In a window that was already open, run it as: & `"$cq`" doctor)"
+Say "(In a window that was already open, that's: & `"$cq`" web)"
 }
 
 # Inside a function, so that an error (or `return`) never closes the window this was pasted into.

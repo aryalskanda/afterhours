@@ -2,28 +2,33 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { HELP } from '../daemon/commands'
-import { runDaemon, selfCommand, VERSION } from '../daemon/main'
+import { runDaemon } from '../daemon/main'
 import { updateNotice } from '../daemon/updates'
 import { findHost, runTermHost } from '../daemon/winterm'
 import { BRAND } from '../shared/brand'
 import { CQ_HOME, expandHome, findExecutable, loadConfig, paths, readToken, saveConfig, TMUX_SESSION, TMUX_SOCKET } from '../shared/config'
+import { VERSION } from '../shared/self'
 import type { LaunchSpec } from '../shared/types'
 import { doctor, report } from './doctor'
-import { install, nextSteps, uninstall, update } from './install'
+import { install, nextSteps, uninstall, update, updateLine } from './install'
 import { awakeCommand } from './awake'
 import { foldersCommand } from './folders'
 import { networkCommand } from './network'
+import { reset, uninstallAll } from './remove'
 import { auditCommand, devicesCommand, pairCommand, remoteCommand } from './remote'
 import { chooseFolder, setup, telegramStep } from './setup'
-import { installHint, isWindows } from '../platform/os'
+import { isWindows } from '../platform/os'
 import { runService } from '../platform/service'
+import { tmuxInUse } from '../daemon/tmux'
 import { telegramCommand } from './telegram'
+import { web } from './web'
 import { ask, daemonUrl, restartAgent } from './util'
 
 const CLI_HELP = `${BRAND.name} ${VERSION}: queue Claude Code tasks from your phone; they run on this computer while you're away.
 
 Getting started:
-  cq setup             guided setup: folders, defaults, background service, permissions, Telegram
+  cq setup             sign in to Claude, make your Telegram bot and tap Start; it does the rest (--custom asks about folders and defaults)
+  cq web               ${BRAND.name} in your browser: send tasks, answer Claude, change settings, and every handy command to copy
 
 Setup and service:
   cq telegram <token>  connect your Telegram bot (from @BotFather) and pair your account
@@ -35,7 +40,9 @@ Setup and service:
   cq install           (re)install and run it in the background (a LaunchAgent on macOS, a systemd user service on Linux, a startup app on Windows)
   cq restart           restart it (on macOS, after granting Full Disk Access)
   cq update            update to the latest release
+  cq reset             start over: ends the tasks, clears the queue, history and settings (after saving a copy) and runs cq setup again
   cq uninstall         stop it and stop it starting by itself (keeps ${CQ_HOME.replace(homedir(), '~')})
+  cq uninstall --all   remove all of it from this computer: it lists what goes and asks first
   cq doctor            check that everything is in place
   cq report            write a support file (no prompts or code)
   cq attach            watch the running job live (read-only; detach with ${isWindows ? 'Ctrl-C' : 'Ctrl-b d'})
@@ -139,9 +146,9 @@ async function attachWindows(): Promise<void> {
 
 function attach(): Promise<void> | void {
   if (isWindows) return attachWindows()
-  const tmux = findExecutable('tmux', loadConfig().tmuxPath)
+  const tmux = tmuxInUse(findExecutable('tmux', loadConfig().tmuxPath))
   if (!tmux) {
-    console.error(`tmux not found. Install it with: ${installHint('tmux')}`)
+    console.error('tmux not found. This gets it: cq install')
     process.exit(1)
   }
   const env = { ...process.env }
@@ -191,10 +198,11 @@ async function tailWindows(path: string, lines: number, follow: boolean): Promis
 /** Just `cq`, at a terminal: the few things people do after setup, by number, so no command has to be remembered. */
 async function menu(): Promise<void> {
   console.log(`${BRAND.name} ${VERSION}\n`)
-  const news = updateNotice(selfCommand(), VERSION)
+  const news = updateNotice(updateLine(), VERSION)
   // Yellow, where the terminal does colors.
   if (news) console.log(`${process.stdout.isTTY && !process.env.NO_COLOR ? `\x1b[33m${news}\x1b[0m` : news}\n`)
   const items: [string, () => Promise<void> | void][] = [
+    ['Open it in your browser: tasks, settings and everyday commands', () => web()],
     ['Check that everything works', () => doctor()],
     [
       'Choose the folder Claude works in',
@@ -206,10 +214,12 @@ async function menu(): Promise<void> {
       },
     ],
     ['Keep working with the lid closed', async () => void (await awakeCommand(['lid', 'on']))],
-    ['Connect my Telegram bot again', () => telegramStep()],
+    ['Connect my Telegram bot again', async () => void (await telegramStep())],
     ['Update to the newest version', () => update()],
     ['Restart it', () => console.log(restartAgent() ? `Restarted ${BRAND.name}.` : `Couldn't restart: ${BRAND.name} isn't installed. Run cq setup.`)],
     ['Show what it has been doing', () => logs(false)],
+    ['Start over with a clean setup', () => reset()],
+    ['Remove it from this computer', () => uninstallAll()],
     ['Every command (for the curious)', () => console.log(CLI_HELP)],
   ]
   items.forEach(([label], i) => console.log(`  ${i + 1}) ${label}`))
@@ -246,7 +256,9 @@ async function main(): Promise<void> {
       return
     }
     case 'uninstall':
-      return uninstall()
+      return rest.includes('--all') ? uninstallAll() : uninstall()
+    case 'reset':
+      return reset()
     case 'restart':
       console.log(restartAgent() ? `Restarted ${BRAND.name}.` : `Couldn't restart: ${BRAND.name} isn't installed. Run cq setup.`)
       return
@@ -287,6 +299,8 @@ async function main(): Promise<void> {
       )
       return
     }
+    case 'web':
+      return web()
     case 'doctor':
       return doctor()
     case 'report':

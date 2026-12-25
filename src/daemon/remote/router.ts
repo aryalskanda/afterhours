@@ -5,6 +5,7 @@
 import { appendFileSync, existsSync, mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { permissionRisk } from '@afterhours/protocol'
 import { within } from '../../shared/paths'
 import type {
   Digest,
@@ -31,6 +32,7 @@ import type {
   Role,
   Snapshot,
   TranscriptPage,
+  UpdateInfo,
 } from '@afterhours/protocol'
 import { codeRoots, COMMON_CODE_FOLDERS, expandHome, type Config } from '../../shared/config'
 import type { Effort, Job, JobSpec } from '../../shared/types'
@@ -55,11 +57,13 @@ import { findSessions } from '../sessions'
 import type { Store } from '../store'
 import type { git as gitModule } from '../system'
 import { transcriptPage } from '../transcript'
+import type { Updates } from '../updates'
+import type { Usage } from '../usage'
 import { setupLine } from '../../telegram/ui'
 import type { AuthStatus, SwitchState } from '../account'
 import type { DeviceRow, RemoteDb } from './db'
 import type { Feed } from './feed'
-import { approvalInfo, chatInfo, jobInfo, limitsInfo } from './wire'
+import { approvalInfo, chainInfo, chatInfo, jobInfo, limitsInfo } from './wire'
 
 /** What this machine can do beyond protocol 1's first version; apps hide what isn't listed. */
 export const FEATURES = [
@@ -105,6 +109,9 @@ export const FEATURES = [
   'digest',
   'playbooks',
   'chains',
+  'update',
+  // A chain reaction takes notes, files and longer words, and can leave some of the weekly limit.
+  'chains.steer',
 ]
 
 type Outcome = Omit<Result, 'type' | 'id'>
@@ -161,6 +168,7 @@ const NEEDS: Record<RequestType, Role> = {
   commands: 'viewer',
   health: 'viewer',
   restart: 'owner',
+  update: 'owner',
   claude: 'viewer',
   'claude.md': 'operator',
   'limits.history': 'viewer',
@@ -206,6 +214,7 @@ const CHANGES = new Set<RequestType>([
   'open',
   'upload',
   'restart',
+  'update',
   'claude.md',
   'pair.offer',
   'push.register',
@@ -250,6 +259,10 @@ export interface RouterDeps {
   openOffer: (role: Role) => { link: string; expires: number } | string
   /** Restarts the engine: its service starts it again. */
   restart: () => void
+  /** Newer versions: which one is out, and putting it in. */
+  updates?: Pick<Updates, 'info' | 'install' | 'setAuto'>
+  /** Asks what's used of the limits, for someone who's looking: the state that follows has it. */
+  usage?: Pick<Usage, 'refresh'>
   /** Quitting apps and sleeping the Mac; null on other systems. */
   mac?: PowerControl | null
   /** Switching the Claude account (owners only). */
@@ -272,6 +285,8 @@ export interface RouterDeps {
   }
   now: () => number
   log: (line: string) => void
+  /** This one answers the page on this computer (`cq web`), not the apps: see `roots`. */
+  here?: boolean
 }
 
 function realPath(path: string): string {
@@ -304,10 +319,10 @@ export function policyFor(config: Config, role: Role): Config['remote'] {
   return role === 'owner' ? { ...r, allowBypass: true, allowScreens: true, allowTyping: true, allowMac: true } : r
 }
 
-export function policyInfo(config: Config, role: Role = 'viewer'): PolicyInfo {
+export function policyInfo(config: Config, role: Role = 'viewer', roots = allowedRoots(config)): PolicyInfo {
   const r = policyFor(config, role)
   return {
-    allowedRoots: allowedRoots(config),
+    allowedRoots: roots,
     allowBypass: r.allowBypass,
     allowScreens: r.allowScreens,
     allowTyping: r.allowTyping,
@@ -361,7 +376,7 @@ function auditDetail(r: Request): string | null {
     case 'chain.answer':
       return `#${r.chain} ${r.answer}${r.n ? ` ${r.n}` : r.ideas ? ` ${r.ideas.join(', ')}` : ''}`
     case 'chain.direct':
-      return `#${r.chain}${r.focus ? ` ${r.focus}` : ''}`
+      return `#${r.chain}${r.focus ? ` ${r.focus}` : ''}${r.note !== undefined ? ' a note' : ''}`
     case 'chain.stop':
       return `#${r.chain}${r.now ? ' now' : ''}`
     case 'settings.chain':
@@ -382,6 +397,8 @@ function auditDetail(r: Request): string | null {
       return r.text.trim().split(/\s+/)[0] ?? null
     case 'mac':
       return r.pid !== undefined ? `${r.action} ${r.pid}${r.force ? ', forced' : ''}` : r.on !== undefined ? `${r.action} ${r.on ? 'on' : 'off'}` : r.action
+    case 'update':
+      return r.action === 'auto' ? `auto ${r.on ?? true ? 'on' : 'off'}` : r.action
     case 'branch':
       return `${r.action} #${r.job}`
     case 'upload':
@@ -406,6 +423,16 @@ export class Router {
 
   private home(): string {
     return this.d.home?.() ?? homedir()
+  }
+
+  /**
+   * The folders a request may reach, with their subfolders. At this computer that's your home and
+   * the project folders as well, wherever they are (D:\Code, say): what apps are limited to is a
+   * rule for apps.
+   */
+  private roots(config: Config): string[] {
+    const apps = allowedRoots(config)
+    return this.d.here ? [realPath(this.home()), ...apps, ...config.folders.roots.map(r => realPath(resolve(expandHome(r))))] : apps
   }
 
   async handle(session: HostSession, request: Request): Promise<void> {
@@ -435,8 +462,8 @@ export class Router {
       }
     }
     const result: Result = { type: 'result', id: request.id, ...outcome }
-    // Looking at the Mac changes nothing.
-    if (changes && !(request.type === 'mac' && request.action === 'status')) {
+    // Looking at the Mac, or at which version there is, changes nothing.
+    if (changes && !((request.type === 'mac' || request.type === 'update') && request.action === 'status')) {
       this.d.db.remember(session.device, request.id, result, this.d.now())
       this.d.db.audit({ at: this.d.now(), device: session.device, deviceName: name, action: request.type, detail: auditDetail(request), ok: outcome.ok })
     }
@@ -444,6 +471,7 @@ export class Router {
   }
 
   snapshot(role: Role): Snapshot {
+    void this.d.usage?.refresh(2 * 60_000)
     const config = this.d.config()
     const running = this.d.store.running()
     const active = running[0] ?? null
@@ -461,10 +489,12 @@ export class Router {
       approvals: this.d.store.pendingApprovals().map(a => {
         const p = (a.payload ?? {}) as { tool?: string; input?: unknown }
         const allowedBefore = a.kind === 'permission' && p.tool ? this.d.store.countAllowed(p.tool, permissionDetail(p.tool, p.input), permissionDetail) : undefined
-        return approvalInfo(a, { job: this.d.store.getJob(a.jobId), timeouts: config.timeouts, allowedBefore, screens: policyInfo(config, role).allowScreens })
+        const job = this.d.store.getJob(a.jobId)
+        const info = approvalInfo(a, { job, timeouts: config.timeouts, allowedBefore, screens: policyInfo(config, role).allowScreens })
+        return this.d.here && a.kind === 'permission' ? { ...info, risk: permissionRisk(info.tool, info.detail, job?.workDir ?? job?.projectDir ?? null) } : info
       }),
       limits: limitsInfo(this.d.runner.limits()),
-      policy: policyInfo(config, role),
+      policy: policyInfo(config, role, this.roots(config)),
       defaults: {
         plan: config.defaults.plan,
         review: config.defaults.review,
@@ -477,7 +507,8 @@ export class Router {
       },
       ...modelsForApps(config),
       digestAt: config.digest.at,
-      ...(this.d.chains ? { chains: this.d.chains.running(), chainSettings: config.chain } : {}),
+      ...(config.telegram.enabled ? { notify: config.notify } : {}),
+      ...(this.d.chains ? { chains: this.d.chains.running().map(chainInfo), chainSettings: config.chain } : {}),
       features: this.d.mac ? [...FEATURES, 'mac'] : FEATURES,
       ...(config.remote.relay ? { relay: config.remote.relay } : {}),
     }
@@ -486,8 +517,9 @@ export class Router {
   /** This machine's rules for tasks started remotely; a string says why not. */
   guard(spec: JobSpec, role: Role): string | null {
     const config = this.d.config()
-    const roots = allowedRoots(config)
+    const roots = this.roots(config)
     if (!isAllowed(spec.projectDir, roots)) {
+      if (this.d.here) return `${spec.projectDir} isn’t in one of your project folders. Add it in Settings first.`
       return `${spec.projectDir} is outside the folders this machine lets apps use (${roots.join(', ')}). On the machine: cq remote allow <folder>.`
     }
     if (spec.execMode === 'bypassPermissions' && !policyFor(config, role).allowBypass) {
@@ -500,7 +532,7 @@ export class Router {
     const { runner, store } = this.d
     const config = this.d.config()
     const policy = policyFor(config, session.role)
-    const roots = allowedRoots(config)
+    const roots = this.roots(config)
     const notRunning = (job: number | undefined) => job !== undefined && !store.running().some(j => j.id === job)
     switch (r.type) {
       case 'sync':
@@ -547,7 +579,7 @@ export class Router {
           if (approval.kind !== 'review' || r.decision !== 'allow' || r.mode === 'plan') return { ok: false, code: 'invalid', error: 'A mode goes with approving a plan.' }
           if (r.mode === 'bypassPermissions' && !policy.allowBypass) return { ok: false, code: 'policy', error: "This machine doesn't let apps skip permission prompts (cq remote bypass on)." }
         }
-        const text = runner.answer(approval.code, r.decision, r.text ?? null, { rule: r.rule, mode: r.mode })
+        const text = runner.answer(approval.code, r.decision, r.text ?? null, { rule: r.rule, mode: r.mode, here: this.d.here })
         const ok = store.getApproval(approval.code)?.status !== 'pending'
         if (ok) this.d.resolvedBy.set(approval.code, name)
         return ok ? { ok, text } : { ok, code: 'invalid', error: text }
@@ -697,14 +729,18 @@ export class Router {
       case 'chain.stop': {
         const chains = this.d.chains
         if (!chains) return { ok: false, code: 'invalid', error: 'This machine has no chain reactions.' }
+        const files = r.type === 'chain.start' || r.type === 'chain.direct' ? (r.attachments ?? []) : []
+        if (files.some(p => !isUpload(this.d.uploadsDir, p))) return { ok: false, code: 'invalid', error: 'An attachment is gone; add it again.' }
         if (r.type === 'chain.start') {
-          return chainOutcome(await chains.start({ folder: resolve(expandHome(r.folder)), kind: r.kind, focus: r.focus, direction: r.direction, source: name, allowed: spec => this.guard(spec, session.role) }))
+          return chainOutcome(
+            await chains.start({ folder: resolve(expandHome(r.folder)), kind: r.kind, focus: r.focus, direction: r.direction, attachments: files, source: name, allowed: spec => this.guard(spec, session.role) }),
+          )
         }
         // Any device that may stop a task may stop a chain; having it build more takes a folder apps may use.
         if (r.type === 'chain.stop') return chainOutcome(await chains.stop(r.chain, { now: r.now }))
         const folder = chains.get(r.chain)?.folder
         if (folder && !isAllowed(folder, roots)) return { ok: false, code: 'policy', error: 'That chain reaction works outside the folders this machine shares with apps.' }
-        return chainOutcome(r.type === 'chain.answer' ? await chains.answer(r.chain, { round: r.round, answer: r.answer, ideas: r.ideas, n: r.n }) : await chains.direct(r.chain, { focus: r.focus, direction: r.direction }))
+        return chainOutcome(r.type === 'chain.answer' ? await chains.answer(r.chain, { round: r.round, answer: r.answer, ideas: r.ideas, n: r.n }) : await chains.direct(r.chain, { focus: r.focus, direction: r.direction, note: r.note, unnote: r.unnote, attachments: files }))
       }
       case 'settings.chain': {
         const { type: _type, id: _id, ideas, features, ...rest } = r
@@ -849,6 +885,16 @@ export class Router {
         // After the answer is on its way. A non-zero exit, so launchd and systemd start it again.
         setTimeout(() => this.d.restart(), 500)
         return { ok: true, text: `Restarting Afterhours on ${this.d.machine().name}.` }
+      case 'update': {
+        const updates = this.d.updates
+        if (!updates) return { ok: false, code: 'unsupported', error: 'This machine can’t be updated from here.' }
+        if (r.action === 'status') return { ok: true, data: updates.info() satisfies UpdateInfo }
+        this.d.log(`${name} ${r.action === 'install' ? 'asked for the newest version' : `turned updating by itself ${r.on ?? true ? 'on' : 'off'}`}`)
+        const done = r.action === 'install' ? await updates.install() : updates.setAuto(r.on ?? true)
+        const info = updates.info() satisfies UpdateInfo
+        if (!done.ok) return { ok: false, code: info.byHand ? 'unsupported' : 'failed', error: done.text }
+        return { ok: true, text: done.text, data: info }
+      }
       case 'claude': {
         let folder: string | null = null
         if (r.folder) {
@@ -1163,7 +1209,7 @@ export class Router {
       const wire = (p: string | null) => (p === null ? null : p === THIS_PC ? ':pc' : p)
       info = { path: wire(dir)!, label: v.label, parent: wire(v.parent), canChoose: canChoose(dir, env) }
     }
-    return { ok: true, data: await this.rootsInfo(config, allowedRoots(config), list, info) }
+    return { ok: true, data: await this.rootsInfo(config, this.roots(config), list, info) }
   }
 
   /** An owner adds or removes a project folder: it's searched and browsed from then on, and a change is audited. */
@@ -1182,7 +1228,7 @@ export class Router {
       if (!isDir(path)) return { ok: false, code: 'not-found', error: 'That isn’t a folder.' }
       if (!canChoose(path, { home: realPath(this.home()) })) return { ok: false, code: 'policy', error: 'That is a whole disk: open a folder inside it.' }
       const covering = have.find(h => withinFolders(path, [h]))
-      if (covering) return { ok: true, text: `${basename(path)} is already covered by ${basename(covering)}.`, data: await this.rootsInfo(config, allowedRoots(config)) }
+      if (covering) return { ok: true, text: `${basename(path)} is already covered by ${basename(covering)}.`, data: await this.rootsInfo(config, this.roots(config)) }
       // Folders inside the new one are part of it now.
       next = [...configured.filter(c => !withinFolders(c.real, [path])).map(c => c.raw), path]
       text = `${basename(path)} is a project folder.`
@@ -1204,7 +1250,7 @@ export class Router {
     this.d.log(`${by} ${action === 'add' ? 'added' : action === 'set' ? 'chose' : 'removed'} the project folder ${path}`)
     this.d.folders.refreshIfStale()
     await this.d.folders.refresh()
-    return { ok: true, text, data: await this.rootsInfo(updated, allowedRoots(updated)) }
+    return { ok: true, text, data: await this.rootsInfo(updated, this.roots(updated)) }
   }
 
   /**
@@ -1264,8 +1310,12 @@ export class Router {
     if (o.session) {
       const chat = this.d.chats.get(o.session)
       if (!chat?.cwd) return { ok: false, code: 'not-found', error: 'That conversation is gone.' }
+      // Its branch was merged or thrown away, say: Claude Code goes on with a conversation only where it was.
+      if (!isDir(chat.cwd)) return { ok: false, code: 'not-found', error: 'That conversation can’t go on: the folder it was in is gone.' }
       sessionId = chat.sessionId
-      projectDir = chat.cwd
+      // On a task's own branch, that's a copy inside the project. A reply there is still the project's
+      // task: it runs on that branch by itself, and the branch is merged from there with all its work.
+      projectDir = this.d.store.worktrees().get(chat.cwd) ?? chat.cwd
     }
     if (!isDir(projectDir)) return { ok: false, code: 'not-found', error: `Folder not found: ${r.folder}` }
     const d = config.defaults
@@ -1317,7 +1367,7 @@ export class Router {
   private async writeToChat(sessionId: string, text: string, name: string, config: Config, role: Role): Promise<Outcome> {
     const chat = this.d.chats.get(sessionId)
     if (!chat?.cwd || !existsSync(chat.cwd)) return { ok: false, code: 'not-found', error: 'That conversation is gone.' }
-    if (!isAllowed(chat.cwd, allowedRoots(config))) return { ok: false, code: 'policy', error: 'That conversation is outside the folders this machine shares with apps.' }
+    if (!isAllowed(chat.cwd, this.roots(config))) return { ok: false, code: 'policy', error: 'That conversation is outside the folders this machine shares with apps.' }
     const title = `“${chat.title.slice(0, 60)}”`
     if (config.remote.allowTyping) {
       const typed = await this.d.runner.typeIfFree(chat.sessionId, text)

@@ -7,6 +7,9 @@
 import { cleanEnv } from '../shared/config'
 import type { TmuxDriver } from './tmux'
 
+/** Signs Claude Code in with a Claude account, in a terminal: a hidden one here, your own in `cq setup`. It ends by itself. */
+export const loginCommand = (claudePath: string): string[] => [claudePath, 'auth', 'login', '--claudeai']
+
 /** What `claude auth status --json` says. The email is only ever shown to the owner, never logged. */
 export interface AuthStatus {
   loggedIn: boolean
@@ -102,9 +105,14 @@ export class AccountSwitch {
     return this.state
   }
 
+  /** A switch is under way. */
+  get switching(): boolean {
+    return ['waiting', 'starting', 'link', 'checking'].includes(this.state.stage)
+  }
+
   /** Starts a switch (or says where the one going on is). */
   async start(): Promise<SwitchState> {
-    if (this.state.stage === 'waiting' || this.state.stage === 'starting' || this.state.stage === 'link' || this.state.stage === 'checking') return this.state
+    if (this.switching) return this.state
     const running = this.d.running()
     if (running.length > 0) {
       if (!this.d.paused()) {
@@ -206,7 +214,7 @@ export class AccountSwitch {
   private async signIn(): Promise<SwitchState> {
     await this.d.term.killWindow(WINDOW).catch(() => {})
     // BROWSER: nothing opens on this machine; the link goes to your phone instead.
-    await this.d.term.spawnWindow(WINDOW, this.d.cwd, { BROWSER: 'true' }, [this.d.claudePath, 'auth', 'login', '--claudeai'])
+    await this.d.term.spawnWindow(WINDOW, this.d.cwd, { BROWSER: 'true' }, loginCommand(this.d.claudePath))
     this.d.log('account: starting the sign-in')
     return this.set({ stage: 'starting' })
   }

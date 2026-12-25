@@ -6,7 +6,7 @@ import type { Notice } from '../src/daemon/notify'
 import type { Conversation, LiveSession } from '../src/daemon/sessions'
 import { Store } from '../src/daemon/store'
 import { SENT_WAIT_MS, SessionWatcher } from '../src/daemon/watch'
-import type { Job } from '../src/shared/types'
+import type { Job, LimitState } from '../src/shared/types'
 
 const LIMIT_TEXT = "You've hit your session limit · resets 4:55am (Asia/Katmandu)"
 const GRACE = 180_000
@@ -16,6 +16,7 @@ function setup(o: { auto?: boolean } = {}) {
   let enabled = true
   let auto = o.auto ?? false
   let live: LiveSession[] = []
+  let limits: LimitState = {}
   const chats = new Map<string, Conversation>()
   const queued = new Set<string>()
   const notices: Notice[] = []
@@ -29,7 +30,7 @@ function setup(o: { auto?: boolean } = {}) {
     conversation: s => chats.get(s.sessionId) ?? null,
     findConversation: id => chats.get(id) ?? null,
     queued: id => queued.has(id),
-    limits: () => ({}),
+    limits: () => limits,
     store,
     notify: n => notices.push(n),
     enabled: () => enabled,
@@ -74,6 +75,7 @@ function setup(o: { auto?: boolean } = {}) {
     now: () => now,
     advance: (ms: number) => (now += ms),
     disable: () => (enabled = false),
+    setLimits: (l: LimitState) => (limits = l),
     setAuto: (v: boolean) => (auto = v),
     setLive: (l: LiveSession[]) => (live = l),
     live: () => live,
@@ -225,6 +227,34 @@ describe('continuing them at the reset', () => {
     await again.h.watcher.check()
     expect(again.h.delivered).toEqual([])
     expect(again.h.store.getWatch('vscode-1')!.state).toBe('handed')
+  })
+
+  test('the limit is reset before its time: they wait no longer, once Claude Code has had its chance', async () => {
+    const { h, due } = await scheduled()
+    const stopAt = h.now() - 60_000
+    expect(h.watcher.waiting()).toEqual({ since: stopAt, until: due - GRACE, models: [], chats: 1 })
+    h.advance(10 * 60_000)
+    h.setLimits({ freedAt: h.now() })
+    expect(h.watcher.waiting()).toBeNull()
+    await h.watcher.check()
+    expect(h.delivered).toEqual([])
+    h.advance(30_000)
+    await h.watcher.check()
+    expect(h.delivered).toEqual([{ pid: 100, text: CONTINUE_INBOX }])
+    // One that stops after that waits for its own reset.
+    h.advance(60_000)
+    h.stopped('vscode-2', 0)
+    await h.watcher.check()
+    expect(h.watcher.waiting()).toMatchObject({ chats: 1 })
+    h.advance(60_000)
+    await h.watcher.check()
+    expect(h.delivered).toHaveLength(1)
+  })
+
+  test('nothing waits while they aren’t continued for you', async () => {
+    const { h } = await scheduled()
+    h.setAuto(false)
+    expect(h.watcher.waiting()).toBeNull()
   })
 
   test('auto-continue off: you only get the notice', async () => {

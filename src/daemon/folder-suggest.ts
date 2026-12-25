@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, posix, resolve, sep } from 'node:path'
 import { COMMON_CODE_FOLDERS, expandHome } from '../shared/config'
 import { isWsl } from '../platform/os'
-import { suggestRoots } from './folders'
+import { NOT_PROJECTS, suggestRoots } from './folders'
 import { listRecentConversations } from './sessions'
 
 export interface FolderSuggestion {
@@ -74,6 +74,12 @@ export function windowsHomes(mnt = '/mnt'): string[] {
   return homes
 }
 
+/** The project a chat is about: one in a worktree that Claude Code (or Afterhours) made is about the project around it. */
+function projectOf(cwd: string, home: string): string {
+  const below = inside(cwd, home) ? home.length : 0
+  return cwd.slice(0, below) + cwd.slice(below).replace(/[\\/]\.claude[\\/]worktrees[\\/].*$/, '')
+}
+
 export interface SuggestOptions {
   /** Folders already chosen: not suggested again. */
   have?: string[]
@@ -85,6 +91,7 @@ export interface SuggestOptions {
   max?: number
 }
 
+/** Best first: `cq setup` uses the first one without asking. */
 export function suggestProjectFolders(o: SuggestOptions = {}): FolderSuggestion[] {
   const home = o.home ?? homedir()
   const have = o.have ?? []
@@ -101,11 +108,14 @@ export function suggestProjectFolders(o: SuggestOptions = {}): FolderSuggestion[
   // 1. Where you've already used Claude Code.
   let cwds: string[] = []
   try {
-    cwds = listRecentConversations(0, 300, o.claudeDir).chats.flatMap(c => (c.cwd ? [c.cwd] : []))
+    cwds = listRecentConversations(0, 300, o.claudeDir).chats.flatMap(c => (c.cwd ? [projectOf(c.cwd, home)] : []))
   } catch {
     // No Claude Code history yet.
   }
-  for (const f of fromChats(cwds, home).sort((a, b) => b.projects - a.projects)) {
+  const chats = fromChats(cwds, home).sort((a, b) => b.projects - a.projects)
+  // A chat in ~/Downloads, on the desktop or in ~/.claude says little about where your projects are: those come last.
+  const aside = (f: { path: string; projects: number }) => f.projects === 1 && dirname(f.path) === home && (NOT_PROJECTS.has(basename(f.path)) || basename(f.path).startsWith('.'))
+  for (const f of chats.filter(f => !aside(f))) {
     add(f.path, f.projects > 1 ? `${plural(f.projects, 'project')} you've used Claude Code in` : "you've used Claude Code here")
   }
   // 2. Folders full of git projects, and the usual places.
@@ -119,6 +129,7 @@ export function suggestProjectFolders(o: SuggestOptions = {}): FolderSuggestion[
       for (const s of suggestRoots(have, h, [])) add(s.path, `${plural(s.repos, 'git project')}`)
     }
   }
+  for (const f of chats.filter(aside)) if (!out.some(x => inside(x.path, f.path))) add(f.path, "you've used Claude Code here")
   // Most projects first; keep it short.
   return out.slice(0, o.max ?? 6)
 }

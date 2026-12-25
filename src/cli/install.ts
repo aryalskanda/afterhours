@@ -1,21 +1,104 @@
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import type { UpdateInfo } from '@afterhours/protocol'
 import launcherSource from '../../bin/cq-launcher.c' with { type: 'text' }
-import { selfCommand, VERSION } from '../daemon/main'
+import { installRelease, LATEST, releaseAsset, replaceBinary, verifiedDownload } from '../daemon/release'
 import { homebrewLink, isNewer, latestRelease } from '../daemon/updates'
 import { BRAND, LEGACY } from '../shared/brand'
 import { CQ_HOME, ensureHome, findExecutable, LAUNCH_AGENT_LABEL, loadConfig, paths, writeFileAtomic } from '../shared/config'
-import { installHint, isMac, isWindows, isWsl } from '../platform/os'
+import { inContainer, installHint, isMac, isWindows, isWsl } from '../platform/os'
+import { noteAdded, startNote } from '../shared/added'
 import { samePath } from '../shared/paths'
+import { BUILT_FROM, selfCommand, VERSION } from '../shared/self'
 import { launchAgentsDir, launchDomain, service, type Service } from '../platform/service'
 import { migrateLegacy } from './migrate'
-import { installPackage, run } from './util'
+import { installPackage, run, shellQuote } from './util'
 
 /** macOS: the small launcher that holds Full Disk Access, so updates don't undo it. */
 export const launcherPath = join(paths.bin, 'cq-launcher')
 
 export { homebrewLink }
+
+/** How this cq got here, which decides how it's updated and removed. */
+export type InstallKind =
+  | { kind: 'release' }
+  /** `cq` is the link Homebrew keeps pointing at the current version. */
+  | { kind: 'homebrew'; cq: string }
+  /** Run or built from this checkout. */
+  | { kind: 'source'; dir: string }
+
+export function installKind(self = selfCommand(), builtFrom = BUILT_FROM): InstallKind {
+  const dir = self.length > 1 ? checkoutOf(self[1]!) : builtFrom
+  // Built from a checkout that's gone since: there's nothing left to build from, so it's as good as a release.
+  if (dir && existsSync(join(dir, 'src', 'cli', 'cq.ts'))) return { kind: 'source', dir }
+  const brew = homebrewLink(self[0]!)
+  return brew ? { kind: 'homebrew', cq: brew } : { kind: 'release' }
+}
+
+/** <checkout>/src/cli/cq.ts → <checkout> */
+function checkoutOf(entry: string): string {
+  return resolve(entry, '..', '..', '..')
+}
+
+/** The state folder, when it isn't the usual one in your home folder (CQ_HOME). */
+export const customHome: string | null = samePath(CQ_HOME, join(homedir(), BRAND.homeDir)) ? null : CQ_HOME
+
+/**
+ * What runs this cq from any terminal: `cq` once it's installed, until then what started it. With
+ * CQ_HOME set, that goes along: the terminal it's pasted into may not have it.
+ */
+export function cqCommand(self = selfCommand()): string {
+  const [program, entry] = self as [string, string?]
+  const cq = existsSync(paths.binary) || homebrewLink(program) ? 'cq' : entry ? `bun ${shellQuote(entry, isWindows)}` : `${isWindows ? '& ' : ''}${shellQuote(program, isWindows)}`
+  return withHome(cq)
+}
+
+/** The same by its full path, for a terminal that doesn't know `cq` yet, or no longer (`cq uninstall`). */
+export function cqByPath(kind = installKind()): string {
+  if (kind.kind === 'homebrew') return withHome(kind.cq)
+  if (!existsSync(paths.binary)) return cqCommand()
+  if (customHome) return withHome(`${isWindows ? '& ' : ''}${shellQuote(paths.binary, isWindows)}`)
+  return isWindows ? `& "$env:USERPROFILE\\${BRAND.homeDir}\\bin\\cq.exe"` : `~/${BRAND.homeDir}/bin/cq`
+}
+
+/** `command`, for the state folder this cq uses. */
+function withHome(command: string): string {
+  if (!customHome) return command
+  return isWindows ? `$env:CQ_HOME = ${shellQuote(customHome, true)}; ${command}` : `CQ_HOME=${shellQuote(customHome, false)} ${command}`
+}
+
+/** What you paste to update this install, whichever kind it is. */
+export function updateLine(kind = installKind()): string {
+  if (kind.kind !== 'source') return kind.kind === 'homebrew' ? `brew upgrade ${BRAND.formula}` : `${cqCommand()} update`
+  const install = withHome('bun src/cli/cq.ts install')
+  // Windows PowerShell has no &&.
+  return isWindows
+    ? `cd ${shellQuote(kind.dir, true)}; git pull; if ($?) { bun install; ${install} }`
+    : `cd ${shellQuote(kind.dir, false)} && git pull && bun install && ${install}`
+}
+
+/** What decides whether a release can replace itself: this program is the installed cq, and something starts that again when it ends. */
+function placed(): { installed: boolean; restarts: boolean; container: boolean } {
+  const real = (path: string) => (existsSync(path) ? realpathSync(path) : path)
+  const daemon = service()
+  return {
+    installed: samePath(real(selfCommand()[0]!), real(paths.binary)),
+    restarts: samePath(daemon.home() ?? '', CQ_HOME) && daemon.installed(),
+    container: inContainer(),
+  }
+}
+
+/** What to do at the computer to update this install, where it can't put a new version in itself; null where it can. */
+export function updateByHand(kind = installKind(), at = placed): UpdateInfo['byHand'] {
+  if (kind.kind === 'homebrew') return { say: 'It came with Homebrew. On the computer, run:', run: updateLine(kind) }
+  if (kind.kind === 'source') return { say: 'It was built from the code. On the computer, run:', run: updateLine(kind) }
+  const { installed, restarts, container } = at()
+  if (installed && restarts) return null
+  // The image's own: `cq update` would put another one beside it, which nothing starts.
+  if (container && !installed) return { say: 'It’s part of its container. Get the new image, then make the container again from it.', run: null }
+  return { say: 'Nothing starts it again by itself here. On the computer, run this, then start it again:', run: updateLine(kind) }
+}
 
 /** Moves a pre-rename install over (macOS only). False if it can't happen yet (a job is running). */
 export function migrateIfNeeded(): boolean {
@@ -42,9 +125,10 @@ export function buildLauncher(): { path: string; built: boolean } | null {
   if (existsSync(launcherPath) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === hash) {
     return { path: launcherPath, built: false }
   }
-  const clang = findExecutable('clang')
+  // Without Apple's tools there's a clang too, but it only opens their installer.
+  const clang = hasDevTools() ? findExecutable('clang') : null
   if (!clang) {
-    console.log(`No C compiler (install Xcode's command line tools to get one), so ${BRAND.name} runs without its launcher.`)
+    console.log(`No C compiler (it comes with Apple's command line tools), so ${BRAND.name} runs without its launcher.`)
     return null
   }
   const source = join(paths.bin, 'cq-launcher.c')
@@ -61,16 +145,6 @@ export function buildLauncher(): { path: string; built: boolean } | null {
   return { path: launcherPath, built: true }
 }
 
-/**
- * Moves `next` into place as the cq binary. Windows won't overwrite a program that's running (the
- * terminal host runs cq.exe), but it lets it be renamed: the old one goes aside, and the daemon
- * deletes it once nothing runs it any more.
- */
-export function replaceBinary(next: string, binary = paths.binary): void {
-  if (isWindows && existsSync(binary)) renameSync(binary, `${binary}.old-${Date.now()}`)
-  renameSync(next, binary)
-}
-
 /** Puts the cq binary at paths.binary: built from source, copied, or linked to Homebrew's. */
 function placeBinary(): void {
   const binary = paths.binary
@@ -80,7 +154,9 @@ function placeBinary(): void {
     console.log(`Building ${binary} from ${entry} …`)
     // Windows: built beside it, then swapped in (see replaceBinary); bun wants the .exe there too.
     const out = isWindows ? `${binary}.${process.pid}.new.exe` : binary
-    const build = Bun.spawnSync([self[0]!, 'build', entry, '--compile', '--outfile', out], { stdio: ['inherit', 'inherit', 'inherit'] })
+    // It remembers the checkout, so it can say how to update it (installKind).
+    const define = `AFTERHOURS_CHECKOUT=${JSON.stringify(checkoutOf(entry))}`
+    const build = Bun.spawnSync([self[0]!, 'build', entry, '--compile', '--define', define, '--outfile', out], { stdio: ['inherit', 'inherit', 'inherit'] })
     if (build.exitCode !== 0) process.exit(build.exitCode ?? 1)
     if (isWindows) replaceBinary(out)
   } else {
@@ -129,9 +205,12 @@ export function userPath(change: 'add' | 'remove', dir = paths.bin): void {
   }
 }
 
+/** What puts cq on your PATH on macOS and Linux. */
+export const cqLink = (home = homedir()) => join(home, '.local', 'bin', 'cq')
+
 function linkOntoPath(): void {
   if (isWindows) return userPath('add')
-  const link = join(homedir(), '.local', 'bin', 'cq')
+  const link = cqLink()
   mkdirSync(dirname(link), { recursive: true })
   try {
     const st = lstatSync(link)
@@ -161,7 +240,11 @@ export interface InstallResult {
 export async function install(): Promise<InstallResult | null> {
   if (!migrateIfNeeded()) return null
   ensureHome()
-  ensureTmux()
+  // The first time here: whatever is installed from now on is noted, for `cq uninstall --all`.
+  if (!existsSync(paths.db)) startNote()
+  // These can take minutes, so they come before the daemon is stopped.
+  await ensureDevTools()
+  await ensureTmux()
   const svc = service()
   // Stop a running daemon first: overwriting the binary under a live process can crash it.
   svc.stop()
@@ -175,15 +258,99 @@ export async function install(): Promise<InstallResult | null> {
 }
 
 /**
- * tmux runs every task, so it comes with the install (a machine set up another way, or updated
- * from a version that never needed it, gets it here). Says what to do if it can't be installed.
+ * tmux runs every task, so it comes with the install: the system's when it has one, else the one-file
+ * build from our release, in ~/.afterhours/bin, else the package manager's. Ours goes first because it
+ * takes no password and no Homebrew. `cq update` leaves it as it is, since running tasks live in it.
+ * Says what to do when none of them works.
  */
-export function ensureTmux(): boolean {
-  if (isWindows || findExecutable('tmux')) return true
-  console.log('tmux (it runs the tasks) is missing; installing it…')
-  const r = installPackage('tmux')
-  if (r.ok && findExecutable('tmux')) return true
-  console.log(`Couldn't install tmux${r.ran ? '' : ' (no package manager found)'}. Install it (${installHint('tmux')}), then run cq install again.`)
+export async function ensureTmux(
+  o: {
+    find?: () => string | null
+    /** Where our builds are, and where one goes. */
+    from?: string
+    to?: string
+    byPackage?: () => { ok: boolean; ran: boolean; by?: string }
+    say?: (line: string) => void
+    /** The command that comes back here. */
+    again?: string
+    note?: typeof noteAdded
+  } = {},
+): Promise<boolean> {
+  const { find = () => findExecutable('tmux'), from = LATEST, to = paths.tmux, byPackage = () => installPackage('tmux'), say = console.log, again = 'cq install', note = noteAdded } = o
+  if (isWindows || find()) return true
+  say('tmux, which runs the tasks, is missing; downloading it…')
+  const next = `${to}.${process.pid}.download`
+  try {
+    const name = releaseAsset().replace(/^cq-/, 'tmux-')
+    // `cq setup` can be the first thing that runs. Only yours, as ensureHome makes it.
+    mkdirSync(dirname(to), { recursive: true, mode: 0o700 })
+    writeFileSync(next, await verifiedDownload(`${from}/${name}`, `${from}/SHA256SUMS`), { mode: 0o755 })
+    const version = run([next, '-V'])
+    if (!version.ok) throw new Error(`it doesn't run here: ${version.out}`)
+    renameSync(next, to)
+    say(`Installed ${version.out} (${to}).`)
+    return true
+  } catch (err) {
+    rmSync(next, { force: true })
+    say(`That didn't work: ${(err instanceof Error ? err.message : String(err)).replace(/[.?!\s]+$/, '')}.`)
+  }
+  const r = byPackage()
+  if (r.ok && find()) {
+    note('tmux', r.by)
+    return true
+  }
+  say(`Couldn't install tmux${r.ran ? '' : ' (no package manager found)'}. Install it (${installHint('tmux')}), then run ${again} again.`)
+  return false
+}
+
+/**
+ * Whether Apple's command line tools are on this Mac: git, and the compiler the launcher is built with.
+ * /usr/bin has a git and a clang without them too, but all those do is open Apple's installer.
+ */
+export function hasDevTools(): boolean {
+  const dir = run(['xcode-select', '-p'])
+  return dir.ok && existsSync(join(dir.out, 'usr', 'bin', 'git'))
+}
+
+/** macOS: starts Apple's installer for those tools when they're missing, and waits for it (install.sh does the same). */
+export async function ensureDevTools(
+  o: { has?: () => boolean; complete?: () => boolean; start?: () => void; installerOpen?: () => boolean; sleep?: () => Promise<void>; tty?: boolean; say?: (line: string) => void; note?: typeof noteAdded } = {},
+): Promise<boolean> {
+  const {
+    // Another git will do: then only the launcher is missing, and it runs without that.
+    has = () => !isMac || hasDevTools() || findExecutable('git') !== '/usr/bin/git',
+    // The SDK is the last part to arrive, and nothing compiles without it.
+    complete = () => hasDevTools() && run(['xcrun', '--show-sdk-path']).ok,
+    start = () => void run(['xcode-select', '--install']),
+    installerOpen = () => run(['pgrep', '-f', '[I]nstall Command Line Developer Tools.app']).ok,
+    sleep = () => Bun.sleep(2000),
+    tty = process.stdin.isTTY === true,
+    say = console.log,
+    note = noteAdded,
+  } = o
+  if (has()) return true
+  // With nobody there to click Install, waiting would be for nothing.
+  if (!tty) {
+    say("Apple's command line tools (git and a compiler) aren't on this Mac. This gets them: xcode-select --install")
+    return false
+  }
+  start()
+  say("Apple's command line tools (git and a compiler) are missing. Apple has opened a window on this Mac's screen: click Install there, then Agree.")
+  say("It takes a few minutes. This goes on by itself when it's done.")
+  // Apple's window stays open until it's done. Half a minute without it: it was closed, or never came.
+  for (let gone = 0; gone < 15; gone = installerOpen() ? 0 : gone + 1) {
+    await sleep()
+    if (complete()) {
+      note('apple-tools')
+      return true
+    }
+  }
+  if (has()) return true
+  say(
+    existsSync('/Library/Developer/CommandLineTools/usr/bin/git')
+      ? "They're on this Mac, but it's set to use others, which aren't. Put that right with: sudo xcode-select --reset"
+      : `They didn't install, and Apple will ask again whenever a task uses git. To get them: xcode-select --install`,
+  )
   return false
 }
 
@@ -209,65 +376,55 @@ export function nextSteps(result: InstallResult): string {
   return `${intro}\nNext:\n${steps.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}`
 }
 
+/** Whether `cq` is the link `cq install` made: one of that name that leads somewhere else is yours. */
+export function isOurLink(link = cqLink(), binary = paths.binary): boolean {
+  try {
+    return lstatSync(link).isSymbolicLink() && readlinkSync(link) === binary
+  } catch {
+    return false // no link
+  }
+}
+
+/** Takes cq off your PATH again (linkOntoPath). */
+export function offPath(): void {
+  if (isWindows) userPath('remove')
+  else if (isOurLink()) rmSync(cqLink())
+}
+
 export function uninstall(): void {
   service().uninstall()
-  if (isWindows) {
-    userPath('remove')
-    console.log(`Stopped ${BRAND.name} and removed it from the startup apps and your Path. Your queue and settings stay in ${CQ_HOME}.`)
-    return
-  }
-  const link = join(homedir(), '.local', 'bin', 'cq')
-  try {
-    if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === paths.binary) rmSync(link)
-  } catch {
-    // no link
-  }
-  console.log(`Stopped ${BRAND.name} and removed it from what starts by itself. Your queue and settings stay in ${CQ_HOME}.`)
+  offPath()
+  console.log(`Stopped ${BRAND.name} and removed it from ${isWindows ? 'the startup apps and your Path' : 'what starts by itself'}. Your queue and settings stay in ${CQ_HOME}.`)
+  console.log(`To remove those too, with everything else it left on this computer: ${cqByPath()} uninstall --all`)
 }
 
-/** Updates a direct (non-Homebrew) install from the latest GitHub release. */
+/** `cq update`: puts the latest release in place of this one, or says what to do where that isn't how it's updated. */
 export async function update(): Promise<void> {
-  const self = selfCommand()
-  if (homebrewLink(self[0]!)) {
-    console.log(`Installed with Homebrew: run  brew upgrade ${BRAND.formula}`)
+  const kind = installKind()
+  if (kind.kind !== 'release') {
+    console.log(`${kind.kind === 'homebrew' ? 'Installed with Homebrew' : 'Built from the code'}. To update it, run:\n  ${updateLine(kind)}`)
     return
   }
-  if (self.length > 1) {
-    console.log('Running from source: pull the latest code, then run  bun src/cli/cq.ts install')
+  const byHand = updateByHand(kind)
+  if (byHand && !byHand.run) {
+    console.log(byHand.say)
     return
   }
-  const release = await latestRelease()
-  if (!isNewer(release.version, VERSION)) {
-    console.log(`Already on the latest version (${VERSION}).`)
-    return
+  try {
+    const release = await latestRelease()
+    if (!isNewer(release.version, VERSION)) {
+      console.log(`Already on the latest version (${VERSION}).`)
+      return
+    }
+    await installRelease(release)
+    console.log(`Updated to ${release.tag}. ${byHand ? `Start ${BRAND.name} again to use it.` : `${BRAND.name} restarts itself with it in a moment.`}`)
+  } catch (err) {
+    console.log(`Not updated, you still have ${VERSION}: ${err instanceof Error ? err.message : err}`)
+    process.exitCode = 1
   }
-  const asset = release.assets.find(a => a.name === releaseAsset())
-  if (!asset) throw new Error(`release ${release.tag} has no build for ${process.platform} ${process.arch}`)
-  const sums = release.assets.find(a => a.name === 'SHA256SUMS')
-  if (!sums) throw new Error(`release ${release.tag} has no SHA256SUMS to check the download against`)
-  const expected = checksumFor(await (await fetch(sums.browser_download_url)).text(), asset.name)
-  const bytes = new Uint8Array(await (await fetch(asset.browser_download_url)).arrayBuffer())
-  const actual = new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
-  if (!expected || actual !== expected) throw new Error(`the download of ${asset.name} doesn't match its checksum; nothing was changed`)
-  // Next to the binary, so the final rename stays on one volume and is atomic.
-  const tmp = `${paths.binary}.${process.pid}.download`
-  writeFileSync(tmp, bytes, { mode: 0o755 })
-  replaceBinary(tmp)
-  console.log(`Updated to ${release.tag}. ${BRAND.name} restarts itself with it in a moment.`)
 }
 
-/** The release file for this computer: cq-darwin-arm64, cq-linux-x64, cq-windows-x64.exe… */
-export function releaseAsset(platform: string = process.platform, arch: string = process.arch): string {
-  // One Windows build: Windows on Arm runs x64 programs as they are.
-  if (platform === 'win32') return 'cq-windows-x64.exe'
-  return `cq-${platform === 'darwin' ? 'darwin' : 'linux'}-${arch === 'arm64' ? 'arm64' : 'x64'}`
-}
-
-/** The SHA-256 a SHA256SUMS file (`sha256sum` format) lists for `name`. */
-export function checksumFor(sums: string, name: string): string | null {
-  for (const line of sums.split('\n')) {
-    const m = /^([0-9a-f]{64})\s+\*?(\S+)$/i.exec(line.trim())
-    if (m && m[2] === name) return m[1]!.toLowerCase()
-  }
-  return null
+/** What you paste to install it again: it gets whatever is missing, and leaves your queue and settings as they are. */
+export function installerLine(windows = isWindows): string {
+  return windows ? `irm ${LATEST}/install.ps1 | iex` : `curl -fsSL ${LATEST}/install.sh | sh`
 }

@@ -9,7 +9,7 @@ import type { PowerSystem, SleepSwitch } from '../platform/power'
 import type { Store } from './store'
 
 /** Stored, so the engine started again after a crash still turns sleep back on. */
-const KEY = 'awake.lid'
+export const LID_KEY = 'awake.lid'
 /** On battery below this, the Mac may sleep again: a closed laptop in a bag shouldn't run flat. */
 export const LOW_BATTERY_PCT = 20
 /** How often to look again after it didn't turn sleep off, or found the battery low. */
@@ -35,7 +35,7 @@ export class LidAwake {
   private failed = false
 
   constructor(private readonly d: AwakeDeps) {
-    this.holding = Boolean(d.store.kvGet<{ since: number } | null>(KEY))
+    this.holding = Boolean(d.store.kvGet<{ since: number } | null>(LID_KEY))
   }
 
   /** It turned sleep off, and turns it back on when the work is done. */
@@ -80,7 +80,7 @@ export class LidAwake {
       this.failed = false
       this.holding = true
       this.checkedAt = now
-      this.d.store.kvSet(KEY, { since: now })
+      this.d.store.kvSet(LID_KEY, { since: now })
       this.d.log('awake: sleep is off while tasks run, lid closed or not')
     } finally {
       this.busy = false
@@ -96,7 +96,7 @@ export class LidAwake {
       return
     }
     this.holding = false
-    this.d.store.kvSet(KEY, null)
+    this.d.store.kvSet(LID_KEY, null)
     this.d.log(`awake: sleep is on again (${why})`)
   }
 
@@ -105,7 +105,7 @@ export class LidAwake {
     if (!this.holding) return
     if (!this.d.sleep.setNow(false)) return
     this.holding = false
-    this.d.store.kvSet(KEY, null)
+    this.d.store.kvSet(LID_KEY, null)
   }
 
   private async low(): Promise<boolean> {
