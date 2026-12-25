@@ -11,7 +11,7 @@ import { claudeArgv, sessionName, sessionSettings, type ScriptPaths } from './la
 import { currentLimits, EARLY_GRACE_MS, fallbackModel, modelFamily, modelLimited, pickResetTime, resetsOnScreen, windowsFromStatusline, withoutUsed } from './limits'
 import { describeAnswers, permissionDetail, promptOf, type Notice, type Question, type TerminalPrompt } from './notify'
 import { addDirDialog, choosePlanOption, exitSelected, feedbackOption, matchOption, menuDialog, planDialog, themeDialog, trustDialog, type MenuOption, type PromptDialog } from './screens'
-import { whereLabel, type LiveSession } from './sessions'
+import { findSessions, type LiveSession, whereLabel } from './sessions'
 import type { Store } from './store'
 import { tail, type TmuxDriver } from './tmux'
 import { suggestionLabel, usableSuggestions } from './rules'
@@ -67,7 +67,7 @@ export interface RunnerDeps {
   /** Defaults to Bun.sleep; tests make waiting instant. */
   sleep?: (ms: number) => Promise<void>
   /** Opens a conversation in VS Code again, after a task took it from there. */
-  reopenInVsCode?: (sessionId: string) => void
+  reopenInVsCode?: (sessionId: string, folder: string) => void
   /** Tool calls as they happen, for apps watching the task. */
   activity?: (a: ToolActivity) => void
   /** Whether a folder is one the machine shares with apps (extra folders a rule may allow). */
@@ -1409,7 +1409,7 @@ export class Runner {
       this.d.log(`#${job.id}: not opening chat ${job.sessionId} in VS Code again (${Math.round(size / 1_048_576)} MB, too long to open by itself); open it there when you want it`)
       return
     }
-    this.d.reopenInVsCode?.(job.sessionId)
+    this.d.reopenInVsCode?.(job.sessionId, findSessions(job.sessionId)[0]?.cwd ?? job.workDir ?? job.projectDir)
   }
 
   /** Claude is at work again (or done waiting): the task isn't waiting on background commands now. */

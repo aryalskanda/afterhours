@@ -1,4 +1,4 @@
-// Things a desktop computer has and a server doesn't: sleep, Full Disk Access, VS Code windows.
+// Things a desktop computer has and a server doesn't: sleep, Full Disk Access.
 
 import type { Subprocess } from 'bun'
 import { closeSync, openSync } from 'node:fs'
@@ -80,50 +80,4 @@ export function hasFullDiskAccess(): boolean {
   } catch {
     return false
   }
-}
-
-/** Whether VS Code is running on this desktop (never started just to show a chat). */
-function vsCodeRunning(): boolean {
-  try {
-    if (isMac) return Bun.spawnSync(['pgrep', '-f', 'Visual Studio Code.app/Contents/MacOS/']).exitCode === 0
-    if (isWindows) {
-      const out = Bun.spawnSync(['tasklist', '/FI', 'IMAGENAME eq Code.exe', '/NH'], { stdout: 'pipe', stderr: 'ignore', windowsHide: true }).stdout.toString()
-      return /^Code\.exe\s/im.test(out)
-    }
-    return Bun.spawnSync(['pgrep', '-x', 'code']).exitCode === 0
-  } catch {
-    return false // no pgrep
-  }
-}
-
-/** How to open a vscode:// link here; `background`: without bringing VS Code to the front, where the system can. */
-function urlOpener(url: string, background: boolean): string[] | null {
-  if (isMac) return background ? ['open', '-g', url] : ['open', url]
-  // Windows hands a link to the app registered for it (VS Code registers vscode://).
-  if (isWindows) return ['rundll32.exe', 'url.dll,FileProtocolHandler', url]
-  return Bun.which('xdg-open') ? ['xdg-open', url] : null
-}
-
-/**
- * Opens a conversation in the VS Code that's running, so it shows what a task did with it. Does
- * nothing without a desktop (a server, VS Code connected over SSH) or without VS Code open.
- */
-/** Opens a conversation in VS Code on this machine's screen, starting VS Code if it isn't running. */
-export function openInVsCode(sessionId: string, log: (line: string) => void): boolean {
-  if (!hasDisplay()) return false
-  const url = `vscode://anthropic.claude-code/open?session=${encodeURIComponent(sessionId)}`
-  const opener = urlOpener(url, false)
-  if (!opener) return false
-  Bun.spawn(opener, { stdout: 'ignore', stderr: 'ignore' })
-  log(`opened chat ${sessionId} in VS Code, as an app asked`)
-  return true
-}
-
-export function reopenInVsCode(sessionId: string, log: (line: string) => void): void {
-  if (!hasDisplay() || !vsCodeRunning()) return
-  const url = `vscode://anthropic.claude-code/open?session=${encodeURIComponent(sessionId)}`
-  const opener = urlOpener(url, true)
-  if (!opener) return
-  Bun.spawn(opener, { stdout: 'ignore', stderr: 'ignore' })
-  log(`opened chat ${sessionId} in VS Code again`)
 }

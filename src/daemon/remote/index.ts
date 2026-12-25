@@ -53,7 +53,7 @@ export interface RemoteDeps {
   /** Reading tasks' changes: git trees, diffs and files. */
   git: RouterDeps['git']
   /** Opens a conversation in VS Code on this machine's screen. */
-  openInVsCode?: (sessionId: string) => boolean
+  openInVsCode?: (sessionId: string, folder: string) => boolean
   uploadsDir: string
   claudeDir: string
   claudeJson: string

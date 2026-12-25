@@ -51,7 +51,8 @@ import { AccountSwitch, authLogout, authStatus } from './account'
 import { CHECK_EVERY_MS as DISK_CHECK_MS, DiskWatch, freeBytes, isDiskFull } from './disk'
 import { startUpdateChecks, Updates } from './updates'
 import { git } from './system'
-import { hasFullDiskAccess, KeepAwake, openInVsCode, reopenInVsCode } from '../platform/desktop'
+import { hasFullDiskAccess, KeepAwake } from '../platform/desktop'
+import { openInVsCode, reopenInVsCode } from '../platform/vscode'
 import { powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
 import { reachable, wifiSystem } from '../platform/network'
 import { NetworkWatch } from './network'
@@ -151,8 +152,8 @@ export async function runDaemon(): Promise<void> {
       }
     },
     log,
-    // Only into a VS Code that's running on this desktop: never started just for this.
-    reopenInVsCode: sessionId => reopenInVsCode(sessionId, log),
+    // Only into a window that has the chat's folder open: none is opened just for this.
+    reopenInVsCode: (sessionId, folder) => void reopenInVsCode(sessionId, folder, log),
     activity: a => onActivity(a),
     // Folders an "allow" rule from an app may add: only ones the machine shares with apps.
     allowedDir: dir => isAllowed(dir, allowedRoots(config)),
@@ -362,7 +363,7 @@ export async function runDaemon(): Promise<void> {
     command: (text, guard, here) => runCommand(text, { ...commandContext(here ? 'cli' : 'remote'), guard }),
     version: VERSION,
     git,
-    openInVsCode: sessionId => openInVsCode(sessionId, log),
+    openInVsCode: (sessionId, folder) => openInVsCode(sessionId, folder, log),
     uploadsDir: paths.uploads,
     claudeDir: CLAUDE_DIR,
     claudeJson: CLAUDE_JSON,
