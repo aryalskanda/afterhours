@@ -926,12 +926,12 @@ export function noticeView(n: Notice, ctx: NoticeContext): View {
     }
     case 'done': {
       const took = n.job.startedAt ? ` in ${duration((n.job.finishedAt ?? ctx.now) - n.job.startedAt)}` : ''
-      const next = n.next ? `Next: #${n.next.id} · ${esc(ctx.label(n.next.projectDir))}` : 'Queue empty.'
+      const next = n.next ? `Next: #${n.next.id} · ${esc(ctx.label(n.next.projectDir))}` : n.queued ? '' : 'Queue empty.'
       const head = [
         `<b>#${n.job.id} done</b>${took} · ${esc(ctx.label(n.job.projectDir))}`,
         n.diff ? `<i>${esc(n.diff)}</i>` : '',
         n.job.branch ? `On branch <code>${esc(n.job.branch)}</code>${n.job.stackedOn !== null ? ` (on top of #${n.job.stackedOn}, so it has that work too)` : ''}` : '',
-        `<i>${next}</i>`,
+        next ? `<i>${next}</i>` : '',
       ]
         .filter(Boolean)
         .join('\n')
@@ -1438,8 +1438,6 @@ export interface StatusInfo {
   chains?: ChainInfo[]
   /** Every task running, oldest first, each with its last tool and when it ran. */
   running: { job: Job; lastTool: { tool: string; at: number } | null }[]
-  /** How many may run at once. */
-  parallel: number
   /** Requests waiting on you. */
   approvals: Approval[]
   queued: Job[]
@@ -1490,7 +1488,6 @@ export function statusView(s: StatusInfo, ctx: NoticeContext): View {
     if (waiting) lines.push(`<i>${waiting}</i>`)
     else if (lastTool) lines.push(`<i>Last step: ${esc(lastTool.tool)}, ${duration(ctx.now - lastTool.at)} ago</i>`)
   }
-  if (s.running.length > 0 && s.parallel > 1) lines.push(`<i>Up to ${s.parallel} tasks at once.</i>`)
   if (s.approvals.length > 0) {
     lines.push('', '<b>Waiting on you</b>')
     for (const ap of s.approvals) lines.push(`#${ap.jobId}: ${WAITING[ap.kind]}`)
@@ -1539,13 +1536,13 @@ export function statusView(s: StatusInfo, ctx: NoticeContext): View {
  * show under the numbers (Move up, Move down, Run next, Hold, Change, Remove), and stay with it as it
  * moves.
  */
-export function queueView(running: Job[], queued: Job[], ctx: UiContext, paused: boolean, selected: number | null = null): View {
+export function queueView(running: Job[], queued: Job[], ctx: UiContext, paused: boolean, selected: number | null = null, waits?: Map<number, { job: number }>): View {
   const lines: string[] = ['<b>Queue</b>']
   for (const active of running) lines.push(`Running: <b>#${active.id}</b> · ${esc(ctx.label(active.projectDir))} · “${esc(oneLine(taskTitle(active), 90))}”`)
   const shown = queued.slice(0, 20)
   shown.forEach((job, i) =>
     lines.push(
-      numbered(i + 1, `<b>#${job.id}</b>${job.onHold ? ' · <i>on hold</i>' : ''}${changing(job, ctx.now) ? ' · <i>being changed</i>' : ''} · ${esc(ctx.label(job.projectDir))} · ${esc(setupLine(job))}\n   “${esc(oneLine(taskTitle(job), 90))}”`),
+      numbered(i + 1, `<b>#${job.id}</b>${job.onHold ? ' · <i>on hold</i>' : ''}${changing(job, ctx.now) ? ' · <i>being changed</i>' : ''}${waits?.has(job.id) ? ` · <i>after #${waits.get(job.id)!.job}</i>` : ''} · ${esc(ctx.label(job.projectDir))} · ${esc(setupLine(job))}\n   “${esc(oneLine(taskTitle(job), 90))}”`),
     ),
   )
   if (queued.length > shown.length) lines.push(`<i>And ${queued.length - shown.length} more.</i>`)
@@ -1633,8 +1630,6 @@ export function settingsView(o: {
   models: string[]
   watch: boolean
   autoContinue: boolean
-  /** How many tasks may run at once. */
-  parallel: number
   update?: UpdateInfo
   now: number
 }): View {
@@ -1645,7 +1640,6 @@ export function settingsView(o: {
     html: [
       '<b>Settings</b>',
       `Notifications: <b>${esc(o.notify)}</b>, ${esc(notify)}.`,
-      `Tasks at once: <b>${o.parallel}</b>${o.parallel > 1 ? '. The next starts beside the running ones only in another folder, on its own branch, or when it only answers.' : '.'}`,
       `Other chats: <b>${o.watch ? 'watched' : 'not watched'}</b>${o.watch ? `. I tell you when one in VS Code or a terminal hits a usage limit${o.autoContinue ? ', and continue it at the reset' : ''}.` : '.'}`,
       `Folders: ${o.folders} under ${o.roots.map(r => esc(basename(r))).join(', ')} · ${built}.`,
       `Models: ${esc(modelFamilies(o.models).map(f => (f.versions.length > 1 ? `${f.label} ${f.versions.map(v => v.label).join(', ')}` : modelLabel(f.model))).join(' · '))} <i>(from Claude Code, so a new one shows up on its own; add more in ~/${BRAND.homeDir}/config.json)</i>`,
@@ -1654,7 +1648,6 @@ export function settingsView(o: {
     ].join('\n'),
     keyboard: [
       [n('all', 'All'), n('important', 'Important'), n('off', 'Off')],
-      [1, 2, 3].map(k => btn(chosen(o.parallel === k, `${k} at once`), `g:par:${k}`)),
       // Continuing a chat by itself follows from watching them: turning it on watches them too.
       [btn(`Watch chats: ${onOff(o.watch)}`, 'g:watch'), btn(`Auto-continue: ${onOff(o.watch && o.autoContinue)}`, 'g:auto')],
       [btn('Project folders', 'g:pf'), btn('Rescan folders', 'g:rescan')],
@@ -1878,7 +1871,7 @@ export function helpHtml(machine: string): string {
     `<b>${KEYS.tasks}</b>: finished tasks; open one to follow it up.`,
     `<b>${KEYS.chats}</b>: any Claude Code chat, VS Code ones too. Open one and tap Write here to type into it.`,
     `<b>${key}</b>: keep it awake (while tasks run, with the lid closed, or for a few hours) or put it to sleep.`,
-    `<b>${KEYS.settings}</b>: notifications, tasks at once, your other chats, updates.`,
+    `<b>${KEYS.settings}</b>: notifications, your other chats, updates.`,
     '',
     'Lists are numbered: every line is written out in full in the message, and the buttons are only the numbers. A ✓ marks what is chosen.',
     '<b>Screenshots.</b> Send them here with 📎 (Photo or File), one or several at once, before or after the prompt. They go on the task card you have open (or a new one; a caption becomes the prompt), up to 10, and Claude sees them. Inside a chat (Write here) they go into that chat.',

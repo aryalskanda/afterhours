@@ -6,10 +6,11 @@ import type { Approval, Job, LimitState } from '../../shared/types'
 import type { Chat } from '../chats'
 import { permissionDetail, promptOf, type Notice, type Question, type TerminalPrompt } from '../notify'
 import { suggestionLabel, type PermissionUpdate } from '../rules'
+import type { Wait } from '../runner'
 import type { Conversation } from '../sessions'
 
 /** `brief`: prompts cut to 500 characters, for the lists sent on every change. */
-export function jobInfo(job: Job, o: { brief?: boolean } = {}): JobInfo {
+export function jobInfo(job: Job, o: { brief?: boolean; waits?: Map<number, Wait> } = {}): JobInfo {
   return {
     id: job.id,
     status: job.status,
@@ -38,6 +39,7 @@ export function jobInfo(job: Job, o: { brief?: boolean } = {}): JobInfo {
     usage: job.usage,
     notBefore: job.notBefore,
     afterJob: job.afterJob,
+    ...(o.waits ? { waitsFor: o.waits.get(job.id)?.job ?? null } : {}),
     repeatDaily: job.repeatDaily,
     maxMinutes: job.maxMinutes,
     activeMs: job.activeMs,

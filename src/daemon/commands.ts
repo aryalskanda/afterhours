@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { within } from '../shared/paths'
 import { BRAND } from '../shared/brand'
 import { expandHome, type Config } from '../shared/config'
-import type { Approval, Effort, ExecMode, JobSpec, SessionPolicy } from '../shared/types'
+import type { Approval, Effort, ExecMode, Job, JobSpec, SessionPolicy } from '../shared/types'
 import type { ChainFocus, ChainKind } from '@afterhours/protocol'
 import type { Chains } from './chains'
 import type { Usage } from './usage'
@@ -251,7 +251,6 @@ pause · go · stop · skip · kill [#] (ends it now, and what it started) · rm
 chain myapp: <what to look for> (finds features, asks which to build, builds them one after another) · chain forever myapp ui: … (goes on until you stop it)
   chain · chain pick 1 3 · chain all · chain go · chain skip · chain more · chain stop [now]
   chain steer <words> (kept in mind for the next ideas, while it goes on)
-parallel [1-3] (how many tasks may run at once: another starts beside the running ones only in another folder, on its own branch, or when it only answers)
 hold <#> (keeps its place, doesn't start) · release <#> · clear (empties the queue)
 say <text> · keys <keys> (e.g. keys 1, keys Enter) · fork · take
 sleep (this computer, now) · sleep done (once the queue is) · sleep cancel
@@ -259,10 +258,17 @@ awake 2h (stays awake that long, tasks or not; 30m to 24h) · awake stop
 y <code> · n <code> [note] · a <code> <answer>
 projects · alias <name> <path> · trust <name|path> · default <options> · notify all|important|off`
 
-function ordinal(n: number): string {
-  const s = ['th', 'st', 'nd', 'rd']
-  const v = n % 100
-  return n + (s[(v - 20) % 10] ?? s[v] ?? s[0]!)
+/** When a queued task starts, in a few words: "starting now", "after #12, in the same project". */
+export function startsWhen(job: Job, runner: Runner, store: Store, now: number): string {
+  if (job.onHold) return 'on hold'
+  const wait = runner.waits().get(job.id)
+  if (wait) return `after #${wait.job}${wait.why === 'after' ? '' : `, in the same ${wait.why}`}`
+  if (runner.paused) return 'queue is paused, reply go to start'
+  if (job.notBefore && job.notBefore > now) return `starts at ${formatClock(job.notBefore, now)}`
+  const until = runner.limits().blockedUntil
+  if (until && until > now) return `starts after the limit resets at ${formatClock(until, now)}`
+  const beside = store.running().map(j => `#${j.id}`)
+  return beside.length > 0 ? `starting now, beside ${beside.length > 1 ? `${beside.slice(0, -1).join(', ')} and ` : ''}${beside.at(-1)}` : 'starting now'
 }
 
 function enqueue(text: string, ctx: CommandContext): string {
@@ -274,22 +280,7 @@ function enqueue(text: string, ctx: CommandContext): string {
   const job = ctx.runner.enqueue(spec)
   ctx.store.kvSet('lastProject', spec.projectDir)
   const config = ctx.config()
-  const ahead = ctx.store.queued().findIndex(j => j.id === job.id)
-  const running = ctx.store.running()
-  const active = running.at(-1) ?? null
-  const blockedUntil = ctx.runner.limits().blockedUntil
-  // Beside what's running, when it's allowed to and they can't get in each other's way.
-  const beside = running.length > 0 && running.length < ctx.runner.parallel && ahead === 0 && !ctx.runner.collision(job, running)
-  const when =
-    beside && !ctx.runner.paused && !(blockedUntil && blockedUntil > ctx.now())
-      ? `starting beside ${running.map(j => `#${j.id}`).join(' and ')}`
-      : ahead === 0 && !active
-      ? ctx.runner.paused
-        ? 'queue is paused, reply go to start'
-        : blockedUntil && blockedUntil > ctx.now()
-          ? `starts after the limit resets at ${formatClock(blockedUntil, ctx.now())}`
-          : 'starting now'
-      : `${ordinal(ahead + 1)} in line${active ? ` after #${active.id}` : ''}`
+  const when = startsWhen(job, ctx.runner, ctx.store, ctx.now())
   const policy = spec.sessionPolicy === 'continue' ? ' · continues the conversation' : ''
   const take = spec.takeover ? ' · takes it over where it is open' : ''
   return `Queued ${jobLine(job, config.aliases)}${policy}${take} (${when})\n“${oneLine(job.prompt, 120)}”`
@@ -438,7 +429,6 @@ async function status(ctx: CommandContext): Promise<string> {
     }
   }
   if (running.length === 0) lines.push(ctx.runner.paused ? '⏸ Paused.' : 'Idle.')
-  else if (ctx.runner.parallel > 1) lines.push(`Up to ${ctx.runner.parallel} tasks at once.`)
   lines.push(...limitsText(ctx))
   const waiting = ctx.store.queued().length
   lines.push(`Queue: ${waiting} waiting${ctx.runner.paused ? ' (paused)' : ''}`)
@@ -614,16 +604,6 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
       return showPlan(rest, ctx)
     case 'chain':
       return chain(rest, ctx)
-    case 'parallel': {
-      const config = ctx.config()
-      if (!rest) return `Up to ${ctx.runner.parallel} task${ctx.runner.parallel === 1 ? '' : 's'} at once. parallel 1, 2 or 3 changes it.`
-      const n = Number(rest)
-      if (!Number.isInteger(n) || n < 1 || n > 3) return 'Usage: parallel 1, 2 or 3.'
-      ctx.saveConfig({ ...config, parallel: n })
-      return n === 1
-        ? 'One task at a time. Whatever is running keeps going.'
-        : `Up to ${n} tasks at once. The next starts beside the running ones when it's in another folder, on its own branch, or only answers; otherwise it waits.`
-    }
     case 'pause':
       ctx.runner.setPaused(true)
       return 'Paused. The current job keeps going; nothing new starts until you reply go.'

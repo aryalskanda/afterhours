@@ -1661,7 +1661,6 @@ describe('more than one task at once', () => {
   /** Two tasks running side by side, in different folders. */
   async function both() {
     const h = await paired()
-    h.config().parallel = 2
     const a = h.runner.enqueue(spec(join(h.root, 'alpha'), 'Fix the parser'))
     const b = h.runner.enqueue(spec(join(h.root, 'beta'), 'Write the docs'))
     await h.runner.tick()
@@ -1675,7 +1674,6 @@ describe('more than one task at once', () => {
     const view = h.api.view(h.api.last().id)
     expect(view.html).toContain(`<b>#${a.id}</b>`)
     expect(view.html).toContain(`<b>#${b.id}</b>`)
-    expect(view.html).toContain('Up to 2 tasks at once.')
     const kills = view.keyboard.flat().map(x => x.text).filter(t => t.startsWith('Kill'))
     expect(kills).toEqual([`Kill #${a.id}`, `Kill #${b.id}`])
   })
@@ -1711,15 +1709,13 @@ describe('more than one task at once', () => {
     expect(h.store.getJob(a.id)!.status).toBe('cancelled')
   })
 
-  test('Settings: Tasks at once, 1 · 2 · 3, from the chat', async () => {
-    const h = await paired()
+  test('the queue says which task each one is after; Settings has no number to set', async () => {
+    const { h, a } = await both()
+    const c = h.runner.enqueue(spec(join(h.root, 'alpha'), 'Then the tests'))
+    await h.say('/queue')
+    expect(h.api.view(h.api.last().id).html).toContain(`<b>#${c.id}</b> · <i>after #${a.id}</i>`)
     await h.say('/settings')
-    const msg = h.api.last().id
-    expect(h.api.view(msg).html).toContain('Tasks at once: <b>1</b>')
-    await press(h, msg, '2 at once')
-    expect(h.config().parallel).toBe(2)
-    expect(h.api.view(msg).html).toContain('Tasks at once: <b>2</b>')
-    expect(labels(h, msg)).toContain('✓ 2 at once')
+    expect(h.api.view(h.api.last().id).html).not.toContain('at once')
   })
 
   test('a typed message goes to the task you picked', async () => {

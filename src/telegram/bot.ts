@@ -5,7 +5,7 @@ import { codeRoots, type Config } from '../shared/config'
 import { within as inside } from '../shared/paths'
 import { inChain, type Approval, type Effort, type Job, type JobSpec } from '../shared/types'
 import { continueSpec, type ChatSource } from '../daemon/chats'
-import { parseQueueText, runCommand, type CommandContext } from '../daemon/commands'
+import { parseQueueText, runCommand, startsWhen, type CommandContext } from '../daemon/commands'
 import { offeredModels } from '../daemon/models'
 import { listChildren, parentWithin, relativeToRoots, type FolderMap } from '../daemon/folders'
 import { browse, browseLabel, canChoose, startNear, THIS_PC, type BrowseEnv } from '../daemon/browse'
@@ -153,7 +153,7 @@ export const COMMANDS = [
   { command: 'chats', description: 'Your Claude Code chats, from any project' },
   { command: 'mac', description: 'Keep this computer awake, or put it to sleep' },
   { command: 'sleep', description: 'Put this computer to sleep' },
-  { command: 'settings', description: 'Notifications, tasks at once, other chats' },
+  { command: 'settings', description: 'Notifications, other chats, updates' },
   { command: 'account', description: 'The Claude account on this computer, and switching it' },
   { command: 'today', description: 'Today: done, failed, waiting on you, open PRs, usage left' },
   { command: 'chain', description: 'Claude finds features to add, you pick, it builds them' },
@@ -1471,20 +1471,10 @@ export class TelegramBridge {
   }
 
   private whenText(job: Job): string {
-    const now = this.o.now()
-    const ahead = this.o.store.queued().findIndex(j => j.id === job.id)
-    const running = this.o.store.running()
-    const active = running.at(-1)
-    if (ahead === 0 && running.length === 0) {
-      if (this.o.runner.paused) return 'The queue is paused: /resume to start it.'
-      const until = this.o.runner.limits().blockedUntil
-      if (until && until > now) return `Starts after the usage limit resets at ${formatClock(until, now)}.`
-      return 'Starting now.'
-    }
-    const others = ahead > 0 ? ` and ${ahead} more` : ''
-    // Beside what's running, when it may and they can't get in each other's way.
-    if (ahead === 0 && running.length < this.o.runner.parallel && !this.o.runner.collision(job, running) && !this.o.runner.paused) return `Starts beside ${running.map(j => `#${j.id}`).join(' and ')}.`
-    return active ? `Runs after #${running.map(j => j.id).join(' or #')}${others}.` : `${ahead} ahead of it.`
+    const when = startsWhen(job, this.o.runner, this.o.store, this.o.now())
+    if (when.startsWith('queue is paused')) return 'The queue is paused: /resume to start it.'
+    if (when.startsWith('after ')) return `Runs ${when}.`
+    return `${when[0]!.toUpperCase()}${when.slice(1)}.`
   }
 
   // --- lists and screens -----------------------------------------------------------------
@@ -1504,7 +1494,7 @@ export class TelegramBridge {
     const queued = this.o.store.queued()
     const kept = selected !== undefined ? selected : messageId !== undefined ? (this.queueMessages.get(messageId) ?? null) : null
     const sel = kept !== null && queued.some(j => j.id === kept) ? kept : null
-    const view = ui.queueView(this.o.store.running(), queued, this.uiContext(), this.o.runner.paused, sel)
+    const view = ui.queueView(this.o.store.running(), queued, this.uiContext(), this.o.runner.paused, sel, this.o.runner.waits())
     if (messageId) await this.edit(chat, messageId, view)
     else messageId = (await this.send(chat, view)).message_id
     this.queueMessages.set(messageId, sel)
@@ -1517,7 +1507,6 @@ export class TelegramBridge {
         const info = this.o.runner.runtimeInfo(job.id)
         return { job, lastTool: info?.lastTool ? { tool: info.lastTool, at: info.lastActivity } : null }
       }),
-      parallel: this.o.runner.parallel,
       approvals: this.o.store.pendingApprovals(),
       queued: this.o.store.queued(),
       paused: this.o.runner.paused,
@@ -1637,7 +1626,6 @@ export class TelegramBridge {
       models: offeredModels(config),
       watch: config.watchSessions,
       autoContinue: config.autoContinueChats,
-      parallel: this.o.runner.parallel,
       update: this.o.updates?.info(),
       now: this.o.now(),
     })
@@ -2650,13 +2638,6 @@ export class TelegramBridge {
         this.setPending({ kind: 'tasksearch' })
         await this.ask(chat, 'Type words from the prompt or the answer.', 'Words to find')
         return 'Waiting for the words.'
-      case 'par': {
-        const n = Number(parts[1])
-        if (!Number.isInteger(n) || n < 1 || n > 3) return
-        this.o.saveConfig({ ...this.o.config(), parallel: n })
-        if (at) await this.edit(chat, at, this.settingsView())
-        return n === 1 ? 'One task at a time.' : `Up to ${n} tasks at once.`
-      }
       case 'set':
         if (at) await this.edit(chat, at, this.settingsView())
         return

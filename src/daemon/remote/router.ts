@@ -99,7 +99,6 @@ export const FEATURES = [
   'effort.split',
   'folders.browse',
   'folders.roots',
-  'parallel',
   'folders.set',
   'settings.remote',
   'queue.edit.when',
@@ -127,7 +126,6 @@ const NEEDS: Record<RequestType, Role> = {
   folders: 'viewer',
   'folders.roots': 'viewer',
   'folders.roots.set': 'owner',
-  'settings.parallel': 'owner',
   'settings.remote': 'owner',
   'settings.digest': 'owner',
   digest: 'viewer',
@@ -195,7 +193,6 @@ const CHANGES = new Set<RequestType>([
   'chat.write',
   'chat.rename',
   'folders.roots.set',
-  'settings.parallel',
   'settings.remote',
   'settings.digest',
   'pr.merge',
@@ -364,8 +361,6 @@ function auditDetail(r: Request): string | null {
       return r.session.slice(0, 8)
     case 'folders.roots.set':
       return `${r.action} ${r.path}`
-    case 'settings.parallel':
-      return `${r.n} at once`
     case 'settings.digest':
       return r.at ?? 'off'
     case 'playbook.save':
@@ -477,6 +472,7 @@ export class Router {
     const config = this.d.config()
     const running = this.d.store.running()
     const active = running[0] ?? null
+    const waits = this.d.runner.waits()
     return {
       type: 'snapshot',
       seq: this.d.db.lastSeq(),
@@ -485,8 +481,7 @@ export class Router {
       paused: this.d.runner.paused,
       active: active ? jobInfo(active) : null,
       running: running.map(j => jobInfo(j)),
-      parallel: this.d.runner.parallel,
-      queued: this.d.store.queued().map(j => jobInfo(j, { brief: true })),
+      queued: this.d.store.queued().map(j => jobInfo(j, { brief: true, waits })),
       recent: this.d.store.recentFinished(10).map(j => jobInfo(j, { brief: true })),
       approvals: this.d.store.pendingApprovals().map(a => {
         const p = (a.payload ?? {}) as { tool?: string; input?: unknown }
@@ -546,6 +541,7 @@ export class Router {
       case 'jobs': {
         const running = store.running()
         const active = running[0] ?? null
+        const waits = this.d.runner.waits()
         const limit = r.recent ?? 20
         // Newest first by number, so `before` pages back with no gaps.
         const folder = r.folder ? resolve(expandHome(r.folder)) : undefined
@@ -556,7 +552,7 @@ export class Router {
           data: {
             active: active ? jobInfo(active) : null,
             running: running.map(j => jobInfo(j)),
-            queued: store.queued().map(j => jobInfo(j)),
+            queued: store.queued().map(j => jobInfo(j, { waits })),
             recent: found.slice(0, limit).map(j => jobInfo(j)),
             more: found.length > limit,
           },
@@ -766,11 +762,6 @@ export class Router {
         if (!this.d.digest) return { ok: false, code: 'invalid', error: 'This machine can’t merge pull requests.' }
         const merged = await this.d.digest.merge(r.url)
         return merged.ok ? { ok: true, text: merged.text } : { ok: false, code: 'failed', error: merged.text }
-      }
-      case 'settings.parallel': {
-        this.d.saveConfig({ ...config, parallel: r.n })
-        this.d.log(`${name} set ${r.n} task${r.n === 1 ? '' : 's'} at once`)
-        return { ok: true, text: r.n === 1 ? 'One task at a time.' : `Up to ${r.n} tasks at once, when they can’t get in each other’s way.`, data: { parallel: r.n } }
       }
       case 'settings.remote': {
         const remote = { ...config.remote }

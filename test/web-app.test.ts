@@ -222,6 +222,7 @@ describe('what runs', () => {
     expect(page.setupOf({ ...JOB, plan: false, mode: 'plan' })).toBe('Only answers · Opus, High')
     expect(page.waitsFor(JOB, NOW)).toBe('')
     expect(page.waitsFor({ ...JOB, onHold: true, afterJob: 4 }, NOW)).toBe('on hold · after #4')
+    expect(page.waitsFor({ ...JOB, waitsFor: 4 }, NOW)).toBe('after #4, in the same project')
     expect(page.waitsFor({ ...JOB, repeatDaily: 545, notBefore: NOW + HOUR }, NOW)).toBe('every day at 09:05')
     expect(page.waitsFor({ ...JOB, notBefore: NOW - HOUR }, NOW)).toBe('')
     expect(page.phaseOf(at({ status: 'held', holdReason: 'stopped by you' }))).toBe('paused: stopped by you')

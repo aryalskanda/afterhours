@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { samePath, within } from '../shared/paths'
+import { repoOf, samePath, within } from '../shared/paths'
 import { BRAND } from '../shared/brand'
 import type { Config } from '../shared/config'
 import { inChain, SCOUT, type Approval, type ExecMode, type Job, type JobSpec, type LaunchSpec, type LimitState, type LimitWindow } from '../shared/types'
@@ -293,6 +293,19 @@ const RELEASE_WAIT_MS = 10_000
 /** And how long to watch for one opening it again (an editor that restarts its Claude process). */
 const RELEASE_SETTLE_MS = 1500
 
+/** What a queued task waits for: `after` when it was told to follow that task. */
+export interface Wait {
+  job: number
+  why: 'after' | 'conversation' | 'project'
+}
+
+/** One project: the same folder, one inside the other, or two in one git repo. */
+function sameProject(a: string, b: string): boolean {
+  if (within(a, b) || within(b, a)) return true
+  const repo = repoOf(a)
+  return repo !== null && samePath(repo, repoOf(b) ?? '')
+}
+
 export class Runner {
   /** Only VS Code has the conversation open, and you've said to take it from there without asking. */
   private fromVsCode(holders: LiveSession[]): boolean {
@@ -330,12 +343,6 @@ export class Runner {
     return this.d.store.running().length > 0 || (!this.paused && this.d.store.queued().length > 0)
   }
 
-  /** How many tasks may run at once (1 to 3). */
-  get parallel(): number {
-    const n = Math.floor(this.d.config().parallel ?? 1)
-    return Number.isFinite(n) ? Math.min(3, Math.max(1, n)) : 1
-  }
-
   /**
    * The task a control means: the one named, else (where several run) the one that started last,
    * preferring one that `prefer` picks. Null when nothing is running.
@@ -347,38 +354,66 @@ export class Runner {
   }
 
   /**
-   * What a task would collide with: its conversation, and the folder it changes. Two tasks run
-   * side by side only when neither matches the other: never in one conversation, never changing
-   * one folder (or one inside the other). A task on its own branch changes only its worktree, and
-   * one that only answers changes nothing.
+   * What a task would collide with: its conversation, and the project it changes (none when it only
+   * answers). `own`: it works on a branch of its own, in a worktree.
    */
-  private footprint(job: Job): { session: string | null; dir: string | null; worktree: boolean } {
-    const running = job.status === 'running' || job.status === 'held'
+  private footprint(job: Job): { session: string | null; project: string | null; dir: string | null; own: boolean } {
     const session = job.sessionId ?? (job.sessionPolicy === 'continue' ? (this.d.store.getThread(job.projectDir)?.sessionId ?? null) : null)
-    if (job.execMode === 'plan' && !job.plan) return { session, dir: null, worktree: false }
-    if (running) {
-      const dir = job.workDir ?? job.launchSpec?.cwd ?? job.projectDir
-      return { session, dir, worktree: Boolean(job.workDir) }
+    if (job.execMode === 'plan' && !job.plan) return { session, project: null, dir: null, own: false }
+    if (job.status === 'running' || job.status === 'held') {
+      return { session, project: job.projectDir, dir: job.workDir ?? job.launchSpec?.cwd ?? job.projectDir, own: Boolean(job.workDir) }
     }
     // Queued: a new conversation in a git repo gets its own worktree; anything else works in place.
-    const own = job.isolate && !session && !job.workDir && existsSync(join(job.projectDir, '.git'))
-    return { session, dir: own ? null : (job.workDir ?? job.projectDir), worktree: Boolean(job.workDir) }
+    const fresh = job.isolate && !session && !job.workDir && existsSync(join(job.projectDir, '.git'))
+    return { session, project: job.projectDir, dir: fresh ? null : (job.workDir ?? job.projectDir), own: fresh || Boolean(job.workDir) }
   }
 
-  /** What stops `job` starting beside `running`: the task it collides with, and how; null when nothing does. */
-  collision(job: Job, running: Job[]): { job: number; why: 'conversation' | 'folder' } | null {
+  /**
+   * Which of `others` keeps `job` waiting; null when it can run beside them all. Projects run side
+   * by side, and one project's tasks run one after another, each building on the last. A task that
+   * only answers changes nothing, so only its own conversation keeps it. With `stack` off, tasks on
+   * branches of their own don't build on each other, so they needn't wait either.
+   */
+  collision(job: Job, others: Job[]): { job: number; why: 'conversation' | 'project' } | null {
     const mine = this.footprint(job)
-    for (const other of running) {
+    const stack = this.d.config().stack
+    for (const other of others) {
       const theirs = this.footprint(other)
       if (mine.session && mine.session === theirs.session) return { job: other.id, why: 'conversation' }
-      const a = mine.dir
-      const b = theirs.dir
-      if (!a || !b) continue
-      // A worktree is a checkout of its own (it sits inside its project's folder): only the same one collides.
-      const nested = !mine.worktree && !theirs.worktree && (within(b, a) || within(a, b))
-      if (samePath(a, b) || nested) return { job: other.id, why: 'folder' }
+      if (!mine.project || !theirs.project) continue
+      const sameDir = mine.dir !== null && theirs.dir !== null && samePath(mine.dir, theirs.dir)
+      const apart = !stack && (mine.own || theirs.own)
+      if (sameDir || (!apart && sameProject(mine.project, theirs.project))) return { job: other.id, why: 'project' }
     }
     return null
+  }
+
+  /** On hold, being changed, or scheduled for later: it keeps its place, and the next one may go first. */
+  private resting(job: Job, now: number): boolean {
+    return job.onHold || (job.editingUntil !== null && now < job.editingUntil) || (job.notBefore !== null && now < job.notBefore)
+  }
+
+  /**
+   * The queued tasks that wait for another task, and which: the one they were told to follow, else
+   * the last one before them in their project or conversation. The rest start as soon as they may
+   * (see startNext, which goes by the same rules).
+   */
+  waits(): Map<number, Wait> {
+    const now = this.d.now()
+    const waits = new Map<number, Wait>()
+    const line = this.d.store.running().reverse()
+    for (const job of this.d.store.queued()) {
+      const before = job.afterJob !== null ? this.d.store.getJob(job.afterJob) : null
+      if (before && (before.status === 'queued' || before.status === 'running' || before.status === 'held')) {
+        waits.set(job.id, { job: before.id, why: 'after' })
+        continue
+      }
+      if (this.resting(job, now)) continue
+      const hit = this.collision(job, line)
+      if (hit) waits.set(job.id, hit)
+      line.unshift(job)
+    }
+    return waits
   }
 
   /** The usage limits as they stand now: a window that has reset since the last reading is unknown. */
@@ -537,8 +572,8 @@ export class Runner {
         // One that ended while another was looked at is left alone.
         if (!this.ended(job.id)) await this.supervise(this.d.store.getJob(job.id) ?? job)
       }
-      // A slot that frees up this tick is filled on the next one; one that was free starts a task now.
-      if (running.length < this.parallel) await this.startNext()
+      // One start a tick. A project that frees up this tick has its next task started on a later one.
+      await this.startNext()
     } catch (err) {
       if (isDiskFull(err)) {
         // Every tick fails the same way until there's room: once a minute in the log is enough.
@@ -561,17 +596,12 @@ export class Runner {
     const blockedUntil = this.limits().blockedUntil
     if (blockedUntil && now < blockedUntil) return
     const running = this.d.store.running()
-    if (running.length >= this.parallel) return
     // The account's usage limit stops every task, so nothing new starts while one waits on it.
     if (running.some(j => j.phase === 'limited')) return
+    /** What a later task may not overtake or run beside: what runs, and those already waiting their turn. */
+    const line = [...running]
     for (const job of this.d.store.queued()) {
-      // On hold, or scheduled for later: it keeps its place, and the next one may go first.
-      if (job.onHold) continue
-      // Being changed: it waits for Save (or Cancel), and the next one may go first.
-      if (job.editingUntil !== null && now < job.editingUntil) continue
-      // On its own branch where another task is at work: it waits, to build on that one's finished work.
-      if (job.isolate && this.d.config().stack && running.some(r => r.branch && samePath(r.projectDir, job.projectDir))) continue
-      if (job.notBefore && now < job.notBefore) continue
+      if (this.resting(job, now)) continue
       if (job.afterJob !== null) {
         const before = this.d.store.getJob(job.afterJob)
         if (before && (before.status === 'queued' || before.status === 'running' || before.status === 'held')) continue
@@ -583,8 +613,11 @@ export class Runner {
           continue
         }
       }
-      // Beside a running task only when they can't get in each other's way; it keeps its place otherwise.
-      if (running.length > 0 && this.collision(job, running)) continue
+      // Its project is busy: it keeps its place there, and other projects go ahead.
+      if (this.collision(job, line)) {
+        line.push(job)
+        continue
+      }
       await this.launch(job)
       return
     }
@@ -1469,8 +1502,10 @@ export class Runner {
     this.runtimes.delete(job.id)
     // Taken from VS Code: open it there again (unless more is queued for it), so VS Code is up to date.
     if (!job.sessionId || !this.d.store.pendingForSession(job.sessionId)) this.giveBackToVsCode(job)
-    const next = this.paused ? null : (this.d.store.queued()[0] ?? null)
-    this.d.notify({ type: 'done', job: done, diff, next })
+    const queued = this.d.store.queued()
+    const waits = this.waits()
+    const next = this.paused ? null : (queued.find(j => !waits.has(j.id) && !this.resting(j, now)) ?? null)
+    this.d.notify({ type: 'done', job: done, diff, next, queued: queued.length })
     this.scheduleRepeat(done)
   }
 

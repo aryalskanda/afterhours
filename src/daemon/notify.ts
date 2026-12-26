@@ -65,7 +65,7 @@ export type Notice =
   | { type: 'resumed'; job: Job; how: 'claude' | 'afterhours' | 'you' }
   /** Its model (`from`, a family such as "fable") hit its own limit, so it carries on with `to`. */
   | { type: 'model_switched'; job: Job; from: string; to: string; until: number | null }
-  | { type: 'done'; job: Job; diff: string | null; next: Job | null }
+  | { type: 'done'; job: Job; diff: string | null; /** What starts now. */ next: Job | null; /** How many are in the queue. */ queued?: number }
   | { type: 'held'; job: Job; reason: string; screen?: string }
   | { type: 'failed'; job: Job; reason: string; screen?: string }
   /**
@@ -272,7 +272,7 @@ export function formatNotice(n: Notice, aliases: Record<string, string>, now: nu
       const diff = n.diff ? `\n${n.diff}` : ''
       const branch = n.job.branch ? `\n🌿 On branch ${n.job.branch} (git merge ${n.job.branch})` : ''
       const last = n.job.lastMessage ? `\n${excerpt(n.job.lastMessage, 500)}` : ''
-      const next = n.next ? `\nNext: ${jobLine(n.next, aliases)}` : '\nQueue empty.'
+      const next = n.next ? `\nNext: ${jobLine(n.next, aliases)}` : n.queued ? '' : '\nQueue empty.'
       return `✅ #${n.job.id} done${took} · ${projectLabel(n.job.projectDir, aliases)}${diff}${branch}${last}${next}`
     }
     case 'held':

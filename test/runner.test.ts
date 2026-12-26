@@ -535,7 +535,6 @@ describe('own branch (worktree) isolation', () => {
 
   test('two at once: a second task on its own branch in the same project waits for the first; another project goes ahead', async () => {
     const h = setup({}, { gitRepo: true })
-    h.config().parallel = 2
     const a = h.runner.enqueue(h.spec({ plan: false, isolate: true, prompt: 'One', sessionPolicy: 'new' }))
     const b = h.runner.enqueue(h.spec({ plan: false, isolate: true, prompt: 'Two', sessionPolicy: 'new' }))
     const other = mkdtempSync(join(tmpdir(), 'cq-other-'))
@@ -2042,11 +2041,10 @@ describe('keys', () => {
   })
 })
 
-describe('tasks at once', () => {
-  /** A harness allowing `n` tasks at once, with a second project folder next to the first. */
-  function two(n = 2, opts: { gitRepo?: boolean } = {}) {
+describe('projects side by side, one project in order', () => {
+  /** A harness with a second project folder next to the first. */
+  function two(opts: { gitRepo?: boolean } = {}) {
     const h = setup({}, opts)
-    h.config().parallel = n
     const other = mkdtempSync(join(tmpdir(), 'cq-run-b-'))
     return { h, other }
   }
@@ -2058,11 +2056,13 @@ describe('tasks at once', () => {
   }
   const statuses = (h: Harness, ...ids: number[]) => ids.map(id => h.store.getJob(id)!.status)
 
-  test('one at a time stays the default: a second waits for the first', async () => {
+  test('every project’s first task starts, however many there are; an old `parallel` in the config changes nothing', async () => {
     const h = setup()
-    const a = await start(h)
-    const b = await start(h, { projectDir: mkdtempSync(join(tmpdir(), 'cq-run-b-')) })
-    expect(statuses(h, a.id, b.id)).toEqual(['running', 'queued'])
+    Object.assign(h.config(), { parallel: 1 })
+    const jobs = [await start(h)]
+    for (let i = 0; i < 4; i++) jobs.push(await start(h, { projectDir: mkdtempSync(join(tmpdir(), 'cq-run-n-')) }))
+    expect(statuses(h, ...jobs.map(j => j.id))).toEqual(Array(5).fill('running'))
+    expect(h.runner.waits().size).toBe(0)
   })
 
   test('two folders run side by side, each with its own window, hooks and Stop', async () => {
@@ -2107,39 +2107,73 @@ describe('tasks at once', () => {
     expect(h.store.getJob(c.id)!.status).toBe('running')
   })
 
-  test('the same folder changing files in place waits; its own branch, or only answering, runs beside', async () => {
-    const { h } = two(3, { gitRepo: true })
+  test('one project runs in the order of its queue: in place or on its own branch, nothing overtakes; only answering runs beside', async () => {
+    const { h, other } = two({ gitRepo: true })
     mkdirSync(join(h.project, '.git'), { recursive: true })
-    const a = await start(h)
-    // The same folder, in place: waits (two tasks would write the same files).
-    const inPlace = await start(h, { isolate: false, sessionPolicy: 'new' })
-    expect(h.store.getJob(inPlace.id)!.status).toBe('queued')
-    expect(h.runner.collision(h.store.getJob(inPlace.id)!, [h.store.getJob(a.id)!])).toEqual({ job: a.id, why: 'folder' })
-    // On its own branch: beside it.
+    const a = await start(h, { isolate: true, sessionPolicy: 'new' })
+    expect(h.store.getJob(a.id)!.workDir).toContain('afterhours-')
     const branch = await start(h, { isolate: true, sessionPolicy: 'new' })
-    expect(h.store.getJob(branch.id)!.status).toBe('running')
-    expect(h.store.getJob(branch.id)!.workDir).toContain('afterhours-')
-    // Only answering: beside both.
-    const ask = await start(h, { plan: false, execMode: 'plan', sessionPolicy: 'new', prompt: 'what does it do?' })
-    expect(h.store.running().length).toBe(3)
-    expect(h.store.getJob(ask.id)!.status).toBe('running')
-    // The waiting one starts once the one it collides with is done.
+    const inPlace = await start(h, { isolate: false, sessionPolicy: 'new' })
+    expect(statuses(h, a.id, branch.id, inPlace.id)).toEqual(['running', 'queued', 'queued'])
+    // Each says which one it's after: the last before it in the project.
+    const elsewhere = h.runner.enqueue(h.spec({ plan: false, projectDir: other }))
+    expect([...h.runner.waits()]).toEqual([
+      [branch.id, { job: a.id, why: 'project' }],
+      [inPlace.id, { job: branch.id, why: 'project' }],
+    ])
+    const ask = h.runner.enqueue(h.spec({ plan: false, execMode: 'plan', sessionPolicy: 'new', prompt: 'what does it do?' }))
+    await h.runner.tick()
+    await h.runner.tick()
+    expect(statuses(h, elsewhere.id, ask.id, branch.id, inPlace.id)).toEqual(['running', 'running', 'queued', 'queued'])
+    // One leaves, the next one in line starts, and only that one.
     await h.runner.kill(a.id)
     await h.runner.tick()
-    expect(h.store.getJob(inPlace.id)!.status).toBe('running')
-    // Three at once is the most: a fourth waits for a slot.
-    const fourth = await start(h, { projectDir: mkdtempSync(join(tmpdir(), 'cq-run-c-')) })
-    expect(h.store.getJob(fourth.id)!.status).toBe('queued')
+    await h.runner.tick()
+    expect(statuses(h, branch.id, inPlace.id)).toEqual(['running', 'queued'])
   })
 
-  test('a folder inside another counts as the same place; siblings do not', () => {
+  test('with stacking off, tasks on branches of their own run side by side in one project; in place still waits', async () => {
+    const { h } = two({ gitRepo: true })
+    h.setConfig({ stack: false })
+    mkdirSync(join(h.project, '.git'), { recursive: true })
+    const own = { isolate: true, sessionPolicy: 'new' as const }
+    const [a, b] = [await start(h, own), await start(h, own)]
+    const c = await start(h, { isolate: false, sessionPolicy: 'new' })
+    const d = await start(h, { isolate: false, sessionPolicy: 'new' })
+    expect(statuses(h, a.id, b.id, c.id, d.id)).toEqual(['running', 'running', 'running', 'queued'])
+  })
+
+  test('one project: a folder inside another, or two folders of one git repo; siblings are two', () => {
     const { h, other } = two()
-    const running = h.runner.enqueue(h.spec({ plan: false, projectDir: other }))
-    const asRunning = { ...running, status: 'running' as const, launchSpec: { cwd: other, argv: [] } }
-    const inside = h.runner.enqueue(h.spec({ plan: false, projectDir: join(other, 'web') }))
-    const sibling = h.runner.enqueue(h.spec({ plan: false, projectDir: `${other}-sibling` }))
-    expect(h.runner.collision(inside, [asRunning])).toEqual({ job: running.id, why: 'folder' })
+    const running = h.runner.enqueue(h.spec({ plan: false, projectDir: join(other, 'app') }))
+    const asRunning = { ...running, status: 'running' as const, launchSpec: { cwd: join(other, 'app'), argv: [] } }
+    const inside = h.runner.enqueue(h.spec({ plan: false, projectDir: join(other, 'app', 'web') }))
+    const sibling = h.runner.enqueue(h.spec({ plan: false, projectDir: join(other, 'desktop') }))
+    expect(h.runner.collision(inside, [asRunning])).toEqual({ job: running.id, why: 'project' })
     expect(h.runner.collision(sibling, [asRunning])).toBeNull()
+    mkdirSync(join(other, '.git'))
+    expect(h.runner.collision(sibling, [asRunning])).toEqual({ job: running.id, why: 'project' })
+  })
+
+  test('a task on hold or for later lets the next one in its project pass; a paused running one holds only its project', async () => {
+    const { h, other } = two()
+    const held = h.runner.enqueue(h.spec({ plan: false }))
+    h.store.updateJob(held.id, { onHold: true })
+    const later = h.runner.enqueue(h.spec({ plan: false, notBefore: Date.now() + 100 * 3_600_000 }))
+    const a = await start(h)
+    expect(statuses(h, held.id, later.id, a.id)).toEqual(['queued', 'queued', 'running'])
+    await h.runner.stop(a.id)
+    const [same, elsewhere] = [await start(h), await start(h, { projectDir: other })]
+    expect(statuses(h, a.id, same.id, elsewhere.id)).toEqual(['held', 'queued', 'running'])
+  })
+
+  test('told to follow a task in another project, it waits for that one, and its own project goes on', async () => {
+    const { h, other } = two()
+    const a = await start(h)
+    const follows = await start(h, { projectDir: other, afterJob: a.id })
+    expect(h.runner.waits().get(follows.id)).toEqual({ job: a.id, why: 'after' })
+    const passes = await start(h, { projectDir: other })
+    expect(statuses(h, a.id, follows.id, passes.id)).toEqual(['running', 'queued', 'running'])
   })
 
   test('never two tasks in one conversation', async () => {
@@ -2161,16 +2195,12 @@ describe('tasks at once', () => {
     expect(statuses(h, a.id, waits.id, passes.id)).toEqual(['running', 'queued', 'running'])
   })
 
-  test('a usage limit stops everything from starting, and the setting is kept between 1 and 3', async () => {
-    const { h, other } = two(2)
+  test('a usage limit stops everything from starting', async () => {
+    const { h, other } = two()
     const a = await start(h)
     h.store.updateJob(a.id, { phase: 'limited' })
     const b = await start(h, { projectDir: other })
     expect(h.store.getJob(b.id)!.status).toBe('queued')
-    h.config().parallel = 9
-    expect(h.runner.parallel).toBe(3)
-    h.config().parallel = 0
-    expect(h.runner.parallel).toBe(1)
   })
 
   test('a typed message goes into the running task that has that conversation', async () => {
@@ -2404,7 +2434,6 @@ describe('stalled', () => {
 describe('a playbook in the queue', () => {
   test('each step starts only after the one before has finished, even with tasks side by side', async () => {
     const h = setup()
-    h.setConfig({ parallel: 3 })
     const other = join(h.project, 'web')
     mkdirSync(other)
     const pb = new Playbooks({ store: h.store, runner: h.runner, now: h.now, log: () => {}, isolate: () => false })

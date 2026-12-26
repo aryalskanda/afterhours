@@ -58,13 +58,13 @@ export class Feed {
   state(): State {
     const running = this.d.store.running()
     const active = running[0] ?? null
+    const waits = this.d.runner.waits()
     return {
       type: 'state',
       paused: this.d.runner.paused,
       active: active ? jobInfo(active, { brief: true }) : null,
       running: running.map(j => jobInfo(j, { brief: true })),
-      parallel: this.d.runner.parallel,
-      queued: this.d.store.queued().map(j => jobInfo(j, { brief: true })),
+      queued: this.d.store.queued().map(j => jobInfo(j, { brief: true, waits })),
       limits: limitsInfo(this.d.runner.limits()),
       ...(this.d.config ? modelsForApps(this.d.config()) : {}),
       ...(this.d.config && this.d.chains ? { chains: this.d.chains.running().map(chainInfo), chainSettings: this.d.config().chain } : {}),

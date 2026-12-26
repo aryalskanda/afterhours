@@ -102,6 +102,11 @@ export const JobInfo = z.object({
   notBefore: z.number().nullable().optional(),
   /** Waits until that task has finished well. */
   afterJob: z.number().int().nullable().optional(),
+  /**
+   * Queued, and the task it waits for: the one it was told to follow, else the last one before it
+   * in its project. Null when it starts as soon as it may. Missing from older machines.
+   */
+  waitsFor: z.number().int().nullable().optional(),
   /** Queued again each day at this time (minutes after midnight, the machine's time). */
   repeatDaily: z.number().int().nullable().optional(),
   /** Stopped when it has worked this long. */
@@ -696,8 +701,6 @@ export const Request = z.discriminatedUnion('type', [
   withId({ type: z.literal('folders'), query: z.string().max(200), parent: z.string().max(4096).optional(), rescan: z.boolean().optional() }),
   /** The project folders (FolderRoots), and with `browse` (owners) the folders in that folder of your home. */
   withId({ type: z.literal('folders.roots'), browse: z.string().max(4096).optional() }),
-  /** Owners: how many tasks may run at once (1 to 3). */
-  withId({ type: z.literal('settings.parallel'), n: z.number().int().min(1).max(3) }),
   /** When the daily digest comes ("21:00", local time on the machine); null turns it off. */
   withId({ type: z.literal('settings.digest'), at: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable() }),
   /** A task's log: the engine's lines about it, and (with screens allowed) its terminal's last lines (data: TaskLog). */
@@ -901,11 +904,11 @@ export type Event = z.infer<typeof Event>
 export const State = z.object({
   type: z.literal('state'),
   paused: z.boolean(),
-  /** The oldest task running (the only one, where one runs at a time). */
+  /** The oldest task running. */
   active: JobInfo.nullable(),
-  /** Every task running (up to `parallel`), oldest first. Missing from older machines: `[active]`. */
+  /** Every task running, oldest first. Missing from older machines: `[active]`. */
   running: z.array(JobInfo).optional(),
-  /** How many tasks may run at once. */
+  /** Only from machines before 0.9.0, which ran this many tasks at once at most. */
   parallel: z.number().int().optional(),
   queued: z.array(JobInfo),
   limits: LimitsInfo,

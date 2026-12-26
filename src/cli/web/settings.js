@@ -1,4 +1,4 @@
-// The Settings part: what new tasks start with, how many run at once, where Claude may work, when the
+// The Settings part: what new tasks start with, where Claude may work, when the
 // computer stays awake, when chain reactions end by themselves, the Claude account, what Telegram and
 // the apps tell you, and new versions.
 
@@ -76,13 +76,7 @@ function setupPart() {
     settings.setup = null
     render()
   }
-  const atOnce = async n => {
-    s.parallel = Number(n)
-    await tell('settings.parallel', { n: Number(n) }, { said: '' })
-    refresh()
-  }
-  return part('setup', 'New tasks', null, h('div.group.rows', setupRows(d, set),
-    pick('Tasks at once', s.parallel ?? 1, [1, 2, 3].map(n => [n, String(n)]), atOnce, { hint: (s.parallel ?? 1) > 1 ? 'The next starts beside the others when it’s in another folder, on its own branch, or only answers.' : null })))
+  return part('setup', 'New tasks', null, h('div.group.rows', setupRows(d, set)))
 }
 
 function chainsPart() {

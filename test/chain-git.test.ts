@@ -42,7 +42,7 @@ const list = (...titles: string[]) => `IDEAS\n${titles.map((t, i) => `${i + 1}. 
 
 function setup(over: Partial<Config['chain']> = {}, project = repo()) {
   let now = 1_800_000_000_000
-  let config: Config = { ...DEFAULT_CONFIG, trustedDirs: [project], parallel: 2, chain: { ...DEFAULT_CONFIG.chain, ...over } }
+  let config: Config = { ...DEFAULT_CONFIG, trustedDirs: [project], chain: { ...DEFAULT_CONFIG.chain, ...over } }
   const store = new Store(':memory:')
   const tmux = new FakeTmux()
   const notices: Notice[] = []

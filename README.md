@@ -1,6 +1,6 @@
 # Afterhours
 
-**Line up Claude Code tasks from Telegram. They run one after another on your computer while you're away, wait out usage limits, and message you only when they need you.**
+**Line up Claude Code tasks from Telegram. They run on your computer, each project's one after another, while you're away, wait out usage limits, and message you only when they need you.**
 
 Afterhours is a free, open-source task queue for [Claude Code](https://claude.com/claude-code) on **macOS, Linux and Windows**, from a laptop to a server in the cloud. You send a prompt to your own Telegram bot and tap buttons to choose the folder, mode, model and effort. Afterhours then runs the real Claude Code CLI on that computer. It:
 
@@ -33,7 +33,7 @@ bot  #14 done in 48m · 6 files changed, 212 insertions(+)
 
 | | |
 | --- | --- |
-| **A queue across projects** | Each task has its own folder, mode, model and effort. Tasks run one at a time, in order. |
+| **A queue across projects** | Each task has its own folder, mode, model and effort. Projects run side by side, and each project's tasks one after another. |
 | **Unattended plans** | `plan` tasks plan first, then Afterhours approves the plan. `review` tasks send you the plan to approve or change. |
 | **Limit-aware** | No new task starts while a 5-hour or weekly limit is active. The running task continues after the reset, even if the computer slept through it, and within minutes when you get the limit back early with a [limit reset](#limit-resets). When only one model is at its own limit (say Fable's weekly limit), the task carries on with another model at once, and other tasks aren't held up. |
 | **Never stalls on you** | You get permission requests and questions on your phone. If you don't answer, the request is denied, or Claude uses its best judgment and lists its assumptions. |
@@ -198,7 +198,7 @@ The keys under the text box:
 - **Tasks**: finished tasks, with **Search**. A number opens one: follow up, new task in its folder, merge, pull request, discard.
 - **Chats**: your recent chats from every project, newest first. Open one to see your last prompt and Claude's last reply, then **Write here**: everything you type goes into that chat until you tap **Leave chat** (the first key, while you're in a chat). Photos, screenshots and files go in too, with their caption as the message; an album goes in as one message.
 - **Mac** (**PC** or **Computer** elsewhere): stay awake and sleep, [below](#stay-awake-and-sleep).
-- **Settings**: how much the bot messages you (all, important, or off), tasks at once, whether it watches your other chats for usage limits and continues them by itself, how [chain reactions](#chain-reactions) go about it, rescanning your folders, and [updating Afterhours](#updating-starting-over-and-uninstalling).
+- **Settings**: how much the bot messages you (all, important, or off), whether it watches your other chats for usage limits and continues them by itself, how [chain reactions](#chain-reactions) go about it, rescanning your folders, and [updating Afterhours](#updating-starting-over-and-uninstalling).
 
 **Messages from the bot come with buttons.** A list (folders, chats, a question's options) is numbered in the message, every line in full, and its buttons are only the numbers, so nothing is cut off:
 
@@ -238,7 +238,7 @@ At the computer, type `cq web`. A page opens in your browser that does what your
 
 - **Tasks**: what needs you comes first (permissions, questions, plans, menus in Claude's terminal), and the tab's title counts it. Under it you send a new task: the prompt, screenshots and files (paste them, drop them, or **Attach files**), the folder, and everything a task card in the bot has. Then what runs, with **Stop**, **Continue** and **Kill** (open one to see its screen, type into it and press keys); what waits, to reorder, hold, change or remove; and your usage limits, with a [limit reset](#limit-resets) you haven't used.
 - **Finished**: every task that's over, with search. Open one for Claude's answer, what it changed file by file, **Merge**, **Open a pull request**, **Discard** and a follow-up.
-- **Settings**: what new tasks start with, tasks at once, project folders, when an uncontrolled chain reaction ends, staying awake and sleep, your Claude account, and updating Afterhours.
+- **Settings**: what new tasks start with, project folders, when an uncontrolled chain reaction ends, staying awake and sleep, your Claude account, and updating Afterhours.
 - **Commands**: whether everything works, the command that fixes what doesn't, and every handy command to copy, for setting up and removing it too.
 
 When Afterhours isn't running, `cq web` still opens the last part, so it can help you get it going again.
@@ -349,12 +349,13 @@ Every evening (9 PM unless you change it) the bot sends one short message:
 
 ## Run tasks side by side
 
-By default one task runs at a time. To run two or three (Claude Code in two projects, say), set **Tasks at once**: `cq parallel 2` or **Settings** in the bot. The next task starts beside the running ones only when it can't get in their way:
+Tasks in different projects run at the same time. Tasks in one project run one after another, in the order of the queue, so each builds on the last. There's nothing to set, and no maximum:
 
-- **never in the same conversation**, and **never changing the same folder** (or one inside the other);
-- another folder, a task on **its own branch** (its own worktree), or a task that **only answers** runs beside anything.
+- **One project** is one git repository, or one folder with everything inside it.
+- **A task that depends on another project's** waits for it if you say so: **Starts → After a task** in the app, the bot or `cq web`. [Playbooks](#playbooks) keep their order across projects too.
+- **A task that only answers** changes no files, so it runs beside anything, except a task in its own conversation.
 
-A task that can't start yet keeps its place; a later one that can goes first. They share your usage limit: when one hits it, nothing new starts until the reset, and each running task continues then. With several running, **stop**, **kill**, **say**, **peek** and the bot's buttons name the task (`stop #14`, or its number in the list).
+A waiting task says which one it's after ("after #12"), and tasks in other projects pass it. They share your usage limit: when one hits it, nothing new starts until the reset, and each running task continues then. With several running, **stop**, **kill**, **say**, **peek** and the bot's buttons name the task (`stop #14`, or its number in the list).
 
 ## Stalled tasks
 
@@ -411,7 +412,7 @@ Nothing extra to install: Afterhours uses what each system already has.
    - starts the next task.
 6. **Problems.** A crash, an unexpected screen, or 20 minutes of silence pauses the queue and sends you the last lines of the screen.
 
-**Several tasks in one project don't conflict.** A new task on its own branch starts from the branch of the last finished task in that project that you haven't merged, sent as a pull request or thrown away, so each one builds on the one before. Their branches form one line: **Merge** or **Pull request** on the newest task (the button says **Merge #13–#15**) brings in all of them, one commit per task, with no conflicts, whether or not they depend on each other. Merging an earlier one alone works too. A task others build on can't be thrown away until they're settled. While one task works on its own branch in a project, the next one for that project waits for it, even with several tasks at once (other projects go ahead). `cq stack off` starts every task from your checkout instead.
+**Several tasks in one project don't conflict.** A new task on its own branch starts from the branch of the last finished task in that project that you haven't merged, sent as a pull request or thrown away, so each one builds on the one before. Their branches form one line: **Merge** or **Pull request** on the newest task (the button says **Merge #13–#15**) brings in all of them, one commit per task, with no conflicts, whether or not they depend on each other. Merging an earlier one alone works too. A task others build on can't be thrown away until they're settled. While one task works on its own branch in a project, the next one for that project waits for it (other projects go ahead). `cq stack off` starts every task from your checkout instead, and then tasks on branches of their own run side by side in one project too.
 
 Follow-ups continue in the same worktree and branch. Review a branch with `git log -p main..afterhours/14-…`. Merge it with `git merge`. When you're done with it, remove it with `git worktree remove .claude/worktrees/afterhours-14 && git branch -D afterhours/14-…`.
 
@@ -478,7 +479,6 @@ The words before the first colon count as options only if every one of them is a
 | `chain [forever] [ui\|features\|bugs\|speed] <project>: <what to look for>` · `chain` | Start a [chain reaction](#chain-reactions), once or (`forever`) until you stop it · where it stands |
 | `chain pick 1 3` · `chain all` · `chain more` · `chain go` · `chain skip` · `chain stop [now]` | Answer it: build those · all of them · other ideas · the next one · not the next one · stop after this feature, or now |
 | `chain steer <words>` | What it should keep in mind for its next ideas |
-| `parallel 1\|2\|3` | How many tasks may run at once ([more](#run-tasks-side-by-side)) |
 | `sleep` · `sleep done` · `sleep cancel` | Put the computer to sleep now · once the queue is done · never mind |
 | `awake 2h` · `awake stop` | Stay awake that long (30m to 24h), tasks or not · sleep as usual again |
 | `stop` · `kill [#]` · `rm <#>` · `top <#>` | Interrupt (pauses it) · end a task now, with what it started (`skip` too) · remove one · run one next |
