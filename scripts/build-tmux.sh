@@ -23,7 +23,9 @@ UTF8PROC_SHA=a393fbef160835fb315bc3e91ba8d86f7a73a7cec9e6198b6c60b848b498bfeb
 JEMALLOC_URL=https://github.com/jemalloc/jemalloc/releases/download/5.4.0/jemalloc-5.4.0.tar.bz2
 JEMALLOC_SHA=200776fac271093e7c2f21edd6d62657ecd2be578d9328633f2a86bfa6ef4f1d
 # Linux only: macOS has its own, and can't be linked against anything else for its system calls anyway.
-NCURSES_URL=https://invisible-mirror.net/archives/ncurses/ncurses-6.6.tar.gz
+# From GNU, not the maintainer's invisible-mirror.net: the same file, but that site answers GitHub's
+# runners with something else, so a release stopped at the checksum.
+NCURSES_URL=https://ftp.gnu.org/gnu/ncurses/ncurses-6.6.tar.gz
 NCURSES_SHA=355b4cbbed880b0381a04c46617b7656e362585d52e9cf84a67e2009b749ff11
 
 fail() {
