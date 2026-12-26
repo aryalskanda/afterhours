@@ -71,12 +71,12 @@ function timeOfDay(minutes) {
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
 }
 
-/** What a waiting task waits for besides its turn; empty when it's only that. */
+/** What a waiting task waits for; empty when it starts as soon as it may. */
 function waitsFor(job, now) {
   const later = job.notBefore && job.notBefore > now
   return [
     job.editing ? 'being changed' : job.onHold ? 'on hold' : '',
-    job.afterJob ? `after #${job.afterJob}` : '',
+    job.afterJob ? `after #${job.afterJob}` : job.waitsFor ? `after #${job.waitsFor}, in the same project` : '',
     typeof job.repeatDaily === 'number' ? `every day at ${timeOfDay(job.repeatDaily)}` : later ? `not before ${clock(job.notBefore, now)}` : '',
   ].filter(Boolean).join(' · ')
 }

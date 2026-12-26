@@ -116,11 +116,6 @@ export interface Config {
   digest: { at: string | null }
   /** What every chain reaction goes by (the bot's Settings, or an owner in an app). */
   chain: ChainSettings
-  /**
-   * How many tasks may run at once (1 to 3). Another starts beside the running ones only when it
-   * can't collide with them: another folder, its own branch, or a task that only answers.
-   */
-  parallel: number
   /** Hold a `caffeinate -i` assertion while jobs are pending. */
   keepAwake: boolean
   /** And on a Mac, with the lid closed too: sleep turned off while jobs are pending (cq awake lid on). */
@@ -214,7 +209,6 @@ export const DEFAULT_CONFIG: Config = {
   takeOverVsCode: true,
   digest: { at: '21:00' },
   chain: { wait: 10, build: 'plan', scout: 'plan', ideas: { model: null, effort: null }, features: { model: null, effort: null }, count: 0, keepWeekly: 0 },
-  parallel: 1,
   keepAwake: true,
   keepAwakeLidClosed: false,
   network: { reconnect: true, prefer: [] },

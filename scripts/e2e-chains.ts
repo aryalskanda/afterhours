@@ -73,7 +73,6 @@ const settings = (scout: 'plan' | 'auto') =>
     aliases: { tally, dice },
     folders: { roots: [join(root, 'projects')], maxDepth: 3 },
     defaults: { plan: false, review: false, execMode: 'auto', ...haiku },
-    parallel: 2,
     chain: { wait: 1, build: 'plan', scout, ideas: haiku, features: haiku, count: 2 },
     timeouts: { launchSec: 120, stuckSec: 600, limitGraceSec: 30, approvalSec: 60, questionSec: 60, reviewSec: 600, backgroundSec: 60 },
   })
