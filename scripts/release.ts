@@ -8,11 +8,12 @@
 //   2. a release/X.Y.Z branch that bumps `version` in package.json, in a scratch worktree (your own
 //      checkout and branch are left alone), and a pull request for it,
 //   3. waits for the required checks, then merges it,
-//   4. tags the merge commit vX.Y.Z and pushes the tag,
-//   5. watches the Release workflow, which builds macOS (arm64, x64), Linux (arm64, x64) and Windows
-//      from that one tag, and a tmux for each Mac and Linux system, and publishes them together with
-//      the checksums and the install scripts,
-//   6. checks the release has every file, and that "latest" (what the install commands download) is it.
+//   4. watches the Release workflow that the merge starts: a version on main with no tag yet is
+//      released, so it builds macOS (arm64, x64), Linux (arm64, x64) and Windows from the merge
+//      commit, and a tmux for each Mac and Linux system, tags the commit vX.Y.Z and publishes them
+//      together with the checksums and the install scripts,
+//   5. checks the release has every file, and that "latest" (what the install commands download) is it.
+// A version bump merged some other way is released just the same; this only does it and watches.
 // Anyone who installs after that gets this version, on any system; running installs are told by
 // their daemon within hours to run `cq update`.
 //
@@ -146,8 +147,8 @@ async function main(): Promise<void> {
     for (const line of [
       `make ${branch} from origin/main with package.json at ${version}, and open a pull request`,
       'wait for its required checks, then merge it',
-      `tag the merge commit ${tag} and push the tag`,
-      `watch the Release workflow, then check ${REQUIRED_ASSETS.length} files and that "latest" is ${tag}`,
+      `watch the Release workflow the merge starts, which tags the merge commit ${tag} and publishes it`,
+      `check ${REQUIRED_ASSETS.length} files and that "latest" is ${tag}`,
     ]) say(`- ${line}`)
     return
   }
@@ -181,32 +182,23 @@ async function main(): Promise<void> {
 
   step('Merging')
   const merged = sh(['gh', 'pr', 'merge', pr, '--merge', '--delete-branch'])
-  if (merged.code !== 0) stop(`The pull request could not be merged: ${merged.err}\nMerge it yourself (${pr}), then tag:  git tag ${tag} <merge commit> && git push origin ${tag}`)
-  say('Merged.')
+  if (merged.code !== 0) stop(`The pull request could not be merged: ${merged.err}\nMerge it yourself (${pr}): the merge releases ${tag}.`)
+  const commit = must(['gh', 'pr', 'view', pr, '--json', 'mergeCommit', '-q', '.mergeCommit.oid'])
+  say(`Merged as ${commit.slice(0, 7)}.`)
 
-  step(`Tagging ${tag}`)
-  must(['git', 'fetch', '--quiet', 'origin', 'main'])
-  const released = (JSON.parse(must(['git', 'show', 'origin/main:package.json'])) as { version: string }).version
-  if (released !== version) stop(`main says ${released} after the merge, not ${version}; nothing was tagged.`)
-  const commit = must(['git', 'rev-parse', 'origin/main'])
-  must(['git', 'tag', '-a', tag, commit, '-m', `Afterhours ${tag}`])
-  must(['git', 'push', '--quiet', 'origin', tag])
-  say(`${tag} is on ${commit.slice(0, 7)}.`)
-
-  step('The Release workflow (builds for every system and publishes)')
+  step(`The Release workflow (builds for every system, tags ${tag} and publishes)`)
   let runId = ''
   for (let i = 0; i < 24 && !runId; i++) {
-    runId = must(['gh', 'run', 'list', '--workflow', 'Release', '--branch', tag, '--limit', '1', '--json', 'databaseId', '-q', '.[0].databaseId // empty'])
+    runId = must(['gh', 'run', 'list', '--workflow', 'Release', '--commit', commit, '--event', 'push', '--limit', '1', '--json', 'databaseId', '-q', '.[0].databaseId // empty'])
     if (!runId) await Bun.sleep(5000)
   }
-  if (!runId) stop(`The Release workflow didn't start for ${tag}. Look at https://github.com/${repo}/actions`)
+  if (!runId) stop(`The Release workflow didn't start for ${commit.slice(0, 7)}. Look at https://github.com/${repo}/actions`)
   if (live(['gh', 'run', 'watch', runId, '--exit-status']) !== 0) {
     stop(
       `The Release workflow failed: https://github.com/${repo}/actions/runs/${runId}\n` +
-        `Nothing was published, and main and the tag ${tag} stay as they are.\n` +
+        `Nothing was published or tagged, and main stays at ${version}.\n` +
         `- A flaky step (a test that passed before): run it again with  gh run rerun ${runId} --failed\n` +
-        `- A real problem: fix it on main in a pull request, then move the tag to the fixed commit:\n` +
-        `    git fetch origin && git tag -f ${tag} origin/main && git push -f origin ${tag}`,
+        `- A real problem: fix it on main in a pull request. ${tag} has no tag yet, so that merge releases it.`,
     )
   }
 

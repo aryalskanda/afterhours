@@ -1,15 +1,27 @@
-# Push a tag that matches package.json (git tag v0.1.0 && git push origin v0.1.0) to publish a
-# release: after the type check and the tests, binaries for macOS (Apple Silicon, Intel), Linux
-# (arm64, x64) and Windows (x64) are built, attested, and attached to a GitHub release with their checksums,
+# A push to main whose package.json has a version with no tag yet publishes that version as a
+# release, tagged vX.Y.Z on that commit; a push to main that keeps the version publishes nothing. So
+# merging a version bump releases it, and `releases/latest` (what the install commands download) is
+# always the newest version on main. Pushing a tag that matches package.json (git tag v0.1.0 && git
+# push origin v0.1.0) publishes too, for a commit main has moved past.
+#
+# After the type check and the tests, binaries for macOS (Apple Silicon, Intel), Linux (arm64, x64)
+# and Windows (x64) are built, attested, and attached to a GitHub release with their checksums,
 # the install scripts (install.sh, install.ps1) and the Homebrew formula. So is a tmux for each Mac and
 # Linux system (tmux.yml), for computers without one, with NOTICE, which has the licenses of what's in
 # it. With a HOMEBREW_TAP_TOKEN secret (write access to <owner>/homebrew-tap), the tap is updated too.
-# Run `bun run compat` before you tag: it needs a Claude sign-in, so it isn't part of this workflow.
+# Run `bun run compat` before you bump the version: it needs a Claude sign-in, so it isn't part of
+# this workflow.
 name: Release
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
+
+# One release at a time: two quick merges never race for the same tag.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -18,13 +30,35 @@ permissions:
   attestations: write
 
 jobs:
+  # Which tag this run releases, if any: on main, package.json's version when it has no tag yet; for
+  # a pushed tag, that tag, once it matches package.json.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: pick
+        run: |
+          tag="v$(jq -r .version package.json)"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$tag" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME doesn't match package.json (${tag#v})."; exit 1; }
+          elif git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag is already released: nothing to publish."
+            exit 0
+          fi
+          echo "Releasing $tag."
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
   tmux:
+    needs: version
+    if: needs.version.outputs.tag != ''
     uses: ./.github/workflows/tmux.yml
   release:
-    needs: tmux
+    needs: [version, tmux]
     runs-on: macos-latest
     env:
       TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
@@ -33,10 +67,6 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
-      - name: Check the tag matches package.json
-        run: |
-          version="$(jq -r .version package.json)"
-          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME doesn't match package.json ($version)."; exit 1; }
       - uses: actions/download-artifact@v8
         with:
           pattern: tmux-*
@@ -69,7 +99,7 @@ jobs:
       - name: Fill in the Homebrew formula
         run: |
           sum() { awk -v f="$1" '$2 == f {print $1}' dist/SHA256SUMS; }
-          sed -e "s|{{repo}}|$GITHUB_REPOSITORY|g" -e "s|{{version}}|${GITHUB_REF_NAME#v}|g" \
+          sed -e "s|{{repo}}|$GITHUB_REPOSITORY|g" -e "s|{{version}}|${TAG#v}|g" \
               -e "s|{{sha256_darwin_arm64}}|$(sum cq-darwin-arm64)|g" -e "s|{{sha256_darwin_x64}}|$(sum cq-darwin-x64)|g" \
               -e "s|{{sha256_linux_arm64}}|$(sum cq-linux-arm64)|g" -e "s|{{sha256_linux_x64}}|$(sum cq-linux-x64)|g" \
               packaging/homebrew/afterhours.rb > dist/afterhours.rb
@@ -78,11 +108,13 @@ jobs:
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+        # On main this makes the tag, on the commit that was built. A tag pushed with the workflow's own
+        # token starts no workflow, so this run is the only one for it.
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/cq-darwin-arm64 dist/cq-darwin-x64 dist/cq-linux-arm64 dist/cq-linux-x64 dist/cq-windows-x64.exe \
+          gh release create "$TAG" dist/cq-darwin-arm64 dist/cq-darwin-x64 dist/cq-linux-arm64 dist/cq-linux-x64 dist/cq-windows-x64.exe \
             dist/tmux-darwin-arm64 dist/tmux-darwin-x64 dist/tmux-linux-arm64 dist/tmux-linux-x64 \
             dist/SHA256SUMS dist/install.sh dist/install.ps1 dist/afterhours.rb NOTICE \
-            --title "Afterhours $GITHUB_REF_NAME" --generate-notes --verify-tag
+            --title "Afterhours $TAG" --generate-notes --target "$GITHUB_SHA"
       - name: Update the Homebrew tap
         if: env.TAP_TOKEN != ''
         run: |
@@ -93,5 +125,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Formula/afterhours.rb
-          git commit -m "afterhours ${GITHUB_REF_NAME#v}"
+          git commit -m "afterhours ${TAG#v}"
           git push
