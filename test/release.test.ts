@@ -36,9 +36,21 @@ test('the workflow makes, checksums, attests and publishes every one of them', a
   expect(missingAssets(published)).toEqual([])
   expect(between('subject-path:', '- name')).toEqual(expect.arrayContaining(['dist/cq-*', 'dist/tmux-*']))
   // Every tmux has a build that makes it, in a workflow this one waits for.
-  expect(workflow).toMatch(/uses: \.\/\.github\/workflows\/tmux\.yml\n  release:\n    needs: tmux\n/)
+  expect(workflow).toMatch(/uses: \.\/\.github\/workflows\/tmux\.yml\n  release:\n    needs: \[version, tmux\]\n/)
   const targets = [...(await read('.github/workflows/tmux.yml')).matchAll(/target: ((?:darwin|linux)-\w+)/g)].map(m => `tmux-${m[1]}`)
   expect(targets).toEqual(REQUIRED_ASSETS.filter(a => a.startsWith('tmux-')))
+})
+
+test('a push to main releases a version that has no tag yet, and only that', async () => {
+  const workflow = await read('.github/workflows/release.yml')
+  expect(workflow).toMatch(/\n  push:\n    branches: \[main\]\n    tags: \['v\*'\]\n/)
+  // A version already tagged publishes nothing; the build and the release wait for that answer.
+  expect(workflow).toContain('git ls-remote --exit-code --tags origin "refs/tags/$tag"')
+  expect(workflow).toMatch(/  tmux:\n    needs: version\n    if: needs\.version\.outputs\.tag != ''\n/)
+  // The release makes the tag on the commit that was built, so nothing pushes one by hand.
+  expect(workflow).toContain('gh release create "$TAG"')
+  expect(workflow).toContain('--target "$GITHUB_SHA"')
+  expect(workflow).not.toContain('GITHUB_REF_NAME#v')
 })
 
 test('NOTICE credits everything that is linked into tmux', async () => {

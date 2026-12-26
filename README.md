@@ -571,12 +571,13 @@ bun src/cli/cq.ts daemon    # run in the foreground (Ctrl-C to stop; tasks keep 
 
 For an isolated instance, set `CQ_HOME=/tmp/ah-dev CQ_TMUX_SOCKET=ah-dev` and set a different `port` in that home's `config.json`.
 
-Releases: run `bun run compat`, then `bun run release` (`patch`, `minor`, `major` or an exact version; `--dry-run` shows the steps without doing them). It opens a pull request that bumps `version`, waits for its required checks, merges it, tags the merge commit and watches the workflow below, then checks that the release has all its files and that `releases/latest` (what the install commands download) is the new one. One tag builds every system, so macOS, Linux and Windows get the same version. By hand: bump `version` in `package.json`, merge it, and push a matching tag (`git tag v0.6.0 && git push origin v0.6.0`). The release workflow:
+Releases: run `bun run compat`, then `bun run release` (`patch`, `minor`, `major` or an exact version; `--dry-run` shows the steps without doing them). It opens a pull request that bumps `version`, waits for its required checks, merges it and watches the workflow below, then checks that the release has all its files and that `releases/latest` (what the install commands download) is the new one. By hand: bump `version` in `package.json` and merge it. Every push to `main` runs the release workflow, which releases `main` when its `version` has no tag yet, and does nothing when it has one. So `releases/latest` is always the newest version on `main`, and one release builds every system, so macOS, Linux and Windows get the same version. Pushing a tag that matches `package.json` (`git tag v0.6.0 && git push origin v0.6.0`) releases too. The release workflow:
 
-1. runs the type check and the tests;
-2. builds the macOS (Apple Silicon, Intel), Linux (arm64, x64) and Windows (x64) binaries, and a `tmux` that needs nothing else for each Mac and Linux one, with checksums and build attestations;
-3. publishes them with `install.sh`, `install.ps1`, a filled-in Homebrew formula (macOS and Linux) and `NOTICE`, which has the licenses of what's in that `tmux`;
-4. updates the tap when a `HOMEBREW_TAP_TOKEN` secret is set (write access to `<owner>/homebrew-tap`).
+1. on `main`, stops unless `version` is new; for a pushed tag, checks it matches `version`;
+2. runs the type check and the tests;
+3. builds the macOS (Apple Silicon, Intel), Linux (arm64, x64) and Windows (x64) binaries, and a `tmux` that needs nothing else for each Mac and Linux one, with checksums and build attestations;
+4. publishes them, tagged, with `install.sh`, `install.ps1`, a filled-in Homebrew formula (macOS and Linux) and `NOTICE`, which has the licenses of what's in that `tmux`;
+5. updates the tap when a `HOMEBREW_TAP_TOKEN` secret is set (write access to `<owner>/homebrew-tap`).
 
 The release doesn't run the compatibility check, because the check needs a Claude sign-in. It also runs every night in CI when the repository has an `ANTHROPIC_API_KEY` secret. Without one, that run is skipped.
 
