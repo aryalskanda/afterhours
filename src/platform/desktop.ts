@@ -7,42 +7,83 @@ import { join } from 'node:path'
 import { BRAND } from '../shared/brand'
 import { hasDisplay, isLinux, isMac, isWindows, isWsl } from './os'
 import { powershell } from './power'
+import { DesktopAwake } from './session-bus'
 
 /**
  * Keeps the computer from going to sleep while there's queued or running work, with the system's own
  * tools: a `caffeinate` assertion on macOS; a systemd-inhibit lock on Linux, which with `lid` holds
- * off the lid switch too; on Windows (natively or from WSL2), SetThreadExecutionState in a
- * powershell.exe that lives as long as this does. Each ends with the daemon, even if it crashes.
+ * off the lid switch too, and the desktop's own lock (session-bus.ts); on Windows (natively or from
+ * WSL2), SetThreadExecutionState in a powershell.exe that lives as long as this does. Each ends with
+ * the daemon, even if it crashes. One that ends by itself is started again.
  */
 export class KeepAwake {
   private proc: Subprocess | null = null
   private lid = false
+  private retryAt = 0
+
+  constructor(
+    private readonly o: {
+      log?: (line: string) => void
+      now?: () => number
+      command?: typeof keepAwakeCommand
+      desktop?: Pick<DesktopAwake, 'set'> | null
+    } = {},
+  ) {
+    this.desktop = o.desktop !== undefined ? o.desktop : isLinux && !isWsl() ? new DesktopAwake({ who: BRAND.name, why: WHY }) : null
+  }
+  private readonly desktop: Pick<DesktopAwake, 'set'> | null
 
   /** Holding the computer awake right now. */
   get holding(): boolean {
     return this.proc !== null
   }
 
+  /** It should be held awake, but the system wouldn't: tried, and trying again. */
+  get refused(): boolean {
+    return this.proc === null && this.retryAt > 0
+  }
+
+  /** The tool that holds it awake ended: refused (nobody is logged in, on Linux), or stopped by something. */
+  private ended(proc: Subprocess): void {
+    if (this.proc !== proc) return // let go of on purpose
+    this.proc = null
+    if (this.retryAt === 0) this.o.log?.(`awake: what keeps the computer awake ended by itself (exit code ${proc.exitCode}); trying again every ${RETRY_MS / 1000} seconds`)
+    this.retryAt = (this.o.now ?? Date.now)() + RETRY_MS
+  }
+
   set(on: boolean, o: { lid?: boolean } = {}): void {
     const lid = o.lid ?? false
     // The lid switch changed while holding: hold again, the new way.
-    if (on && this.proc && lid !== this.lid) this.set(false)
-    if (on && !this.proc) {
-      const argv = keepAwakeCommand(process.pid, { lid })
+    if (on && this.proc && lid !== this.lid) this.letGo()
+    this.desktop?.set(on)
+    if (!on) this.retryAt = 0
+    if (on && !this.proc && (this.o.now ?? Date.now)() >= this.retryAt) {
+      const argv = (this.o.command ?? keepAwakeCommand)(process.pid, { lid })
       try {
         // Windows: powershell.exe stops once its input closes, which is when this process ends.
         const windows = isWindows || isWsl()
-        if (argv) this.proc = Bun.spawn(argv, { stdin: windows ? 'pipe' : 'ignore', stdout: 'ignore', stderr: 'ignore', windowsHide: true })
+        if (argv) {
+          const proc = Bun.spawn(argv, { stdin: windows ? 'pipe' : 'ignore', stdout: 'ignore', stderr: 'ignore', windowsHide: true })
+          this.proc = proc
+          void proc.exited.then(() => this.ended(proc))
+        }
         this.lid = lid
       } catch {
         // Staying awake is a nicety; never worth failing over.
       }
-    } else if (!on && this.proc) {
-      this.proc.kill()
-      this.proc = null
-    }
+    } else if (!on) this.letGo()
+  }
+
+  private letGo(): void {
+    const proc = this.proc
+    this.proc = null
+    proc?.kill()
   }
 }
+
+const RETRY_MS = 30_000
+/** What the system shows as the reason it stays awake. */
+const WHY = 'Claude Code tasks are running, or it is set to stay reachable'
 
 /** Windows: system required (continuously) until stdin closes. ES_CONTINUOUS | ES_SYSTEM_REQUIRED. */
 const WINDOWS_AWAKE = `$s = Add-Type -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);' -Name P -Namespace W -PassThru; [void]$s::SetThreadExecutionState(0x80000001); while ($null -ne [Console]::In.ReadLine()) {}`
@@ -59,7 +100,7 @@ export function keepAwakeCommand(pid: number, o: { lid?: boolean } = {}): string
     inhibit,
     `--what=idle:sleep${o.lid ? ':handle-lid-switch' : ''}`,
     `--who=${BRAND.name}`,
-    '--why=Claude Code tasks are running',
+    `--why=${WHY}`,
     '--mode=block',
     'sh',
     '-c',

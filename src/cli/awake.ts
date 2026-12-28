@@ -1,5 +1,6 @@
 // `cq awake`: keeping the computer awake while tasks run. Idle sleep is held off by default
-// (keepAwake). `cq awake lid on` keeps it awake with the lid closed too: on Linux, a systemd-inhibit
+// (keepAwake). `cq awake always on` keeps it awake whenever it's plugged in, tasks or not and lid
+// closed or not, so a phone can always reach it (alwaysReachable). `cq awake lid on` keeps it awake with the lid closed too: on Linux, a systemd-inhibit
 // lock on the lid switch; on a Mac it takes turning sleep off (pmset disablesleep) and so root: it
 // asks for your password once, to put a sudo rule in place that allows exactly that and nothing else
 // (platform/power.ts). On Windows, the power plan's lid action is set to "do nothing" while tasks run
@@ -9,10 +10,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { LOW_BATTERY_PCT } from '../daemon/awake'
-import { machineWord, powerSystem, SUDOERS_FILE, sudoersRule, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
-import { loadConfig, saveConfig } from '../shared/config'
+import { machineWord, powerSystem, SUDOERS_FILE, sudoersRule, systemSleepSwitch, windowsLidSwitch, type PowerSystem } from '../platform/power'
+import { lidDesktop } from '../platform/session-bus'
+import { loadConfig, saveConfig, type Config } from '../shared/config'
 
-const USAGE = 'Usage: cq awake [status] | cq awake on|off | cq awake lid on|off'
+const USAGE = 'Usage: cq awake [status] | cq awake on|off | cq awake lid on|off | cq awake always on|off'
 
 /** Asks for your password (in this terminal) to put the sudo rule in place; true once it works. */
 export async function installRule(): Promise<boolean> {
@@ -38,6 +40,7 @@ export async function awakeCommand(args: string[]): Promise<boolean> {
   const word = power ? machineWord(power.kind) : 'computer'
   const [sub, value] = args
   if (sub === undefined || sub === 'status') {
+    console.log(`Always reachable: ${config.alwaysReachable ? `on, the ${word} stays awake whenever it's plugged in` : 'off (cq awake always on to change)'}`)
     console.log(`While tasks run: ${config.keepAwake ? `the ${word} stays awake` : `the ${word} may sleep (cq awake on to change)`}`)
     if (power?.kind === 'mac') {
       const ready = await systemSleepSwitch.allowed()
@@ -56,6 +59,7 @@ export async function awakeCommand(args: string[]): Promise<boolean> {
     console.log(sub === 'on' ? `While tasks run, the ${word} stays awake.` : `The ${word} sleeps as it usually does, tasks or not.`)
     return true
   }
+  if (sub === 'always' && (value === 'on' || value === 'off')) return always(value === 'on', config, power, word)
   if (sub !== 'lid' || (value !== 'on' && value !== 'off')) {
     console.error(USAGE)
     return false
@@ -96,5 +100,32 @@ export async function awakeCommand(args: string[]): Promise<boolean> {
   saveConfig({ ...config, keepAwake: true, keepAwakeLidClosed: true })
   console.log(`Done. While tasks run, the Mac stays awake with its lid closed too, and sleeps normally once they're done.`)
   console.log(`On battery below ${LOW_BATTERY_PCT}% it may sleep. Turn it off with: cq awake lid off`)
+  return true
+}
+
+/** `cq awake always on|off`. On a Mac laptop it asks for the password the lid needs; without it, it works with the lid open. */
+async function always(on: boolean, config: Config, power: PowerSystem | null, word: string): Promise<boolean> {
+  if (!on) {
+    saveConfig({ ...config, alwaysReachable: false })
+    console.log(`Off: the ${word} sleeps as usual when nothing needs it.`)
+    return true
+  }
+  if (!power) {
+    console.error('There is nothing here to keep awake (a container).')
+    return false
+  }
+  if (power.kind === 'linux' && !Bun.which('systemd-inhibit')) {
+    console.error('This needs systemd (systemd-inhibit), which this system doesn’t have.')
+    return false
+  }
+  const laptop = (await power.battery()) !== null
+  const lid = !laptop || power.kind === 'linux' || (await (power.kind === 'mac' ? systemSleepSwitch : windowsLidSwitch).allowed()) || (power.kind === 'mac' && (await installRule()))
+  // Read again: the password prompt can take a while, and something else may have changed it.
+  saveConfig({ ...loadConfig(), alwaysReachable: true })
+  console.log(`Done. The ${word} stays awake whenever it's plugged in, tasks or not${laptop ? (lid ? ', lid closed or not. On battery it sleeps as usual.' : '. On battery it sleeps as usual.') : '.'}`)
+  if (!lid) console.log(power.kind === 'mac' ? 'Closing the lid still sleeps it: that takes your password, once. Run this again to set it up.' : 'Closing the lid still sleeps it: set "When I close the lid: Do nothing" in Windows’ power settings.')
+  const desktop = power.kind === 'linux' && laptop ? await lidDesktop() : null
+  if (desktop) console.log(`${desktop} decides what closing the lid does: in its power settings, set it to do nothing while plugged in.`)
+  console.log('Turn it off with: cq awake always off')
   return true
 }

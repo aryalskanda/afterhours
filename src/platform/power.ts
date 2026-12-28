@@ -6,7 +6,7 @@
 //   while there's work, through a sudo rule that allows exactly that (`cq awake lid on`). Sleeping is
 //   `pmset sleepnow`.
 // - Linux: a systemd-inhibit lock holds off idle sleep, and the lid switch too when asked (no root
-//   needed). Sleeping is `systemctl suspend`.
+//   needed), beside a lock of the desktop's own (session-bus.ts). Sleeping is `systemctl suspend`.
 // - Windows (natively, or from WSL2): Windows' own SetThreadExecutionState holds off sleep while there's work; sleeping
 //   is SetSuspendState. Both go through powershell.exe, which WSL can run too. With the lid closed,
 //   Windows' own lid action is set to "do nothing" while there's work, and put back after (powercfg,
@@ -14,7 +14,8 @@
 //
 // The system calls sit behind PowerSystem, so tests use a fake and never sleep the computer.
 
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { paths } from '../shared/config'
 import { parseBattery } from '../daemon/health'
 import { inContainer, isLinux, isMac, isWindows, isWsl } from './os'
@@ -30,6 +31,8 @@ export interface PowerSystem {
   idleSeconds(): Promise<number | null>
   /** The battery, on a laptop. */
   battery(): Promise<{ pct: number; charging: boolean } | null>
+  /** On mains power (always, for a computer without a battery); null when the system wouldn't say. */
+  pluggedIn(): Promise<boolean | null>
   /** Puts the computer to sleep; an error says why it couldn't. */
   sleepNow(): Promise<{ ok: boolean; error?: string }>
 }
@@ -62,6 +65,51 @@ export function parseLoginctlIdle(text: string, nowMs: number): number | null {
   return Math.max(0, Math.floor((nowMs - since / 1000) / 1000))
 }
 
+/** `pmset -g batt`'s first line: "Now drawing from 'AC Power'". */
+export function macPluggedIn(pmsetBatt: string): boolean | null {
+  const from = /drawing from '([^']+)'/.exec(pmsetBatt)?.[1]
+  return from ? from === 'AC Power' : null
+}
+
+interface Supply {
+  type: string
+  online: boolean
+  status: string
+  capacity: number
+}
+
+/** The computer's power supplies (/sys/class/power_supply), without a mouse's or a headset's battery. */
+function linuxSupplies(dir: string): Supply[] {
+  const read = (name: string, file: string) => {
+    try {
+      return readFileSync(join(dir, name, file), 'utf8').trim()
+    } catch {
+      return ''
+    }
+  }
+  let names: string[] = []
+  try {
+    names = readdirSync(dir).sort()
+  } catch {
+    // no such folder: nothing with a battery
+  }
+  return names
+    .filter(n => read(n, 'scope') !== 'Device')
+    .map(n => ({ type: read(n, 'type'), online: read(n, 'online') === '1', status: read(n, 'status').toLowerCase(), capacity: Number(read(n, 'capacity') || NaN) }))
+}
+
+const SUPPLIES = '/sys/class/power_supply'
+
+/** Whether a Linux computer runs on mains power: a charger that's in, a battery that charges, or no battery. */
+export function linuxPluggedIn(dir = SUPPLIES): boolean {
+  const all = linuxSupplies(dir)
+  const batteries = all.filter(s => s.type === 'Battery')
+  if (batteries.length === 0) return true
+  // A USB-C charger counts, and so does a battery that charges where the charger itself isn't listed.
+  if (all.some(s => s.type !== 'Battery' && s.online) || batteries.some(b => b.status === 'charging')) return true
+  return !all.some(s => s.type === 'Mains') && !batteries.some(b => b.status === 'discharging')
+}
+
 async function output(argv: string[], timeoutMs = 15_000): Promise<{ code: number; out: string; err: string }> {
   const proc = Bun.spawn(argv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
   const timer = setTimeout(() => proc.kill(), timeoutMs)
@@ -85,18 +133,19 @@ export const macPower: PowerSystem = {
     const out = (await output(['pmset', '-g', 'batt'])).out
     return /InternalBattery/.test(out) ? parseBattery(out, null) : null
   },
+  async pluggedIn() {
+    return macPluggedIn((await output(['pmset', '-g', 'batt'])).out)
+  },
   async sleepNow() {
     const r = await output(['pmset', 'sleepnow'])
     return r.code === 0 ? { ok: true } : { ok: false, error: r.err.trim() || 'pmset sleepnow failed' }
   },
 }
 
-function linuxBattery(): { pct: number; charging: boolean } | null {
-  try {
-    return parseBattery(null, { capacity: readFileSync('/sys/class/power_supply/BAT0/capacity', 'utf8'), status: readFileSync('/sys/class/power_supply/BAT0/status', 'utf8') })
-  } catch {
-    return null // a server or a desktop: no battery
-  }
+/** The first battery, whatever it's called (BAT0, BAT1, CMB0); null on a server or a desktop. */
+export function linuxBattery(dir = SUPPLIES): { pct: number; charging: boolean } | null {
+  const b = linuxSupplies(dir).find(s => s.type === 'Battery' && Number.isFinite(s.capacity))
+  return b ? parseBattery(null, { capacity: String(b.capacity), status: b.status }) : null
 }
 
 export const linuxPower: PowerSystem = {
@@ -112,6 +161,9 @@ export const linuxPower: PowerSystem = {
   async battery() {
     return linuxBattery()
   },
+  async pluggedIn() {
+    return linuxPluggedIn()
+  },
   async sleepNow() {
     const r = await output(['systemctl', 'suspend'])
     return r.code === 0 ? { ok: true } : { ok: false, error: r.err.trim() || 'systemctl suspend failed' }
@@ -122,13 +174,18 @@ export const linuxPower: PowerSystem = {
 const WINDOWS_IDLE = `Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO i); [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }' -Name U -Namespace W; $i = New-Object W.U+LASTINPUTINFO; $i.cbSize = 8; [void][W.U]::GetLastInputInfo([ref]$i); [math]::Floor(([Environment]::TickCount - $i.dwTime) / 1000)`
 const WINDOWS_SLEEP = `Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)`
 
-/** Charge and state of the first battery; nothing on a desktop. */
-const WINDOWS_BATTERY = `$b = Get-CimInstance Win32_Battery | Select-Object -First 1; if ($b) { "$($b.EstimatedChargeRemaining) $($b.BatteryStatus)" }`
+/** Charge and state of the first battery; "none" on a desktop. */
+const WINDOWS_BATTERY = `$b = Get-CimInstance Win32_Battery | Select-Object -First 1; if ($b) { "$($b.EstimatedChargeRemaining) $($b.BatteryStatus)" } else { 'none' }`
 
 /** "85 2" (percent, Win32_Battery's BatteryStatus) as a battery; 1, 4 and 5 are running on the battery. */
 export function parseWindowsBattery(text: string): { pct: number; charging: boolean } | null {
   const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(text)
   return m ? { pct: Number(m[1]), charging: ![1, 4, 5].includes(Number(m[2])) } : null
+}
+
+/** The same, as whether it's plugged in; null when Windows said neither. */
+export function windowsPluggedIn(text: string): boolean | null {
+  return text.trim() === 'none' ? true : (parseWindowsBattery(text)?.charging ?? null)
 }
 
 export function powershell(): string | null {
@@ -150,6 +207,11 @@ export const wslPower: PowerSystem = {
     const ps = powershell()
     if (!ps) return null
     return parseWindowsBattery((await output([ps, '-NoProfile', '-NonInteractive', '-Command', WINDOWS_BATTERY])).out)
+  },
+  async pluggedIn() {
+    const ps = powershell()
+    if (!ps) return null
+    return windowsPluggedIn((await output([ps, '-NoProfile', '-NonInteractive', '-Command', WINDOWS_BATTERY])).out)
   },
   async sleepNow() {
     const ps = powershell()
@@ -187,7 +249,7 @@ const PMSET = '/usr/bin/pmset'
 /** The sudoers rule for `user`: these two commands, without a password. */
 export function sudoersRule(user: string): string {
   if (!/^[a-z_][a-z0-9_.-]*$/i.test(user)) throw new Error(`not a user name: ${user}`)
-  return `# Afterhours: keeps the Mac awake with its lid closed while tasks run (cq awake lid on).\n${user} ALL=(root) NOPASSWD: ${PMSET} -a disablesleep 1, ${PMSET} -a disablesleep 0\n`
+  return `# Afterhours: keeps the Mac awake with its lid closed (cq awake lid on, cq awake always on).\n${user} ALL=(root) NOPASSWD: ${PMSET} -a disablesleep 1, ${PMSET} -a disablesleep 0\n`
 }
 
 /** A rule that was there a moment ago still is: status asks often, `sudo -l` shouldn't run every time. */

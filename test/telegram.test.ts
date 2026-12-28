@@ -1742,6 +1742,7 @@ describe('awake and asleep, from the bot', () => {
     expect(msg.html).toContain('cq awake lid on')
     expect(msg.html).not.toMatch(/quit|☰/i)
     expect(kb(h, msg.id).map(r => r.map(b => b.text))).toEqual([
+      ['Always reachable: off'],
       ['While tasks run: on', 'Lid closed: off'],
       ['Awake 1h', 'Awake 4h', 'Awake 12h'],
       ['Sleep when done: off', 'Sleep now'],
@@ -1762,10 +1763,28 @@ describe('awake and asleep, from the bot', () => {
     expect(h.api.answers.at(-1)!.text).toMatch(/^The Mac stays awake until .+, tasks or not\.$/)
     expect(h.api.view(msg).html).toMatch(/<b>This Mac<\/b> · awake until /)
     expect(h.api.view(msg).html).toContain('For a while: <b>until ')
-    expect(kb(h, msg)[1]!.map(b => b.text)).toEqual(['Awake 1h', '✓ Awake 4h', 'Awake 12h'])
+    expect(kb(h, msg)[2]!.map(b => b.text)).toEqual(['Awake 1h', '✓ Awake 4h', 'Awake 12h'])
     await press(h, msg, 'Awake 4h')
     expect(h.api.view(msg).html).toContain('For a while: <b>off</b>')
     expect(h.api.answers.at(-1)!.text).toBe('The Mac sleeps as usual again when nothing runs.')
+  })
+
+  test('Always reachable: awake whenever it’s plugged in; it says when it’s on battery, and what a closed lid needs', async () => {
+    const sys = new FakePower()
+    const h = await paired({ mac: sys })
+    await h.say('/mac')
+    const msg = h.api.last().id
+    expect(h.api.view(msg).html).toContain('Always reachable: <b>off</b>. On, it stays awake whenever it’s plugged in')
+    await press(h, msg, 'Always reachable: off')
+    expect(h.config().alwaysReachable).toBe(true)
+    expect(h.api.answers.at(-1)!.text).toMatch(/^The Mac stays awake whenever it’s plugged in, tasks or not/)
+    expect(h.api.view(msg).html).toContain('<b>This Mac</b> · awake while plugged in')
+    expect(h.api.view(msg).html).toContain('cq awake always on')
+    await press(h, msg, 'Always reachable: on')
+    expect(h.config().alwaysReachable).toBe(false)
+    sys.batteryNow = { pct: 70, charging: false }
+    await press(h, msg, 'Always reachable: off')
+    expect(h.api.view(msg).html).toContain('It’s on battery now, so it sleeps as usual until you plug it in.')
   })
 
   test('/mac on Windows: no lid switch, and it says where Windows decides', async () => {

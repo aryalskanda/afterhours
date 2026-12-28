@@ -848,11 +848,12 @@ export const Request = z.discriminatedUnion('type', [
    * This computer's power (the `mac` feature; macOS, Linux and Windows through WSL): `status` (the
    * result's data: MacInfo); `sleep` now; `sleepWhenDone` (`on`): sleep once the queue is done;
    * `lidClosed` (`on`): while tasks run, stay awake with the lid closed too; `keepAwake` (`on`):
-   * stay awake while tasks run. `quit` (apps) is no longer done; `pid`, `force` and `quit` are ignored.
+   * stay awake while tasks run; `alwaysReachable` (`on`): stay awake whenever it's plugged in, tasks
+   * or not (machines whose MacInfo has `reach`). `quit` (apps) is no longer done; `pid`, `force` and `quit` are ignored.
    */
   withId({
     type: z.literal('mac'),
-    action: z.enum(['status', 'quit', 'sleep', 'sleepWhenDone', 'lidClosed', 'keepAwake']),
+    action: z.enum(['status', 'quit', 'sleep', 'sleepWhenDone', 'lidClosed', 'keepAwake', 'alwaysReachable']),
     pid: z.number().int().optional(),
     force: z.boolean().optional(),
     on: z.boolean().optional(),
@@ -1142,6 +1143,12 @@ export const MacInfo = z.object({
   lidClosed: z.object({ on: z.boolean(), ready: z.boolean(), holding: z.boolean() }).optional(),
   /** Staying awake for a while, tasks or not (`command` with "awake 2h"): until when, and for how many hours it was asked. */
   awake: z.object({ until: z.number(), hours: z.number() }).nullable().optional(),
+  /**
+   * Always reachable: awake whenever it's plugged in, tasks or not, lid closed or not. The setting,
+   * whether it's plugged in (null: not known yet), whether it's kept awake by this now, and what
+   * stands in the way or a closed lid still needs, in a sentence. Missing from older machines, and where it can't be done.
+   */
+  reach: z.object({ on: z.boolean(), plugged: z.boolean().nullable(), holding: z.boolean(), note: z.string().nullable() }).optional(),
 })
 export type MacInfo = z.infer<typeof MacInfo>
 

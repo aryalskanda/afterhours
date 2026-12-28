@@ -124,6 +124,7 @@ Works on Ubuntu 22.04+, Debian 12+, Fedora, Arch, Amazon Linux 2023 and the like
 The rest it decides for you, and you can change it later:
 - **The folder Claude works in** is the best one it finds: where you've used Claude Code, or a folder full of git projects. Your bot shows it as soon as it's paired, with **Change folder**. Later it's in **Settings → Project folders**, or in the Afterhours app.
 - **New tasks** start with the recommended settings (Claude plans first, Sonnet, high effort, on its own git branch), which you change on any task from your phone. `cq setup --custom` lets you browse for the folder and choose these in the terminal instead.
+- **To reach the computer from your phone at any time**, not only while tasks run, keep it plugged in and switch on **Always reachable** ([more](#stay-awake-and-sleep)).
 - **A laptop** stays awake while tasks run. To keep it working with its lid closed too, switch on **Lid closed** in the bot, or run `cq awake lid on` (a Mac needs your password for it once).
 
 Setup shows "Step 2 of 6" as it goes, so you can see the end. After it, you don't need commands: **everything else happens in Telegram** (the folders, the settings, sleeping the computer), or [in your browser](#using-it-from-your-browser) when you're at the computer: **`cq web`** opens it. If you do want the terminal, there's nothing to remember: that page also shows whether everything works, with the command that fixes what doesn't, and every handy command with a **Copy** button. Or type **`cq`** on its own for a short numbered menu (check everything, choose folders, connect Telegram again, update, restart, start over, remove it). Run `cq setup` again whenever you like; it is safe to repeat.
@@ -389,7 +390,11 @@ A task that plans first can plan with one model and carry the plan out with anot
 
 Nothing extra to install: Afterhours uses what each system already has.
 
-- **While tasks run, the computer stays awake** (on by default; `cq awake off` to turn it off). A Mac uses `caffeinate`, Linux uses a `systemd-inhibit` lock, and Windows uses its own power API. When the work is done, the computer sleeps as usual.
+- **While tasks run, the computer stays awake** (on by default; `cq awake off` to turn it off). A Mac uses `caffeinate`, Linux uses a `systemd-inhibit` lock and the desktop's own, and Windows uses its own power API. When the work is done, the computer sleeps as usual.
+- **Always reachable** (off by default): the computer stays awake whenever it's plugged in, tasks or not and lid closed or not, so your phone can reach it at any time. Turn it on with **Always reachable** under **Mac** (**PC**, **Computer**) in the bot, in the app's **This Mac** (**This PC**, **This computer**) or in `cq web`, with `cq awake always on`, or with the text command `awake always`. On battery it sleeps as usual, so a laptop in a bag doesn't run flat. The screen still turns off and locks (on Xfce it may stay on).
+  - **Mac:** it works at once with the lid open. For a closed lid, run `cq awake always on` at the Mac: it asks for your password once.
+  - **Linux:** no password. On GNOME, also Ubuntu's and Fedora's, a closed lid is covered too. **KDE, Xfce and Cinnamon decide themselves what closing the lid does**: in their power settings, set it to do nothing while plugged in. Stay logged in (a locked screen is fine): Linux lets nobody hold off sleep who isn't.
+  - **Windows:** no password. The power plan's "When I close the lid" is **Do nothing** while it's plugged in, and put back when it isn't.
 - **With the lid closed too** (laptops): `cq awake lid on`, or **Lid closed** under **Mac** in the bot.
   - **Mac:** it turns sleep off while tasks run and back on after (and when the battery drops below 20%). That takes your password **once**, to allow exactly two `pmset` commands and nothing else.
   - **Linux:** the same lock also holds off the lid switch. No password.
@@ -433,6 +438,7 @@ Follow-ups continue in the same worktree and branch. Review a branch with `git l
 | `cq` (on its own) | A short numbered menu of what people do after setup |
 | `cq folders` · `cq folders add\|remove <path>` | The project folders the bot searches · add or remove one (the bot does it too: **Settings → Project folders**) |
 | `cq awake` · `cq awake on\|off` · `cq awake lid on\|off` | Whether the computer stays awake while tasks run · turn that on or off · with the lid closed too |
+| `cq awake always on\|off` | Stay awake whenever it's plugged in, tasks or not, so your phone can always reach it |
 | `cq restart` · `cq logs [-f]` · `cq attach` | Restart the background service · its log · watch the running task |
 | `cq install` · `cq daemon` | Install the background service again · run Afterhours in this terminal instead |
 | `cq update` · `cq --version` | Update to the latest release · the version you have. When a newer release is out, Afterhours tells you once on Telegram, with **Update now**, and shows a line in `cq` and `cq doctor`. It checks GitHub every few hours (set `CQ_NO_UPDATE_CHECK=1` for the daemon to stop; it then doesn't update by itself either) |
@@ -481,6 +487,7 @@ The words before the first colon count as options only if every one of them is a
 | `chain steer <words>` | What it should keep in mind for its next ideas |
 | `sleep` · `sleep done` · `sleep cancel` | Put the computer to sleep now · once the queue is done · never mind |
 | `awake 2h` · `awake stop` | Stay awake that long (30m to 24h), tasks or not · sleep as usual again |
+| `awake always` · `awake always off` | Stay awake whenever it's plugged in, tasks or not · or not |
 | `stop` · `kill [#]` · `rm <#>` · `top <#>` | Interrupt (pauses it) · end a task now, with what it started (`skip` too) · remove one · run one next |
 | `hold <#>` · `release <#>` · `clear` | Keep one in its place without starting it · let it start · take every task off the queue |
 | `say <text>` · `keys <keys>` | Type into the running session · press keys in it (`keys 1`, `keys esc`, `keys down enter`) |
@@ -509,6 +516,7 @@ The words before the first colon count as options only if every one of them is a
 | `timeouts.backgroundSec` | 600 | How long to wait for background commands after a turn |
 | `keepAwake` | `true` | Keep the computer from idle-sleeping while tasks are pending (closing the lid still sleeps it unless the next row is on) |
 | `keepAwakeLidClosed` | `false` | And with the lid closed too. On a Mac, sleep is turned off while tasks are pending and back on when they're done or the battery is below 20%; set it up with `cq awake lid on` (asks for your password once; until then `cq doctor` says so, and Afterhours tells you on Telegram once a day). On Linux it's a lock on the lid switch. On Windows it sets the power plan's lid action to "do nothing" while tasks are pending |
+| `alwaysReachable` | `false` | Stay awake whenever it's plugged in, tasks or not and lid closed or not (`cq awake always on`) |
 | `remoteControl` | `false` | Start sessions with `--remote-control` so they also appear in the Claude app |
 | `watchSessions` | `true` | Message you when one of your other chats (VS Code, a terminal) stops on a usage limit |
 | `autoContinueChats` | `true` | And continue it by itself at the reset: inside the open chat, else through the queue |

@@ -81,6 +81,9 @@ export class FakePower implements PowerSystem {
   async battery() {
     return this.batteryNow
   }
+  async pluggedIn(): Promise<boolean | null> {
+    return this.batteryNow?.charging ?? true
+  }
   async sleepNow() {
     if (this.sleepFails) return { ok: false, error: this.sleepFails }
     this.slept++

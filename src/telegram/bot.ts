@@ -1643,7 +1643,7 @@ export class TelegramBridge {
   }
 
   /**
-   * m:k awake while tasks run, on/off · m:l with the lid closed too, on/off · m:a:<hours> awake for
+   * m:o always reachable, on/off · m:k awake while tasks run, on/off · m:l with the lid closed too, on/off · m:a:<hours> awake for
    * that long (0: stop) · m:s sleep now (asks twice; m:S already asked) · m:d sleep when done, on/off
    * (m:D on) · m:r refresh.
    */
@@ -1657,6 +1657,11 @@ export class TelegramBridge {
     switch (op) {
       case 'k': {
         const r = mac.keepAwake(!(await mac.status()).keepAwake)
+        await refresh()
+        return r.text
+      }
+      case 'o': {
+        const r = await mac.alwaysReachable(!(await mac.status()).reach?.on)
         await refresh()
         return r.text
       }

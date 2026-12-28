@@ -52,6 +52,7 @@ import { CHECK_EVERY_MS as DISK_CHECK_MS, DiskWatch, freeBytes, isDiskFull } fro
 import { startUpdateChecks, Updates } from './updates'
 import { git } from './system'
 import { hasFullDiskAccess, KeepAwake } from '../platform/desktop'
+import { lidDesktop } from '../platform/session-bus'
 import { openInVsCode, reopenInVsCode } from '../platform/vscode'
 import { powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
 import { reachable, wifiSystem } from '../platform/network'
@@ -205,7 +206,7 @@ export async function runDaemon(): Promise<void> {
       })
     : null
   const networkTimer = network ? setInterval(() => void network.tick(), 30_000) : null
-  const keepAwake = new KeepAwake()
+  const keepAwake = new KeepAwake({ log })
   const lidSwitch = power?.kind === 'mac' ? systemSleepSwitch : power?.kind === 'wsl' ? windowsLidSwitch : null
   const lidAwake =
     power && lidSwitch
@@ -216,7 +217,9 @@ export async function runDaemon(): Promise<void> {
           now: Date.now,
           log,
           // Said where the person will see it, not only in the log: at most once a day.
+          // Always reachable alone says it where it's turned on, and works with the lid open.
           needsSetup: () => {
+            if (!config.keepAwakeLidClosed) return
             if (Date.now() - (store.kvGet<number>('warned.lid') ?? 0) < 24 * 3600_000) return
             store.kvSet('warned.lid', Date.now())
             notifier.send({
@@ -242,6 +245,9 @@ export async function runDaemon(): Promise<void> {
         lid: lidAwake && lidSwitch ? { awake: lidAwake, sleep: lidSwitch } : undefined,
         canInhibitLid: power.kind === 'linux' && Bun.which('systemd-inhibit') !== null,
         holdingAwake: () => keepAwake.holding,
+        refusedAwake: () => keepAwake.refused,
+        letGo: () => keepAwake.set(false),
+        lidDesktop: () => lidDesktop(),
         chained: () => chains.busy,
       })
     : null
@@ -656,11 +662,14 @@ export async function runDaemon(): Promise<void> {
     }
     // Not awaited: Telegram being slow must never hold up the queue.
     telegram?.tick().catch(err => log(`telegram: tidying up failed: ${err instanceof Error ? err.message : err}`))
-    // Awake while tasks run, or for a while you asked for with nothing running. On Linux the lid
-    // switch is held off by the same lock; on a Mac it takes turning sleep off.
-    const awake = (config.keepAwake && (runner.hasWork() || chains.busy)) || (mac?.awakeHeld() ?? false)
-    keepAwake.set(awake, { lid: power?.kind === 'linux' && config.keepAwakeLidClosed })
-    void lidAwake?.tick(config.keepAwakeLidClosed && awake)
+    // Awake while tasks run, for a while you asked for with nothing running, or whenever it's plugged
+    // in (always reachable, which holds the lid too). On Linux the lid switch is held off by the same
+    // lock; on a Mac it takes turning sleep off. Told to sleep, nothing holds it.
+    const reachable = mac?.reachable() ?? false
+    const awake = !mac?.leaving && ((config.keepAwake && (runner.hasWork() || chains.busy)) || (mac?.awakeHeld() ?? false) || reachable)
+    const lid = awake && (config.keepAwakeLidClosed || reachable)
+    keepAwake.set(awake, { lid: power?.kind === 'linux' && lid })
+    void lidAwake?.tick(lid)
   }, 2000)
 
   function shutdown(code = 0): void {

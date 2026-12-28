@@ -1,8 +1,8 @@
 // A Mac (or a Windows PC) awake with the lid closed. While there are tasks, `caffeinate` (platform/desktop.ts) keeps
 // an open Mac from idle sleep, but closing the lid sleeps it through any assertion. With
 // `keepAwakeLidClosed` on, sleep is turned off altogether while there's work (`pmset disablesleep`)
-// and back on when it's done. It needs the sudo rule `cq awake lid on` puts in
-// place. Sleep is only ever turned back on if this turned it off, and a low battery turns it back on.
+// and back on when it's done; with `alwaysReachable` on, for as long as it's plugged in (power.ts).
+// It needs the sudo rule `cq awake lid on` (or `cq awake always on`) puts in place. Sleep is only ever turned back on if this turned it off, and a low battery turns it back on.
 // On Windows the same happens to the power plan's lid action (platform/power.ts), which needs no rule.
 
 import type { PowerSystem, SleepSwitch } from '../platform/power'
@@ -43,14 +43,14 @@ export class LidAwake {
     return this.holding
   }
 
-  /** Every few seconds: `want` is whether there's work and the setting is on. */
+  /** Every few seconds: `want` is whether it should stay awake with the lid closed now. */
   async tick(want: boolean): Promise<void> {
     if (this.busy) return
     this.busy = true
     try {
       const now = this.d.now()
       if (!want) {
-        if (this.holding) await this.release('the tasks are done')
+        if (this.holding) await this.release('nothing needs it awake')
         return
       }
       if (now < this.retryAt) return
@@ -81,7 +81,7 @@ export class LidAwake {
       this.holding = true
       this.checkedAt = now
       this.d.store.kvSet(LID_KEY, { since: now })
-      this.d.log('awake: sleep is off while tasks run, lid closed or not')
+      this.d.log('awake: sleep is off, lid closed or not')
     } finally {
       this.busy = false
     }

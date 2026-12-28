@@ -2,7 +2,7 @@
 // queue is done, and a Mac kept awake with its lid closed. Nothing really sleeps.
 
 import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LidAwake } from '../src/daemon/awake'
@@ -10,12 +10,12 @@ import { PowerControl } from '../src/daemon/power'
 import type { Notice } from '../src/daemon/notify'
 import type { Runner } from '../src/daemon/runner'
 import { Store } from '../src/daemon/store'
-import { keepAwakeCommand } from '../src/platform/desktop'
-import { lidActionSwitch, machineWord, parseIdle, parseLidAction, parseLoginctlIdle, parseWindowsBattery, sleepDisabled, type PowerKind, type PowercfgRun } from '../src/platform/power'
+import { KeepAwake, keepAwakeCommand } from '../src/platform/desktop'
+import { lidActionSwitch, linuxBattery, linuxPluggedIn, machineWord, macPluggedIn, parseIdle, parseLidAction, parseLoginctlIdle, parseWindowsBattery, powerSystem, sleepDisabled, windowsPluggedIn, type PowerKind, type PowercfgRun } from '../src/platform/power'
 import { DEFAULT_CONFIG, type Config } from '../src/shared/config'
 import { FakePower, FakeSleepSwitch } from './fakes'
 
-function control(o: { paused?: boolean; kind?: PowerKind; canInhibitLid?: boolean; chained?: () => boolean } = {}) {
+function control(o: { paused?: boolean; kind?: PowerKind; canInhibitLid?: boolean; chained?: () => boolean; lidDesktop?: string; letGo?: () => void; refused?: () => boolean } = {}) {
   const sys = new FakePower(o.kind ?? 'mac')
   const store = new Store(':memory:')
   const notices: Notice[] = []
@@ -34,6 +34,10 @@ function control(o: { paused?: boolean; kind?: PowerKind; canInhibitLid?: boolea
     later: run => later.push(run),
     canInhibitLid: o.canInhibitLid,
     chained: o.chained,
+    letGo: o.letGo,
+    refusedAwake: o.refused,
+    holdingAwake: o.refused && (() => !o.refused!()),
+    lidDesktop: async () => o.lidDesktop ?? null,
   })
   return { sys, store, power, notices, later, config: () => config, advance: (ms: number) => (now += ms) }
 }
@@ -428,3 +432,170 @@ describe('Windows: the lid action of the power plan', () => {
     expect(told).toBe(1)
   })
 })
+
+describe('always reachable', () => {
+  test('awake whenever it’s plugged in, with nothing running; on battery it sleeps as usual', async () => {
+    const t = control({ kind: 'linux', canInhibitLid: true })
+    expect((await t.power.status()).reach).toEqual({ on: false, plugged: null, holding: false, note: null })
+    const r = await t.power.alwaysReachable(true)
+    expect(r).toEqual({ ok: true, text: 'The computer stays awake whenever it’s plugged in, tasks or not, so you can always reach it.' })
+    expect(t.config().alwaysReachable).toBe(true)
+    expect(t.power.reachable()).toBe(true)
+    expect((await t.power.status()).reach).toEqual({ on: true, plugged: true, holding: true, note: null })
+
+    t.sys.batteryNow = { pct: 80, charging: false }
+    await t.power.tick() // looked a moment ago
+    expect(t.power.reachable()).toBe(true)
+    t.advance(15_000)
+    await t.power.tick()
+    expect(t.power.reachable()).toBe(false)
+    expect((await t.power.status()).reach).toMatchObject({ on: true, plugged: false, holding: false })
+
+    t.sys.batteryNow = { pct: 80, charging: true }
+    t.advance(15_000)
+    await t.power.tick()
+    expect(t.power.reachable()).toBe(true)
+
+    expect((await t.power.alwaysReachable(false)).text).toBe('The computer sleeps as usual again when nothing needs it.')
+    expect(t.power.reachable()).toBe(false)
+  })
+
+  test('turned on while on battery says so; a computer without a battery is always plugged in', async () => {
+    const t = control({ kind: 'mac' })
+    t.sys.batteryNow = { pct: 50, charging: false }
+    expect((await t.power.alwaysReachable(true)).text).toContain('It’s on battery now')
+    expect(t.power.reachable()).toBe(false)
+    const desktop = control({ kind: 'mac' })
+    desktop.sys.batteryNow = null
+    expect((await desktop.power.alwaysReachable(true)).text).not.toContain('lid')
+    expect(desktop.power.reachable()).toBe(true)
+  })
+
+  test('a system that won’t say whether it’s plugged in: what was known stays', async () => {
+    const t = control({ kind: 'wsl' })
+    await t.power.alwaysReachable(true)
+    t.sys.pluggedIn = async () => null
+    t.advance(60_000)
+    await t.power.tick()
+    expect(t.power.reachable()).toBe(true)
+  })
+
+  test('what a closed lid still needs: the Mac’s password, Windows’ settings, or KDE’s', async () => {
+    const note = async (o: Parameters<typeof control>[0]) => {
+      const t = control(o)
+      const r = await t.power.alwaysReachable(true)
+      const { note } = (await t.power.status()).reach!
+      if (note) expect(r.text).toContain(note)
+      return note
+    }
+    expect(await note({ kind: 'mac' })).toContain('cq awake always on')
+    expect(await note({ kind: 'wsl' })).toContain('When I close the lid: Do nothing')
+    expect(await note({ kind: 'linux', canInhibitLid: true, lidDesktop: 'KDE' })).toContain('KDE decides what closing the lid does')
+    expect(await note({ kind: 'linux', canInhibitLid: true })).toBeNull()
+  })
+
+  test('Linux with nobody logged in refuses: it doesn’t claim to be awake, and says what to do', async () => {
+    let refused = false
+    const t = control({ kind: 'linux', canInhibitLid: true, refused: () => refused })
+    await t.power.alwaysReachable(true)
+    expect((await t.power.status()).reach).toMatchObject({ holding: true, note: null })
+    refused = true
+    expect((await t.power.status()).reach).toMatchObject({ on: true, holding: false, note: expect.stringContaining('Log in there') })
+  })
+
+  test('Linux without systemd: it says it can’t, and doesn’t offer it', async () => {
+    const t = control({ kind: 'linux', canInhibitLid: false })
+    expect((await t.power.alwaysReachable(true)).ok).toBe(false)
+    expect(t.config().alwaysReachable).toBe(false)
+    expect((await t.power.status()).reach).toBeUndefined()
+  })
+
+  test('told to sleep, it sleeps: nothing holds it, and it’s reachable again once awake', async () => {
+    let letGo = 0
+    const t = control({ kind: 'linux', canInhibitLid: true, letGo: () => letGo++ })
+    await t.power.alwaysReachable(true)
+    await t.power.sleepNow({ by: 'iPhone' })
+    expect(t.power.leaving).toBe(true)
+    t.later.forEach(run => run())
+    await Bun.sleep(5)
+    expect([letGo, t.sys.slept, t.power.leaving]).toEqual([1, 1, false])
+    expect(t.config().alwaysReachable).toBe(true)
+    expect(t.power.reachable()).toBe(true)
+  })
+
+  test('it ends sleeping when the queue is done; the other switches say it still keeps it awake', async () => {
+    const t = control({ kind: 'linux', canInhibitLid: true })
+    await t.power.sleepWhenDone({ on: true, by: 'iPhone' })
+    expect((await t.power.alwaysReachable(true)).text).toContain('no longer sleeps when the queue is done')
+    expect((await t.power.status()).sleepWhenDone.on).toBe(false)
+    expect(t.power.keepAwake(false).text).toContain('Always reachable is on')
+    expect((await t.power.lidClosed(false)).text).toContain('Always reachable is on')
+  })
+
+  test('macOS and Windows: whether it’s plugged in, from what they print', () => {
+    expect(macPluggedIn("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged;")).toBe(true)
+    expect(macPluggedIn("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t80%; discharging;")).toBe(false)
+    expect(macPluggedIn('')).toBeNull()
+    expect([windowsPluggedIn('none\r\n'), windowsPluggedIn('85 2'), windowsPluggedIn('85 1'), windowsPluggedIn('')]).toEqual([true, true, false, null])
+  })
+
+  test('Linux: chargers and batteries of any name, and not a mouse’s', () => {
+    const supplies = (o: Record<string, Record<string, string>>) => {
+      const dir = mkdtempSync(join(tmpdir(), 'cq-supply-'))
+      for (const [name, files] of Object.entries(o)) {
+        mkdirSync(join(dir, name))
+        for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, name, file), `${text}\n`)
+      }
+      return dir
+    }
+    const battery = (status: string) => ({ type: 'Battery', status, capacity: '64' })
+    const mains = (online: string) => ({ type: 'Mains', online })
+    expect(linuxPluggedIn(supplies({ AC: mains('1'), BAT1: battery('Not charging') }))).toBe(true)
+    expect(linuxPluggedIn(supplies({ ADP1: mains('0'), BAT1: battery('Discharging') }))).toBe(false)
+    expect(linuxPluggedIn(supplies({ AC: mains('0'), BAT0: battery('Full') }))).toBe(false) // just pulled out
+    expect(linuxPluggedIn(supplies({ AC: mains('0'), ucsi: { type: 'USB', online: '1' }, BAT0: battery('Discharging') }))).toBe(true)
+    expect(linuxPluggedIn(supplies({ BAT0: battery('Discharging') }))).toBe(false)
+    expect(linuxPluggedIn(supplies({ mouse: { ...battery('Discharging'), scope: 'Device' } }))).toBe(true)
+    expect(linuxPluggedIn('/nowhere')).toBe(true)
+    expect(linuxBattery(supplies({ BAT1: battery('Discharging') }))).toEqual({ pct: 64, charging: false })
+    expect(linuxBattery(supplies({ mouse: { ...battery('Discharging'), scope: 'Device' } }))).toBeNull()
+  })
+})
+
+test.skipIf(process.platform === 'win32')('what keeps it awake is started again when it ends by itself, but not at once', async () => {
+  let now = 0
+  let started = 0
+  const logs: string[] = []
+  const desktop: boolean[] = []
+  let argv = ['sh', '-c', 'exit 1']
+  const awake = new KeepAwake({ log: l => logs.push(l), now: () => now, desktop: { set: on => void desktop.push(on) }, command: () => (started++, argv) })
+  awake.set(true)
+  for (let i = 0; i < 100 && awake.holding; i++) await Bun.sleep(10)
+  expect([awake.holding, awake.refused]).toEqual([false, true])
+  awake.set(true)
+  expect(started).toBe(1)
+  now = 30_000
+  argv = ['sleep', '30']
+  awake.set(true)
+  expect([started, awake.holding]).toEqual([2, true])
+  awake.set(false)
+  await Bun.sleep(30)
+  expect(awake.refused).toBe(false)
+  // Let go of on purpose: nothing to report, and it may start again right away.
+  expect(logs).toHaveLength(1)
+  awake.set(true)
+  expect(started).toBe(3)
+  awake.set(false)
+  expect(desktop).toEqual([true, true, true, false, true, false])
+})
+
+// The system's own answers, on whatever runs the tests: staying awake for a moment is all it does.
+test.skipIf(!powerSystem() || process.platform === 'linux')('this system says whether it’s plugged in, and holds itself awake', async () => {
+  expect(typeof (await powerSystem()!.pluggedIn())).toBe('boolean')
+  const awake = new KeepAwake()
+  awake.set(true)
+  await Bun.sleep(3000)
+  expect([awake.holding, awake.refused]).toEqual([true, false])
+  awake.set(false)
+  expect(awake.holding).toBe(false)
+}, 60_000)
