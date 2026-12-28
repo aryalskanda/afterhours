@@ -184,6 +184,13 @@ export async function checks(o: { health?: Health | null } = {}): Promise<Check[
     } else if (readable) info('Telegram: not set up', { hint: ' (cq telegram <token>)', fix: [{ say: 'In Telegram, send /newbot to @BotFather and paste the token it gives you:', run: `${cq} telegram`, blank: 'token' }] })
   }
 
+  const reach = config.alwaysReachable ? powerSystem() : null
+  if (reach) {
+    const lid = reach.kind === 'linux' || (await reach.battery()) === null || (await (reach.kind === 'mac' ? systemSleepSwitch : windowsLidSwitch).allowed())
+    if (lid) ok(`Always reachable: on, awake whenever it's plugged in`)
+    else if (reach.kind === 'mac') warn('Always reachable is on, but closing the lid still sleeps the Mac', { hint: ': run cq awake always on (asks for your password once)', fix: [{ say: 'It asks for your password once:', run: `${cq} awake always on` }] })
+    else warn('Always reachable is on, but closing the lid still sleeps the PC: set "When I close the lid: Do nothing" in Windows’ power settings')
+  }
   const power = config.keepAwakeLidClosed ? powerSystem() : null
   if (power?.kind === 'mac' || power?.kind === 'wsl') {
     const allowed = await (power.kind === 'mac' ? systemSleepSwitch : windowsLidSwitch).allowed()

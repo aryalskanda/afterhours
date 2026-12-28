@@ -121,9 +121,12 @@ function powerPart(now) {
     await loadPower()
   }
   const lid = p.lidClosed
+  const reach = p.reach
+  const reachHint = reach && (!reach.on ? 'Awake whenever it’s plugged in, tasks or not, so your phone can always reach it.' : [reach.plugged === false && 'On battery now: it sleeps as usual until you plug it in.', reach.note].filter(Boolean).join(' '))
   const hours = p.awake ? String(p.awake.hours) : '0'
   const sleep = p.sleepWhenDone
   return part('power', `This ${word}`, null, h('div.group.rows',
+    reach && toggle('Always reachable', reach.on, on => act('mac', { action: 'alwaysReachable', on }, { reach: { ...reach, on, note: null } }), { hint: reachHint || null }),
     toggle('Stay awake while tasks run', p.keepAwake, on => act('mac', { action: 'keepAwake', on }, { keepAwake: on })),
     lid?.ready && toggle('With the lid closed too', lid.on, on => act('mac', { action: 'lidClosed', on }, { lidClosed: { ...lid, on } }), { hint: lid.on && p.kind !== 'linux' ? 'It may still sleep below 20% battery.' : null }),
     lid && !lid.ready && p.kind === 'mac' && h('div.line', { 'data-key': 'lid' }, h('p', 'With the lid closed too'), h('p.soft', 'The Mac asks for your password for this, once. In Terminal:'), h('div.command', h('code', 'cq awake lid on'), h('button.copy', { type: 'button', 'aria-label': 'Copy cq awake lid on' }, 'Copy'))),

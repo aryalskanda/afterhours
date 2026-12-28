@@ -820,7 +820,7 @@ export class Router {
           return { ok: false, code: 'policy', error: "This machine doesn't let apps type into tasks (cq remote typing on)." }
         }
         if (word === 'peek' && !policy.allowScreens) return { ok: false, code: 'policy', error: 'This machine keeps its screens to itself (cq remote screens on).' }
-        if ((word === 'apps' || word === 'quit' || word === 'quit!' || word === 'sleep') && !policy.allowMac) return { ok: false, code: 'policy', error: MAC_OFF }
+        if ((word === 'apps' || word === 'quit' || word === 'quit!' || word === 'sleep' || /^awake\s+always/i.test(r.text.trim())) && !policy.allowMac) return { ok: false, code: 'policy', error: MAC_OFF }
         if ((word === 'default' || word === 'defaults') && /\b(yolo|bypass)\b/i.test(r.text) && !policy.allowBypass) {
           return { ok: false, code: 'policy', error: "This machine doesn't let apps make skipping permission prompts the default (cq remote bypass on)." }
         }
@@ -839,6 +839,11 @@ export class Router {
           case 'keepAwake': {
             const s = mac.keepAwake(r.on ?? true)
             return { ok: true, text: s.text }
+          }
+          case 'alwaysReachable': {
+            const s = await mac.alwaysReachable(r.on ?? true)
+            if (s.ok) this.d.log(`${name} turned ${r.on ?? true ? 'on' : 'off'} always reachable`)
+            return s.ok ? { ok: true, text: s.text } : { ok: false, code: 'failed', error: s.text }
           }
           case 'sleep': {
             const s = await mac.sleepNow({ by: name })

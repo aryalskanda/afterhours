@@ -1798,7 +1798,8 @@ export function macView(s: PowerStatus, now: number, o: { reconnect?: boolean } 
   const word = machineWord(s.kind)
   const lid = s.lidClosed
   const until = s.awake ? esc(formatClock(s.awake.until, now)) : null
-  const state = until ? `awake until ${until}` : s.keepAwake && s.running !== null ? `awake while #${s.running} runs` : s.sleepWhenDone.on ? 'sleeps once the queue is done' : 'sleeps when idle, as usual'
+  const reach = s.reach
+  const state = reach?.holding ? 'awake while plugged in' : until ? `awake until ${until}` : s.keepAwake && s.running !== null ? `awake while #${s.running} runs` : s.sleepWhenDone.on ? 'sleeps once the queue is done' : 'sleeps when idle, as usual'
   const lidText =
     `With the lid closed: <b>${onOff(lid.on)}</b>. ` +
       (lid.on && lid.ready
@@ -1807,11 +1808,20 @@ export function macView(s: PowerStatus, now: number, o: { reconnect?: boolean } 
           ? 'It needs a one-time setup at the Mac: in Terminal, run <code>cq awake lid on</code> (it asks for your password once).'
           : s.kind === 'wsl' && !lid.ready
             ? 'Windows wouldn’t let Afterhours change this: set “When I close the lid: Do nothing” in its power settings.'
-            : 'Closing the lid sleeps it, tasks or not.')
+            : s.reach?.on
+              ? 'On battery, closing the lid sleeps it, tasks or not.'
+              : 'Closing the lid sleeps it, tasks or not.')
   const sections = [
     [`<b>This ${word}</b> · ${state}`],
     [
       '<b>Stay awake</b>',
+      reach
+        ? `Always reachable: <b>${onOff(reach.on)}</b>. ${
+            !reach.on
+              ? 'On, it stays awake whenever it’s plugged in, tasks or not, so you can always reach it.'
+              : `${reach.plugged === false ? 'It’s on battery now, so it sleeps as usual until you plug it in.' : 'Awake whenever it’s plugged in, tasks or not.'}${reach.note ? ` ${esc(reach.note)}` : ''}`
+          }`
+        : '',
       `While tasks run: <b>${onOff(s.keepAwake)}</b>. ${s.keepAwake ? 'It stays awake while anything runs or waits to start, then sleeps as usual.' : 'It may sleep while tasks run; they pause until it wakes.'}`,
       lidText,
       `For a while: <b>${until ? `until ${until}` : 'off'}</b>. ${until ? 'Tap the ticked one to stop.' : `${AWAKE_HOURS.map(h => `Awake ${h}h`).join(', ')}: that long, tasks or not.`}`,
@@ -1836,6 +1846,7 @@ export function macView(s: PowerStatus, now: number, o: { reconnect?: boolean } 
   return {
     html,
     keyboard: [
+      ...(reach ? [[btn(`Always reachable: ${onOff(reach.on)}`, 'm:o')]] : []),
       [btn(`While tasks run: ${onOff(s.keepAwake)}`, 'm:k'), ...(s.kind === 'wsl' && !lid.ready ? [] : [btn(`Lid closed: ${onOff(lid.on)}`, 'm:l')])],
       AWAKE_HOURS.map(h => btn(chosen(s.awake?.hours === h, `Awake ${h}h`), `m:a:${s.awake?.hours === h ? 0 : h}`)),
       [btn(`Sleep when done: ${onOff(s.sleepWhenDone.on)}`, 'm:d'), btn('Sleep now', 'm:s')],
@@ -1870,7 +1881,7 @@ export function helpHtml(machine: string): string {
     `<b>${KEYS.queue}</b>: tap a task's number to move, hold, change or remove it.`,
     `<b>${KEYS.tasks}</b>: finished tasks; open one to follow it up.`,
     `<b>${KEYS.chats}</b>: any Claude Code chat, VS Code ones too. Open one and tap Write here to type into it.`,
-    `<b>${key}</b>: keep it awake (while tasks run, with the lid closed, or for a few hours) or put it to sleep.`,
+    `<b>${key}</b>: keep it awake (whenever it’s plugged in, while tasks run, with the lid closed, or for a few hours) or put it to sleep.`,
     `<b>${KEYS.settings}</b>: notifications, your other chats, updates.`,
     '',
     'Lists are numbered: every line is written out in full in the message, and the buttons are only the numbers. A ✓ marks what is chosen.',

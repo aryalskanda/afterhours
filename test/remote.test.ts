@@ -219,11 +219,15 @@ describe('remote access', () => {
     expect(await owner.conn.request({ type: 'mac', action: 'quit', pid: 9002 })).toMatchObject({ ok: false, code: 'unsupported' })
     expect(await owner.conn.request({ type: 'mac', action: 'keepAwake', on: false })).toMatchObject({ ok: true })
     expect(m.config().keepAwake).toBe(false)
+    expect((status.data as MacInfo).reach).toEqual({ on: false, plugged: null, holding: false, note: null })
+    expect(await owner.conn.request({ type: 'mac', action: 'alwaysReachable', on: true })).toMatchObject({ ok: true })
+    expect(m.config().alwaysReachable).toBe(true)
+    expect(((await owner.conn.request({ type: 'mac', action: 'status' })).data as MacInfo).reach).toMatchObject({ on: true, plugged: true })
     expect((await owner.conn.request({ type: 'mac', action: 'sleep' })).ok).toBe(true)
     await until(() => owner.events.some(e => e.notice.type === 'sleeping'))
     expect(owner.events.find(e => e.notice.type === 'sleeping')!.notice).toEqual({ type: 'sleeping', by: 'Test phone', quit: [] })
     // Looking changes nothing and isn't audited; the rest is.
-    expect(m.remote.auditLog(20).filter(e => e.action === 'mac').map(e => `${e.detail}${e.ok ? '' : ' (refused)'}`)).toEqual(['sleep', 'keepAwake off', 'quit 9002 (refused)'])
+    expect(m.remote.auditLog(20).filter(e => e.action === 'mac').map(e => `${e.detail}${e.ok ? '' : ' (refused)'}`)).toEqual(['sleep', 'alwaysReachable on', 'keepAwake off', 'quit 9002 (refused)'])
 
     const operator = await pairedApp(m, { role: 'operator', name: 'Other phone' })
     expect(await operator.conn.request({ type: 'mac', action: 'status' })).toMatchObject({ ok: false, code: 'forbidden' })

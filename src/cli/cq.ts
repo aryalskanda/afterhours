@@ -36,6 +36,7 @@ Setup and service:
   cq folders           the project folders the bot searches; cq folders add|remove <path>
   cq stack on|off      whether queued tasks in one project build on each other's branches (on: no merge conflicts)
   cq awake             whether this computer stays awake while tasks run (cq awake on|off); cq awake lid on: with the lid closed too
+  cq awake always on   stay awake whenever it's plugged in, tasks or not, so your phone can always reach it
   cq network           whether the Wi-Fi is reconnected when it drops (cq network reconnect on|off; cq network prefer "<network>")
   cq install           (re)install and run it in the background (a LaunchAgent on macOS, a systemd user service on Linux, a startup app on Windows)
   cq restart           restart it (on macOS, after granting Full Disk Access)

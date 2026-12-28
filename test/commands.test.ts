@@ -185,6 +185,18 @@ describe('sleeping, in text', () => {
     expect(await runCommand('sleep', ctx(null).ctx)).toBe('There is nothing here to sleep (a container).')
   })
 
+  test('awake always keeps it awake whenever it’s plugged in; awake always off lets it sleep', async () => {
+    let config: Config = { ...DEFAULT_CONFIG }
+    const c = ctx(null).ctx
+    const mac = new PowerControl({ system: new FakePower('mac'), store: c.store, runner: c.runner, config: () => config, saveConfig: n => (config = n), notify: () => {}, now: Date.now, log: () => {} })
+    expect(await runCommand('awake always', { ...c, mac })).toContain('whenever it’s plugged in, tasks or not')
+    expect(mac.reachable()).toBe(true)
+    // Stopping "for a while" leaves it on, and says so.
+    expect(await runCommand('awake stop', { ...c, mac })).toContain('Always reachable is on')
+    expect(await runCommand('awake always off', { ...c, mac })).toContain('sleeps as usual again')
+    expect(config.alwaysReachable).toBe(false)
+  })
+
   test('awake 2h keeps it awake that long, tasks or not; awake stop lets it sleep', async () => {
     const { ctx: c } = ctx(new FakePower('linux'))
     expect(await runCommand('awake 2h', c)).toMatch(/^The computer stays awake until .+, tasks or not\.$/)
@@ -192,7 +204,7 @@ describe('sleeping, in text', () => {
     expect(await runCommand('awake stop', c)).toBe('The computer sleeps as usual again when nothing runs.')
     expect(c.mac!.awakeHeld()).toBe(false)
     expect(await runCommand('awake 30m', c)).toContain('stays awake until')
-    expect(await runCommand('awake soon', c)).toBe('Usage: awake 2h · awake 30m · awake stop')
+    expect(await runCommand('awake soon', c)).toBe('Usage: awake 2h · awake 30m · awake stop · awake always on|off')
     expect(await runCommand('awake 2h', ctx(null).ctx)).toBe('There is nothing here to keep awake (a container).')
   })
 

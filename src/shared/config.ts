@@ -120,6 +120,8 @@ export interface Config {
   keepAwake: boolean
   /** And on a Mac, with the lid closed too: sleep turned off while jobs are pending (cq awake lid on). */
   keepAwakeLidClosed: boolean
+  /** Awake whenever it's plugged in, tasks or not and lid closed or not, so a phone can always reach it (cq awake always on). */
+  alwaysReachable: boolean
   /**
    * When the Wi-Fi (or a hotspot) drops and the computer stays offline: turn Wi-Fi off and on, then
    * try the saved networks (`prefer` first). Never while someone is using the computer.
@@ -211,6 +213,7 @@ export const DEFAULT_CONFIG: Config = {
   chain: { wait: 10, build: 'plan', scout: 'plan', ideas: { model: null, effort: null }, features: { model: null, effort: null }, count: 0, keepWeekly: 0 },
   keepAwake: true,
   keepAwakeLidClosed: false,
+  alwaysReachable: false,
   network: { reconnect: true, prefer: [] },
   stack: true,
   autoUpdate: false,
