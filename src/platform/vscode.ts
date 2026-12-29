@@ -106,7 +106,8 @@ const desktop: Desktop = {
   openFolder: async folder => {
     const opener = folderOpener()
     if (!opener) return false
-    const proc = Bun.spawn([...opener, folder], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' })
+    // The environment as it is now: Bun starts programs with the one it started with, without the display.
+    const proc = Bun.spawn([...opener, folder], { env: process.env, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' })
     // It answers once VS Code has taken it over; where it stays with the window instead, that's enough.
     const code = await Promise.race([proc.exited, Bun.sleep(10_000).then(() => 0)])
     return code === 0
@@ -115,7 +116,7 @@ const desktop: Desktop = {
     // Windows hands a link to the app registered for it (VS Code registers vscode://).
     const opener = isMac ? (quiet ? ['open', '-g', url] : ['open', url]) : isWindows ? ['rundll32.exe', 'url.dll,FileProtocolHandler', url] : Bun.which('xdg-open') ? ['xdg-open', url] : null
     if (!opener) return false
-    Bun.spawn(opener, { stdout: 'ignore', stderr: 'ignore' })
+    Bun.spawn(opener, { env: process.env, stdout: 'ignore', stderr: 'ignore' })
     return true
   },
   sleep: ms => Bun.sleep(ms),
