@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { offerRule } from '../src/cli/awake'
+import { putLidBack } from '../src/cli/install'
 import { LidAwake } from '../src/daemon/awake'
 import { Store } from '../src/daemon/store'
 import { DesktopLid, lidShut, polkitRule, polkitVersion, type LidDeps } from '../src/platform/linux-lid'
@@ -181,6 +182,49 @@ describe('a desktop that handles the lid itself', () => {
     expect(refused.now.settings[LOGIND]).toBe('true')
   })
 
+  test('a closed laptop sleeps after only as your own setting has it, however many tries putting it back took', async () => {
+    const both = async (settings: Record<string, string>, half = false) => {
+      const t = computer('KDE', settings)
+      await t.lid.set(true)
+      if (half) {
+        t.now.gone = true
+        t.lid.setNow(false)
+        t.now.gone = false
+        delete t.now.settings['powerdevilrc AC LidAction']
+      }
+      expect(t.lid.setNow(false)).toBe(true)
+      return [t.lid.leftAwake(true), t.lid.leftAwake(false)]
+    }
+    expect(await both({})).toEqual([true, true])
+    expect(await both({}, true)).toEqual([true, true])
+    // The one for a battery nearly empty has no say in it.
+    expect(await both({ 'powerdevilrc Battery LidAction': '0' })).toEqual([true, false])
+    expect(await both({ 'powerdevilrc AC LidAction': '64' })).toEqual([false, true])
+  })
+
+  test('one that couldn’t be changed or put back is tried again, and said until it works', async () => {
+    const t = computer('Cinnamon', { [CINNAMON[0]!]: "'suspend'", [CINNAMON[1]!]: "'suspend'" })
+    await t.lid.set(true)
+    t.now.gone = true
+    t.lid.setNow(false)
+    await t.lid.set(true)
+    expect(await t.lid.blocked()).toBe('Cinnamon')
+    t.now.gone = false
+    t.now.settings[CINNAMON[1]!] = "'suspend'"
+    await t.lid.again()
+    expect([await t.lid.blocked(), t.now.settings[CINNAMON[1]!]]).toEqual([null, "'nothing'"])
+  })
+
+  test('a full disk: nothing changes that couldn’t be put back', async () => {
+    const before = { [CINNAMON[0]!]: "'suspend'", [CINNAMON[1]!]: "'suspend'" }
+    const t = computer('Cinnamon', before)
+    writeFileSync(t.deps.stateFile, '')
+    const lid = new DesktopLid({ ...t.deps, stateFile: join(t.deps.stateFile, 'in-a-file') })
+    expect(await lid.set(true)).toBe(true)
+    expect(t.now.settings).toEqual(before)
+    expect(await lid.blocked()).toBe('Cinnamon')
+  })
+
   test('says which desktop it can’t change, once, and still holds the lock', async () => {
     const lxqt = computer('LXQt')
     expect(await lxqt.lid.blocked()).toBe('LXQt')
@@ -273,6 +317,13 @@ test('let go only once nothing needed it for a while; a failure is tried again a
   expect(await at(2000, true)).toBe(false)
   awake.stayedAwake()
   expect(await at(2000, true)).toBe(true)
+})
+
+test.skipIf(process.platform === 'darwin')('cq uninstall puts the lid back after a crash', () => {
+  const calls: boolean[] = []
+  const lid = () => ({ setNow: (off: boolean) => (calls.push(off), false) })
+  expect([putLidBack(false, lid), calls.length]).toEqual([true, 0])
+  expect([putLidBack(true, lid), calls]).toEqual([false, [false]])
 })
 
 test('a lid that’s shut counts only without another screen', () => {

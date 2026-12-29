@@ -740,7 +740,10 @@ export async function runDaemon(): Promise<void> {
       return may && wanted && (config.keepAwakeLidClosed || reachable)
     }
     // Again once that's settled: the lock on the lid switch goes with it.
-    void lidAwake?.tick(hold()).then(hold)
+    void lidAwake
+      ?.tick(hold())
+      .then(hold)
+      .catch(err => log(`awake: ${err instanceof Error ? err.message : err}`))
     if (!lidAwake) hold()
   }, 2000)
 

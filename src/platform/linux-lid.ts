@@ -24,8 +24,8 @@ export interface ToolRun {
 interface Setting {
   /** Names it in the file. */
   id: string
-  /** Which power it's for. */
-  on: 'ac' | 'battery'
+  /** Which power it's for; null: a battery nearly empty. */
+  on: 'ac' | 'battery' | null
   /** What to set it to while the lid is held. */
   want: string
   /** What it is now; exits with an error, or says UNSET, when it was never set. */
@@ -47,7 +47,7 @@ const kde = (version: 5 | 6): Setting[] =>
   ['AC', 'Battery', 'LowBattery'].map(profile => {
     const where = version === 6 ? ['--file', 'powerdevilrc', '--group', profile, '--group', 'SuspendAndShutdown', '--key', 'LidAction'] : ['--file', 'powermanagementprofilesrc', '--group', profile, '--group', 'HandleButtonEvents', '--key', 'lidAction']
     const write = `kwriteconfig${version}`
-    return { id: `${version} ${profile}`, on: profile === 'AC' ? 'ac' : 'battery', want: '64', get: [`kreadconfig${version}`, ...where, '--default', UNSET], set: value => [write, ...where, value], unset: [write, ...where, '--delete', ''] }
+    return { id: `${version} ${profile}`, on: profile === 'AC' ? 'ac' : profile === 'Battery' ? 'battery' : null, want: '64', get: [`kreadconfig${version}`, ...where, '--default', UNSET], set: value => [write, ...where, value], unset: [write, ...where, '--delete', ''] }
   })
 
 /** The settings to change on a desktop here; none where that can't be done. */
@@ -102,7 +102,7 @@ export class DesktopLid implements SleepSwitch {
   private stuck: string | null = null
   private held = false
   /** On which power the setting put back last sleeps it for a closed lid, by a desktop that won't look at one that's closed already. */
-  private sleeps = new Set<Setting['on']>()
+  private sleeps = new Set<'ac' | 'battery'>()
 
   constructor(private readonly d: LidDeps) {}
 
@@ -125,7 +125,8 @@ export class DesktopLid implements SleepSwitch {
   /** The lock counts either way, so a setting that can't be changed doesn't stop that: `blocked` tells. */
   async set(off: boolean): Promise<boolean> {
     if (!off) return this.setNow(false)
-    const fresh = !this.held
+    // One that wouldn't change is tried whole again.
+    const fresh = !this.held || this.stuck !== null
     this.held = true
     // First, as Xfce leaves the lid to logind at once, and logind looks at one that's closed already.
     const locked = (await this.d.lock?.()) ?? true
@@ -197,7 +198,11 @@ export class DesktopLid implements SleepSwitch {
     const change = settings.filter(s => s.id in was)
     if (change.length === 0) return true // it does nothing already: nothing to put back
     const saved: Saved = { desktop, was }
-    writeFileAtomic(this.d.stateFile, JSON.stringify(saved), 0o600)
+    try {
+      writeFileAtomic(this.d.stateFile, JSON.stringify(saved), 0o600)
+    } catch {
+      return false // a full disk: without the values from before, nothing changes
+    }
     if (change.every(s => this.write(s, s.want))) {
       this.reload(desktop)
       return true
@@ -209,6 +214,16 @@ export class DesktopLid implements SleepSwitch {
   /** Puts the values back, and forgets them once they all are. */
   private putBack({ desktop, was }: Saved): boolean {
     const settings = settingsOf(desktop, { ...this.d, plasma5: () => true })
+    if (desktop === 'Xfce') this.xfceSleeps()
+    // From what was saved, also where some went back before. KDE sleeps where nothing is set (1 and 2:
+    // sleep, hibernate); with both of its files here, only when both say so. One that wasn't saved did nothing already.
+    else {
+      const sleeps = (s: Setting) => was[s.id] === null || /^(1|2|'suspend'|'hibernate')$/.test(was[s.id] ?? '')
+      for (const on of ['ac', 'battery'] as const) {
+        const its = settings.filter(s => s.on === on)
+        if (its.length > 0 && its.every(sleeps)) this.sleeps.add(on)
+      }
+    }
     // A tool that's gone since: nothing to put it back with.
     let ok = Object.keys(was).every(id => settings.some(s => s.id === id))
     for (const s of settings) {
@@ -221,9 +236,6 @@ export class DesktopLid implements SleepSwitch {
       }
       // Changed by you since: that's what you want now.
       if (now !== s.want) continue
-      if (desktop === 'Xfce') this.xfceSleeps()
-      // KDE sleeps where nothing is set (1 and 2: sleep, hibernate).
-      else if (before === null || /^(1|2|'suspend'|'hibernate')$/.test(before)) this.sleeps.add(s.on)
       if (!this.write(s, before)) ok = false
     }
     this.reload(desktop)

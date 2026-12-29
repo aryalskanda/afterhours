@@ -401,7 +401,7 @@ describe('cq uninstall --all', () => {
       return { ...(await uninstall(m, 'y')), did: m.did }
     }
     const r = await run(`polkit-rule ${file}\n`)
-    expect(r.did).toContain(`sudo rm -f ${file}`)
+    expect(r.did).toContain(`sudo rm -f ${file} /etc/polkit-1/localauthority/50-local.d/afterhours.pkla`)
     expect(r.shown).toContain('nobody logged in')
     expect((await run('polkit-rule /etc/passwd\n')).did.join()).not.toContain('sudo')
   })

@@ -150,9 +150,9 @@ export async function checks(o: { health?: Health | null } = {}): Promise<Check[
     const port = daemonPort()
     const taken = await portTaken(port)
     if (taken) {
-      bad(`${BRAND.name} is not running: another program uses port ${port} on this computer`, {
-        hint: `. Stop that program, or give ${BRAND.name} another port ("port" in ${paths.config}), then: cq restart`,
-        fix: [{ say: `Stop that program, or change "port" to another number, like ${port + 1}:`, run: editLine() }, { say: 'Then:', run: `${cq} restart` }],
+      bad(`${BRAND.name} doesn’t answer: something runs on its port (${port})`, {
+        hint: `. If it’s ${BRAND.name}, it’s busy or stuck: cq restart. If it’s another program, stop it, or change "port" in ${paths.config}, then: cq restart`,
+        fix: [{ say: `If it’s ${BRAND.name} itself, busy or stuck, this starts it again:`, run: `${cq} restart` }, { say: `If it’s another program, stop it, or change "port" to another number, like ${port + 1}, and then restart:`, run: editLine() }],
       })
     } else bad(`${BRAND.name} is not running`, { hint: ' (cq install, or cq daemon to run it in this terminal)', fix: [start, ...why] })
   } else {

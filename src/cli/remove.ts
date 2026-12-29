@@ -407,8 +407,9 @@ async function everything(c: Computer, shell: string[], added: Map<string, strin
     parts.push({
       what: `the rule that lets it stay awake with nobody logged in (${polkit})`,
       hint: 'sudo asks for your password',
-      remove: () => c.here(['sudo', 'rm', '-f', polkit]),
-      byHand: `sudo rm ${polkit}`,
+      // Both places: a system update can have moved it.
+      remove: () => c.here(['sudo', 'rm', '-f', ...RULE_FILES]),
+      byHand: `sudo rm -f ${RULE_FILES.join(' ')}`,
     })
   }
   if (command.there()) {

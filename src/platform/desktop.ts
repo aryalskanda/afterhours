@@ -39,7 +39,8 @@ export class KeepAwake {
   /** Takes the lock on the lid switch too, and waits for it (Linux). */
   async lidLock(): Promise<boolean> {
     this.set(true, { lid: true })
-    return this.proc !== null && (await this.taken)
+    // Slow isn't refused: asked again later, it's there.
+    return this.proc !== null && (await Promise.race([this.taken, Bun.sleep(5000).then(() => false)]))
   }
 
   /** Holding the computer awake right now. */
@@ -77,7 +78,7 @@ export class KeepAwake {
           void proc.exited.then(() => this.ended(proc))
           // systemd-inhibit runs its command, which says so, once it has the lock.
           const says = proc.stdout ? proc.stdout.getReader().read().then(r => !r.done, () => false) : true
-          this.taken = Promise.race([says, proc.exited.then(() => false), Bun.sleep(5000).then(() => false)])
+          this.taken = Promise.race([says, proc.exited.then(() => false)])
         }
         this.lid = lid
       } catch {
