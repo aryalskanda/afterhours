@@ -252,7 +252,7 @@ function waitingRow(job, i, all, now, bare = false) {
       unfolded = mine ? 0 : job.id
       render()
     } }, '⋯'))),
-    !bare && h('p.soft', { 'data-key': 'how' }, [placeOf(job), waitsFor(job, now), setupOf(job, state.snapshot.modelNames)].filter(Boolean).join(' · ')),
+    !bare && h('p.soft', { 'data-key': 'how' }, [placeOf(job), waitsFor(job, now, signedOut()), setupOf(job, state.snapshot.modelNames)].filter(Boolean).join(' · ')),
     mine && h('div.buttons', { 'data-key': 'more' },
       i > 0 && button('Run next', `top-${job.id}`, () => act('top')),
       job.onHold ? button('Release', `release-${job.id}`, () => act('release')) : button('Hold', `hold-${job.id}`, () => act('hold')),
@@ -333,13 +333,13 @@ function tasksView() {
   const chains = (s.chains ?? []).filter(c => c.stage !== 'ended' && !c.ask)
   // What you took out of the queue yourself didn't finish.
   const lately = s.recent.filter(j => j.startedAt || j.error).slice(0, 5)
-  const signedOut = s.signIn?.signedIn === false
+  const out = signedOut()
   // Signed out, a check says the same.
-  const problem = !signedOut && state.checks?.level === 'bad'
+  const problem = !out && state.checks?.level === 'bad'
   const held = heldOf(s.limits, now)
   return [
     h('div.top', { 'data-key': 'top' }, h('h1', { tabindex: '-1' }, 'Tasks'), s.paused ? null : button('Pause', 'pause', () => tell('control', { action: 'pause' }, { said: 'Paused: nothing new starts. What runs goes on.' }), { title: 'Nothing new starts until you resume' })),
-    signedOut && h('ul.group.gap', { 'data-key': 'signedout' }, h('li.line', h('div.side', icon('bad'), h('div', h('p', 'Claude is signed out'), h('p.soft', 'Tasks wait, and go on by themselves once you sign in.')), button('Sign in', 'signin', signInSheet, { kind: 'main' })))),
+    out && h('ul.group.gap', { 'data-key': 'signedout' }, h('li.line', h('div.side', icon('bad'), h('div', h('p', 'Claude is signed out'), h('p.soft', 'Tasks wait, and go on by themselves once you sign in.')), button('Sign in', 'signin', signInSheet, { kind: 'main' })))),
     problem && h('ul.group.gap', { 'data-key': 'problem' }, h('li.line', h('div.side', icon('bad'), h('p', state.checks.title), h('a', { href: '#commands' }, 'See what')))),
     held && h('ul.group.gap', { 'data-key': 'held' }, h('li.line', h('div.side', h('div', h('p', `You have ${held}`), h('p.soft', 'It gives you the limit back right away, and what waits for it goes on by itself.')), h('a', { href: RESET_URL, target: '_blank', rel: 'noreferrer' }, 'Use it on claude.ai')))),
     s.paused && h('ul.group.gap', { 'data-key': 'paused' }, h('li.line', h('div.side', h('p', 'Paused: nothing new starts.'), button('Resume', 'resume', () => tell('control', { action: 'go' }), { kind: 'main' })))),

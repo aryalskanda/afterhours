@@ -2007,6 +2007,25 @@ describe('what the bot does without the app', () => {
     expect(labels(h, h.api.last().id)).not.toContain('Switch account')
   })
 
+  test('signed out: the card says a task waits for the sign-in before you send it, and so does the queue', async () => {
+    let out = true
+    const h = await paired({ signedOut: () => out })
+    await h.say('Fix the tests')
+    const card = h.api.last().id
+    expect(h.api.view(card).html).toContain('Starts: <b>once you sign in to Claude</b>')
+    h.runner.enqueue({ projectDir: join(h.root, 'beta'), prompt: 'Wait for me', plan: false, review: false, execMode: 'auto', model: 'haiku', effort: 'low', sessionPolicy: 'new', source: 'test' })
+    await h.say('/queue')
+    const queue = h.api.last().id
+    expect(h.api.view(queue).html).toContain('<b>Claude is signed out.</b> Nothing starts until you sign in.')
+    expect(labels(h, queue)[0]).toBe('Sign in')
+    out = false
+    await press(h, queue, 'Refresh')
+    expect(h.api.view(queue).html).not.toContain('signed out')
+    expect(labels(h, queue)).not.toContain('Sign in')
+    await h.say('And another')
+    expect(h.api.last().html).toContain('Starts: <b>now</b>')
+  })
+
   test('/account (as typed, or from the menu) shows the Claude account', async () => {
     const account: TelegramOptions['account'] = {
       current: () => ({ stage: 'idle' }),

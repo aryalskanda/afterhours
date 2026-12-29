@@ -91,7 +91,7 @@ function taskView(from) {
   const needs = needsYou(s).filter(n => n.job?.id === job.id)
   const ended = !atWork(job) && job.status !== 'queued'
   const place = s.queued.findIndex(j => j.id === job.id)
-  const stands = ended ? [endOf(job), job.finishedAt && `${duration(now - job.finishedAt)} ago`] : atWork(job) ? [sentence(phaseOf(job)), timeOf(job, now)] : ['Waiting', waitsFor(job, now)]
+  const stands = ended ? [endOf(job), job.finishedAt && `${duration(now - job.finishedAt)} ago`] : atWork(job) ? [sentence(phaseOf(job)), timeOf(job, now)] : ['Waiting', waitsFor(job, now, signedOut())]
   return [
     back,
     h('header.about', { 'data-key': 'about' }, h('h1', { tabindex: '-1' }, h('span.num', `#${job.id}`), ' ', placeOf(job)), h('p', stands.filter(Boolean).join(' · '))),

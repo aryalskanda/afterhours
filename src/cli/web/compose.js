@@ -184,6 +184,9 @@ async function addFiles(key, files, job) {
 
 // --- the whole of it --------------------------------------------------------------------------------
 
+/** Nobody is signed in to Claude here: tasks can be sent, and wait for that. */
+const signedOut = () => state.snapshot.signIn?.signedIn === false
+
 /** A task to write. `o.send`: what its button does, `o.job`: the one it follows or changes. */
 function compose(key, o) {
   const d = { ...draftAt(key, o.job), fixed: key !== 'new' }
@@ -241,7 +244,7 @@ function compose(key, o) {
         h('input', { type: 'file', multiple: true, hidden: true, 'data-key': 'file', onchange: e => (addFiles(key, [...e.target.files], o.job), (e.target.value = '')) }),
         h('button', { type: 'button', 'data-key': 'attach', onclick: e => e.currentTarget.parentNode.querySelector('input').click() }, 'Attach files'),
       ],
-      h('span.soft', { 'data-key': 'why' }, d.prompt.trim() && why ? why : ''),
+      h('span.soft', { 'data-key': 'why' }, d.prompt.trim() && why ? why : signedOut() ? 'Starts once you sign in to Claude' : ''),
       button(o.label, `send-${key}`, send, { kind: 'main', disabled: Boolean(why) || waiting })),
   )
 }
