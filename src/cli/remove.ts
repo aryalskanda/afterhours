@@ -13,7 +13,8 @@ import { endProcesses, systemProcs } from '../daemon/procs'
 import { Store } from '../daemon/store'
 import { tmuxInUse } from '../daemon/tmux'
 import { findHost } from '../daemon/winterm'
-import { isMac, isWindows, removeLine } from '../platform/os'
+import { desktopLid, RULE_FILES } from '../platform/linux-lid'
+import { isLinux, isMac, isWindows, isWsl, removeLine } from '../platform/os'
 import { machineWord, sleepDisabled, SUDOERS_FILE, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
 import { conhost, service } from '../platform/service'
 import { spawnDetached } from '../platform/win32'
@@ -54,7 +55,7 @@ export interface Computer {
   /** Sleep on again, after it was held off for tasks with the lid closed. */
   sleepAgain(): boolean
   /** Where something is that may have been installed for Afterhours; null when it isn't here. */
-  find(what: Exclude<Added, 'linger'>): string | null
+  find(what: Exclude<Added, 'linger' | 'polkit-rule' | 'earlier'>): string | null
   /** What removes tmux (on Windows, Git) if a package manager has it: for installs from before that was noted. */
   removeTool(): string | null
   /** Runs something out of sight, or in this terminal with its questions and what it says. */
@@ -85,7 +86,7 @@ function thisComputer(): Computer {
     },
     lingering: svc.lingers ? { on: () => svc.lingers!(), off: () => svc.stopLingering!() } : null,
     sudoRule: SUDOERS_FILE,
-    sleepAgain: () => (isMac ? systemSleepSwitch : windowsLidSwitch).setNow(false),
+    sleepAgain: () => (isMac ? systemSleepSwitch : isLinux && !isWsl() ? desktopLid() : windowsLidSwitch).setNow(false),
     find: what => {
       if (what === 'claude') return realProgram(findClaude())
       if (what === 'apple-tools') return existsSync(APPLE_TOOLS) ? APPLE_TOOLS : null
@@ -313,14 +314,15 @@ async function endTasks(c: Computer): Promise<boolean> {
 
 /** Whether sleep is held off for tasks. The daemon ends that as it stops, but not if it crashed, or was ended the way Windows ends programs. */
 function sleepHeld(c: Computer): boolean {
-  // On Windows, WSL included, this file has what closing the lid did before.
+  // On Windows, WSL included, and on a Linux desktop, this file has what closing the lid did before.
   if (c.os !== 'mac') return existsSync(inState(c, paths.lidAction))
   // On a Mac you may have turned it off yourself. Without the rule, it wasn't Afterhours.
   if (!existsSync(c.sudoRule) || !sleepDisabled(c.run(['pmset', '-g']).out)) return false
   return stored(c, LID_KEY) !== null || fromQueue(c, db => db.query('SELECT 1 FROM kv LIMIT 1').all()) === null
 }
 
-const sleepByHand = (c: Computer) => (c.os === 'mac' ? 'sudo pmset -a disablesleep 0' : 'Control Panel → Power Options → "Choose what closing the lid does"')
+const sleepByHand = (c: Computer) =>
+  c.os === 'mac' ? 'sudo pmset -a disablesleep 0' : c.os === 'linux' ? 'in your desktop’s power settings, choose what closing the lid does' : 'Control Panel → Power Options → "Choose what closing the lid does"'
 
 // --- cq uninstall --all -----------------------------------------------------------------------
 
@@ -398,6 +400,16 @@ async function everything(c: Computer, shell: string[], added: Map<string, strin
       hint: 'sudo asks for your password',
       remove: () => c.here(['sudo', 'rm', '-f', c.sudoRule]) && !existsSync(c.sudoRule),
       byHand: `sudo rm ${c.sudoRule}`,
+    })
+  }
+  const polkit = added?.get('polkit-rule')
+  if (polkit && RULE_FILES.includes(polkit)) {
+    parts.push({
+      what: `the rule that lets it stay awake with nobody logged in (${polkit})`,
+      hint: 'sudo asks for your password',
+      // Both places: a system update can have moved it.
+      remove: () => c.here(['sudo', 'rm', '-f', ...RULE_FILES]),
+      byHand: `sudo rm -f ${RULE_FILES.join(' ')}`,
     })
   }
   if (command.there()) {
@@ -525,7 +537,7 @@ export function deleteOnceEnded(file: string, pid: number): void {
 }
 
 /** What may have been installed for it, as the question says it. */
-const names = (c: Computer): Record<Exclude<Added, 'linger'>, string> => ({
+const names = (c: Computer): Record<Exclude<Added, 'linger' | 'polkit-rule' | 'earlier'>, string> => ({
   tmux: 'tmux',
   git: c.os === 'windows' ? 'Git for Windows' : 'Git',
   curl: 'curl',
@@ -563,7 +575,7 @@ function offer(c: Computer, added: Map<string, string> | null): void {
   if (!added?.has('linger') && c.lingering?.on() && confirmNo(`\nPrograms of yours run on after you log out (lingering). ${BRAND.name} turns that on, unless you already had. Turn it off?`)) {
     console.log(stopLingering(c) ? '  ✔ Turned off.' : `  ✖ That didn't work. Do it yourself: sudo loginctl disable-linger ${user()}`)
   }
-  if (added || c.install.kind === 'homebrew') return
+  if ((added && !added.has('earlier')) || c.install.kind === 'homebrew') return
   const tool = c.removeTool()
   const claude = claudeRemoval(c.find('claude'), c.os === 'windows')
   const lines = [...(tool ? [`${c.os === 'windows' ? name.git : name.tmux}: ${tool}`] : []), ...(claude ? [`${name.claude}: ${claude}`] : [])]

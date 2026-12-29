@@ -6,7 +6,8 @@
 //   while there's work, through a sudo rule that allows exactly that (`cq awake lid on`). Sleeping is
 //   `pmset sleepnow`.
 // - Linux: a systemd-inhibit lock holds off idle sleep, and the lid switch too when asked (no root
-//   needed), beside a lock of the desktop's own (session-bus.ts). Sleeping is `systemctl suspend`.
+//   needed), beside a lock of the desktop's own (session-bus.ts). Desktops that handle the lid
+//   themselves have their own setting changed meanwhile (linux-lid.ts). Sleeping is `systemctl suspend`.
 // - Windows (natively, or from WSL2): Windows' own SetThreadExecutionState holds off sleep while there's work; sleeping
 //   is SetSuspendState. Both go through powershell.exe, which WSL can run too. With the lid closed,
 //   Windows' own lid action is set to "do nothing" while there's work, and put back after (powercfg,
@@ -166,7 +167,10 @@ export const linuxPower: PowerSystem = {
   },
   async sleepNow() {
     const r = await output(['systemctl', 'suspend'])
-    return r.code === 0 ? { ok: true } : { ok: false, error: r.err.trim() || 'systemctl suspend failed' }
+    if (r.code === 0) return { ok: true }
+    // Only someone logged in at the computer may, or an account with the rule (linux-lid.ts).
+    if (/authentication required|access denied|not authorized/i.test(r.err)) return { ok: false, error: 'Linux only allows that while you’re logged in at the computer. To allow it always, run this there once: cq awake lid on' }
+    return { ok: false, error: r.err.trim() || 'systemctl suspend failed' }
   },
 }
 
@@ -241,6 +245,8 @@ export interface SleepSwitch {
   set(off: boolean): Promise<boolean>
   /** The same, waiting for it (as the engine stops). */
   setNow(off: boolean): boolean
+  /** While sleep is off, now and then: whether it still takes the same to keep it off (Linux). */
+  again?(): Promise<void>
 }
 
 export const SUDOERS_FILE = '/etc/sudoers.d/afterhours'

@@ -1,7 +1,7 @@
 // `cq web`: who may see the page, what it says for each system and install, and the command itself,
 // with and without a daemon. Browsers are stand-ins, and every home and port is a throwaway.
 
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,11 +9,11 @@ import type { MachineMessage, Request as AppRequest, Result, Snapshot } from '@a
 import { formatChecks, type Check } from '../src/cli/doctor'
 import { installKind, updateLine } from '../src/cli/install'
 import { shellQuote } from '../src/cli/util'
-import { localHost, sshAddress, tunnelHelp, Web, type Control } from '../src/cli/web'
+import { bringUp, localHost, sshAddress, tunnelHelp, Web, type Control } from '../src/cli/web'
 import { claudeRemoval, groups, type Env } from '../src/cli/web-commands'
 import { found, page, type PageInfo } from '../src/cli/web-page'
 import { inContainer, isWsl } from '../src/platform/os'
-import { findExecutable } from '../src/shared/config'
+import { CQ_HOME, findExecutable } from '../src/shared/config'
 
 const repo = join(import.meta.dir, '..')
 const posix = process.platform !== 'win32'
@@ -214,6 +214,14 @@ describe('who gets the page', () => {
     return { web, get, later: (ms: number) => (now += ms) }
   }
   const cookieOf = (res: Response) => res.headers.get('set-cookie')!.split(';')[0]!
+
+  test('a browser that only looks ahead doesn’t use the key up', async () => {
+    const s = serve()
+    const link = s.web.link()
+    const ahead = await s.web.handle(new Request(`http://127.0.0.1:7787${link}`, { headers: { 'sec-purpose': 'prefetch;prerender' } }), 7787)
+    expect([ahead.status, ahead.headers.get('set-cookie')]).toEqual([503, null])
+    expect((await s.get(link)).status).toBe(200)
+  })
 
   test('a key works once, and becomes a cookie', async () => {
     const s = serve()
@@ -464,6 +472,56 @@ describe('what the page has done', () => {
   })
 })
 
+describe('when it doesn’t answer', () => {
+  const served = { port: 7787, path: '/web?key=a', again: '/web?key=b' }
+  const port = process.env.CQ_PORT
+  beforeAll(() => void delete process.env.CQ_PORT)
+  afterAll(() => {
+    if (port !== undefined) process.env.CQ_PORT = port
+  })
+
+  /** Answers from the `at`th time it's asked. */
+  async function up(at: number, o: { busy?: boolean; installed?: boolean; home?: string; starts?: boolean; cqPort?: string } = {}) {
+    let asked = 0
+    let restarts = 0
+    if (o.cqPort) process.env.CQ_PORT = o.cqPort
+    const said: string[] = []
+    const got = await bringUp({
+      ask: async () => (++asked >= at ? served : null),
+      busy: async () => o.busy ?? false,
+      service: { installed: () => o.installed ?? true, home: () => o.home ?? CQ_HOME, restart: () => (restarts++, o.starts ?? true) },
+      say: line => said.push(line),
+      ms: 60,
+      every: 5,
+    })
+    delete process.env.CQ_PORT
+    return { got, restarts, said }
+  }
+
+  test('it’s started, and waited for', async () => {
+    const r = await up(3)
+    expect([r.got, r.restarts]).toEqual([served, 1])
+    expect(r.said).toEqual(['Afterhours isn’t running, so it’s being started…'])
+  })
+
+  test('one that runs but is slow is waited for, not started again', async () => {
+    expect(await up(4, { busy: true })).toEqual({ got: served, restarts: 0, said: ['Afterhours isn’t answering yet…'] })
+  })
+
+  test('one that was just starting is left to it', async () => {
+    expect(await up(1)).toEqual({ got: served, restarts: 0, said: [] })
+  })
+
+  test('one that doesn’t come up isn’t waited for forever', async () => {
+    expect((await up(Infinity)).got).toBeNull()
+    expect(await up(Infinity, { starts: false })).toMatchObject({ got: null, restarts: 1 })
+  })
+
+  test('another’s, one for a test, or none at all isn’t started', async () => {
+    for (const o of [{ installed: false }, { home: '/somewhere/else' }, { cqPort: '1' }]) expect(await up(1, o)).toEqual({ got: null, restarts: 0, said: [] })
+  })
+})
+
 describe('without a screen', () => {
   test('it prints the ssh line and the address at its other end', () => {
     const help = tunnelHelp({ port: 7787, path: '/web?key=k', user: 'sam', connection: '203.0.113.9 51000 198.51.100.7 2222' })
@@ -574,7 +632,10 @@ test.skipIf(!posix || inContainer() || isWsl() || !findExecutable('tmux'))('the 
     const web = Bun.spawnSync([...cq, 'web'], { env, stdout: 'pipe', stderr: 'inherit' })
     const url = readFileSync(opened, 'utf8').trim()
     expect(web.exitCode).toBe(0)
-    expect(web.stdout.toString()).toContain(url)
+    // The one it prints is another, which the browser hasn't used.
+    const printed = /http:\S+/.exec(web.stdout.toString())![0]
+    expect(printed).not.toBe(url)
+    expect((await fetch(printed)).status).toBe(200)
     expect(url).toStartWith(`${at}/web?key=`)
     const first = await fetch(url)
     expect(first.status).toBe(200)

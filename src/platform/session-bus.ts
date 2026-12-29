@@ -290,11 +290,13 @@ export class DesktopAwake {
   }
 }
 
-/** Desktops that decide themselves what closing the lid does, whatever lock is held. */
+/** Desktops that decide themselves what closing the lid does, whatever lock is held (linux-lid.ts). */
 const LID_DESKTOPS: [name: string, desktop: string][] = [
   ['org.kde.Solid.PowerManagement', 'KDE'],
   ['org.xfce.PowerManager', 'Xfce'],
   ['org.cinnamon.SettingsDaemon.Power', 'Cinnamon'],
+  ['org.mate.PowerManager', 'MATE'],
+  ['org.lxqt.lxqt-powermanagement', 'LXQt'],
 ]
 
 /** The desktop that handles the lid itself, if that's what runs here. */

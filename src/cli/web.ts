@@ -15,12 +15,16 @@ import { userInfo } from 'node:os'
 import { Request as AppRequest, type MachineMessage, type Result } from '@afterhours/protocol'
 import { inContainer, isWsl, osLabel } from '../platform/os'
 import { BRAND } from '../shared/brand'
-import { DEFAULT_CONFIG, loadConfig, machineName, readToken, type Config } from '../shared/config'
+import { logTail } from '../daemon/health'
+import { service, type Service } from '../platform/service'
+import { CQ_HOME, DEFAULT_CONFIG, loadConfig, machineName, paths, readToken, type Config } from '../shared/config'
+import { localFetch } from '../shared/local'
+import { samePath } from '../shared/paths'
 import { VERSION } from '../shared/self'
 import { canOpenLinks, openLink } from './clipboard'
 import { checks, doctor, type Check } from './doctor'
 import { cqCommand } from './install'
-import { daemonPort } from './util'
+import { daemonPort, portTaken } from './util'
 import { here } from './web-commands'
 import { closedPage, found, page, type PageInfo } from './web-page'
 
@@ -109,6 +113,8 @@ export class Web {
       return Response.json(found(await this.check(), VERSION), { headers: PRIVATE })
     }
     if (url.pathname !== '/web') return new Response('not found', { status: 404, headers: PRIVATE })
+    // A browser that loads the address before you press Enter would use up the key: it can ask again.
+    if (/prefetch|prerender|preview/i.test(`${req.headers.get('sec-purpose')} ${req.headers.get('purpose')}`)) return new Response(null, { status: 503, headers: PRIVATE })
 
     const nonce = randomBytes(16).toString('base64')
     const headers: Record<string, string> = {
@@ -250,18 +256,62 @@ export function pageInfo(config: Config, standalone: boolean): PageInfo {
 interface Served {
   port: number
   path: string
+  /** The same with another key: a browser may have used the first, out of your sight. */
+  again: string
 }
 
 /** The page from the daemon; null when it isn't running, or can't show it (it's an older version, say). */
 async function fromDaemon(): Promise<Served | null> {
   const port = daemonPort()
+  const link = async () => {
+    const res = await localFetch(`http://127.0.0.1:${port}/api/web`, { method: 'POST', headers: { 'x-cq-token': readToken() ?? '' }, signal: AbortSignal.timeout(3000) })
+    return res.ok ? ((await res.json()) as { path?: string }).path : undefined
+  }
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/web`, { method: 'POST', headers: { 'x-cq-token': readToken() ?? '' }, signal: AbortSignal.timeout(3000) })
-    const path = res.ok ? ((await res.json()) as { path?: string }).path : undefined
-    return path ? { port, path } : null
+    const [path, again] = [await link(), await link()]
+    return path && again ? { port, path, again } : null
   } catch {
     return null
   }
+}
+
+/** How long it gets to start: Claude Code is asked a few things first. */
+const START_MS = 15_000
+
+/**
+ * It's set up to run in the background, but doesn't answer: stopped, crashed, or updated a moment ago.
+ * Starts it (running tasks aren't in it, they go on) and waits. Null when it doesn't come up.
+ */
+export async function bringUp(
+  o: { ask?: () => Promise<Served | null>; busy?: () => Promise<boolean>; service?: Pick<Service, 'installed' | 'home' | 'restart'>; say?: (line: string) => void; ms?: number; every?: number } = {},
+): Promise<Served | null> {
+  const { ask = fromDaemon, busy = () => portTaken(daemonPort()), service: svc = service(), say = console.log, ms = START_MS, every = 500 } = o
+  // Another one's, or one on a port of its own for a test, isn't this one's to start.
+  if (process.env.CQ_PORT || !samePath(svc.home() ?? '', CQ_HOME) || !svc.installed()) return null
+  // It may be starting right now.
+  await Bun.sleep(every)
+  const up = await ask()
+  if (up) return up
+  // It runs, and is slow to answer: starting it again would lose what waits for you.
+  if (await busy()) say(`${BRAND.name} isn’t answering yet…`)
+  else {
+    say(`${BRAND.name} isn’t running, so it’s being started…`)
+    if (!svc.restart()) return null
+  }
+  for (const end = Date.now() + ms; Date.now() < end; ) {
+    await Bun.sleep(every)
+    const served = await ask()
+    if (served) return served
+  }
+  return null
+}
+
+/** Why there's no page from it, as its log says. */
+async function whyNot(): Promise<string> {
+  const rest = 'so this page has only the checks, which say what’s wrong, and the commands.'
+  if (await portTaken(daemonPort())) return `What runs on port ${daemonPort()} didn’t answer as ${BRAND.name} does, ${rest} If it’s ${BRAND.name}, cq restart starts it again.\n`
+  const last = logTail(paths.log, 3).map(line => `  ${line.replace(/^\S+Z /, '')}`)
+  return `${BRAND.name} didn’t start, ${rest}${last.length > 0 ? ` The end of its log:\n${last.join('\n')}` : ''}\n`
 }
 
 /** The page from this terminal, until Ctrl-C. Nothing of it is written down. */
@@ -288,7 +338,7 @@ function fromHere(): Served {
     fetch: (req, srv) => (localHost(req.headers.get('host')) ? web.handle(req, srv.port) : new Response('not here', { status: 403 })),
   })
   process.once('SIGINT', () => process.exit(0))
-  return { port: server.port!, path: web.link() }
+  return { port: server.port!, path: web.link(), again: web.link() }
 }
 
 /** `cq web`. When the daemon isn't there to serve the page, this goes on until Ctrl-C. */
@@ -297,8 +347,12 @@ export async function web(): Promise<void> {
     console.log('A browser outside this container can’t reach a page in it. This is what it would say (cq help has the commands):\n')
     return doctor()
   }
-  const daemon = await fromDaemon()
-  const { port, path } = daemon ?? fromHere()
+  let daemon = await fromDaemon()
+  if (!daemon) {
+    daemon = await bringUp()
+    if (!daemon && service().installed()) console.log(await whyNot())
+  }
+  const { port, path, again } = daemon ?? fromHere()
   const end = 'This terminal serves the page: leave it open, and paste the commands in another one. Ctrl-C ends it.'
 
   // Signed in from elsewhere, or no desktop here at all: the browser is on another computer.
@@ -308,8 +362,9 @@ export async function web(): Promise<void> {
     return
   }
   // Windows passes localhost on to WSL, but not 127.0.0.1.
-  const url = `http://${isWsl() ? 'localhost' : '127.0.0.1'}:${port}${path}`
-  const opened = await openLink(url)
+  const at = `http://${isWsl() ? 'localhost' : '127.0.0.1'}:${port}`
+  const opened = await openLink(at + path)
+  const url = at + again
   console.log(`${opened ? 'It’s open in your browser. If you don’t see it, open this there' : 'Open this in your browser'} (it works once, for 10 minutes):\n  ${url}`)
   if (!daemon) console.log(`\n${end}`)
 }
@@ -318,7 +373,7 @@ export async function web(): Promise<void> {
 const TUNNEL_PORT = 17787
 
 /** How to open the page in the browser of the computer you're at, through ssh. */
-export function tunnelHelp(o: Served & { user: string; connection?: string }): string {
+export function tunnelHelp(o: Pick<Served, 'port' | 'path'> & { user: string; connection?: string }): string {
   const at = sshAddress(o.connection)
   const ssh = ['ssh', '-L', `${TUNNEL_PORT}:127.0.0.1:${o.port}`, ...(at && at.port !== '22' ? ['-p', at.port] : []), `${o.user}@${at?.host ?? 'your-server'}`]
   return [

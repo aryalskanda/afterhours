@@ -22,6 +22,7 @@ import {
   writeFileAtomic,
   type Config,
 } from '../shared/config'
+import { localFetch } from '../shared/local'
 import { selfCommand, VERSION } from '../shared/self'
 import { TelegramApi } from '../telegram/api'
 import { TelegramBridge, type TelegramStatus } from '../telegram/bot'
@@ -53,9 +54,9 @@ import { CHECK_EVERY_MS as DISK_CHECK_MS, DiskWatch, freeBytes, isDiskFull } fro
 import { startUpdateChecks, Updates } from './updates'
 import { git } from './system'
 import { hasFullDiskAccess, KeepAwake } from '../platform/desktop'
-import { lidDesktop } from '../platform/session-bus'
+import { desktopLid, lidShut } from '../platform/linux-lid'
 import { openInVsCode, reopenInVsCode } from '../platform/vscode'
-import { powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
+import { linuxPluggedIn, powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
 import { reachable, wifiSystem } from '../platform/network'
 import { NetworkWatch } from './network'
 import { isMac, isWindows, osLabel } from '../platform/os'
@@ -85,6 +86,9 @@ export async function runDaemon(): Promise<void> {
   ensureHome()
   const token = ensureToken()
   let config = loadConfig()
+  // Before anything of it runs: two of these would both answer the bot. Right after a restart, the
+  // daemon before this one can still hold the port for a moment.
+  if (!(await portFree(config.port, 10_000))) await noPort(config.port)
   let configMtime = mtime(paths.config)
   const getConfig = () => config
   const putConfig = (next: Config) => {
@@ -245,7 +249,10 @@ export async function runDaemon(): Promise<void> {
     : null
   const networkTimer = network ? setInterval(() => void network.tick(), 30_000) : null
   const keepAwake = new KeepAwake({ log })
-  const lidSwitch = power?.kind === 'mac' ? systemSleepSwitch : power?.kind === 'wsl' ? windowsLidSwitch : null
+  /** Linux: put to sleep for a lid that's closed, so nothing holds it awake until then. */
+  let sleepingUntil = 0
+  const linuxLid = power?.kind === 'linux' && Bun.which('systemd-inhibit') ? desktopLid({ log, lock: () => keepAwake.lidLock() }) : null
+  const lidSwitch = power?.kind === 'mac' ? systemSleepSwitch : power?.kind === 'wsl' ? windowsLidSwitch : linuxLid
   const lidAwake =
     power && lidSwitch
       ? new LidAwake({
@@ -256,6 +263,7 @@ export async function runDaemon(): Promise<void> {
           log,
           // Said where the person will see it, not only in the log: at most once a day.
           // Always reachable alone says it where it's turned on, and works with the lid open.
+          graceMs: 10_000,
           needsSetup: () => {
             if (!config.keepAwakeLidClosed) return
             if (Date.now() - (store.kvGet<number>('warned.lid') ?? 0) < 24 * 3600_000) return
@@ -268,8 +276,23 @@ export async function runDaemon(): Promise<void> {
                   : 'Closing the lid will put the PC to sleep: Windows wouldn’t let Afterhours change what closing the lid does. In Windows’ power settings, set “When I close the lid: Do nothing”.',
             })
           },
+          // logind looks at a closed lid again once our lock is gone. A desktop that handles it itself
+          // doesn't: left alone, a closed laptop would stay awake until its battery is empty.
+          released: () => {
+            if (!linuxLid?.leftAwake(linuxPluggedIn()) || !lidShut()) return
+            log('awake: the lid is closed, so it sleeps now')
+            sleepingUntil = Date.now() + 30_000
+            void keepAwake.release().then(async () => {
+              const r = await power.sleepNow()
+              if (r.ok) return
+              sleepingUntil = 0
+              log(`awake: it didn't sleep: ${r.error}`)
+            })
+          },
         })
       : null
+  // A desktop's setting that couldn't be put back before.
+  if (linuxLid && !lidAwake?.holds) linuxLid.setNow(false)
   const mac = power
     ? new PowerControl({
         system: power,
@@ -284,8 +307,8 @@ export async function runDaemon(): Promise<void> {
         canInhibitLid: power.kind === 'linux' && Bun.which('systemd-inhibit') !== null,
         holdingAwake: () => keepAwake.holding,
         refusedAwake: () => keepAwake.refused,
-        letGo: () => keepAwake.set(false),
-        lidDesktop: () => lidDesktop(),
+        letGo: () => keepAwake.release(),
+        lidDesktop: async () => (await linuxLid?.blocked()) ?? null,
         chained: () => chains.busy,
       })
     : null
@@ -560,8 +583,6 @@ export async function runDaemon(): Promise<void> {
   // The page `cq web` opens. Its cookies are signed with the token, so an open page outlives a restart.
   const web = new Web({ secret: token, info: () => pageInfo(config, false), checks: () => checks({ health: health() }), control: remote })
 
-  // Windows: right after a restart, the daemon before this one can still hold the port for a moment.
-  if (isWindows) await portFree(config.port, 10_000)
   let server: ReturnType<typeof Bun.serve>
   try {
     server = Bun.serve({
@@ -613,9 +634,7 @@ export async function runDaemon(): Promise<void> {
       },
     })
   } catch (err) {
-    log(`can't listen on 127.0.0.1:${config.port} (${err instanceof Error ? err.message : err}). Is another cq daemon running?`)
-    // Exit 0 so launchd doesn't keep restarting a duplicate.
-    process.exit(0)
+    return noPort(config.port, err)
   }
 
   // Another Claude account signed in (claude /login): its own usage limits, so nothing waits on the old one's.
@@ -709,13 +728,23 @@ export async function runDaemon(): Promise<void> {
     // Not awaited: Telegram being slow must never hold up the queue.
     telegram?.tick().catch(err => log(`telegram: tidying up failed: ${err instanceof Error ? err.message : err}`))
     // Awake while tasks run, for a while you asked for with nothing running, or whenever it's plugged
-    // in (always reachable, which holds the lid too). On Linux the lid switch is held off by the same
-    // lock; on a Mac it takes turning sleep off. Told to sleep, nothing holds it.
+    // in (always reachable, which holds the lid too). With the lid closed it takes more (awake.ts): on
+    // Linux the same lock then holds off the lid switch too. Told to sleep, nothing holds it.
     const reachable = mac?.reachable() ?? false
-    const awake = !mac?.leaving && ((config.keepAwake && (runner.hasWork() || chains.busy)) || (mac?.awakeHeld() ?? false) || reachable)
-    const lid = awake && (config.keepAwakeLidClosed || reachable)
-    keepAwake.set(awake, { lid: power?.kind === 'linux' && lid })
-    void lidAwake?.tick(lid)
+    const wanted = (config.keepAwake && (runner.hasWork() || chains.busy)) || (mac?.awakeHeld() ?? false) || reachable
+    const hold = () => {
+      const may = !mac?.leaving && Date.now() >= sleepingUntil
+      // On Linux the lock on the lid switch stays until the desktop has its own setting back.
+      const lid = linuxLid?.holding ?? false
+      keepAwake.set(may && (wanted || lid), { lid })
+      return may && wanted && (config.keepAwakeLidClosed || reachable)
+    }
+    // Again once that's settled: the lock on the lid switch goes with it.
+    void lidAwake
+      ?.tick(hold())
+      .then(hold)
+      .catch(err => log(`awake: ${err instanceof Error ? err.message : err}`))
+    if (!lidAwake) hold()
   }, 2000)
 
   function shutdown(code = 0): void {
@@ -724,9 +753,9 @@ export async function runDaemon(): Promise<void> {
     if (networkTimer) clearInterval(networkTimer)
     clearInterval(diskTimer)
     stopUpdateChecks()
-    keepAwake.set(false)
     // Sleep turned off for tasks goes back on; started again with work, it goes off again.
     lidAwake?.releaseNow()
+    keepAwake.set(false)
     folders.stopWatching()
     telegram?.stop()
     remote.stop()
@@ -749,6 +778,18 @@ export async function runDaemon(): Promise<void> {
   const where = isWindows ? 'terminal host (ConPTY)' : `tmux -L ${TMUX_SOCKET}`
   log(`${BRAND.name} ${VERSION} listening on 127.0.0.1:${config.port} · ${osLabel()} · claude ${claudePath} · ${where} · state ${CQ_HOME}`)
   updates.started()
+}
+
+/**
+ * Something has the port. Another of these: exit 0, so that nothing keeps starting a duplicate.
+ * Something else: it's tried again, until that's gone.
+ */
+async function noPort(port: number, err?: unknown): Promise<never> {
+  log(`can't listen on 127.0.0.1:${port}${err ? ` (${err instanceof Error ? err.message : err})` : ': something else does'}. Is another cq daemon running?`)
+  const other = await localFetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(3000) })
+    .then(r => r.json() as Promise<Partial<Health> | null>)
+    .catch(() => null)
+  process.exit(other?.ok && other.pid ? 0 : 1)
 }
 
 /** Waits up to `ms` for nothing to be listening on the port; false if something still is. */

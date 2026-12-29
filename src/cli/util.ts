@@ -1,6 +1,7 @@
 import { renderUnicodeCompact } from 'uqr'
 import type { Health } from '../daemon/main'
 import { DEFAULT_CONFIG, loadConfig, readToken, searchPath } from '../shared/config'
+import { localFetch } from '../shared/local'
 import { installCommand } from '../platform/os'
 import { service } from '../platform/service'
 import type { TelegramStatus } from '../telegram/bot'
@@ -68,9 +69,20 @@ export function daemonPort(): number {
   }
 }
 
+/** Whether anything listens on that port of this computer. */
+export async function portTaken(port: number): Promise<boolean> {
+  try {
+    const socket = await Bun.connect({ hostname: '127.0.0.1', port, socket: { data() {} } })
+    socket.end()
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function daemonHealth(): Promise<Health | null> {
   try {
-    const res = await fetch(`http://127.0.0.1:${daemonPort()}/api/health`, { signal: AbortSignal.timeout(3000) })
+    const res = await localFetch(`http://127.0.0.1:${daemonPort()}/api/health`, { signal: AbortSignal.timeout(3000) })
     return (await res.json()) as Health
   } catch {
     return null
@@ -79,7 +91,7 @@ export async function daemonHealth(): Promise<Health | null> {
 
 export async function daemonTelegram(): Promise<TelegramStatus | null> {
   try {
-    const res = await fetch(daemonUrl('/api/telegram'), {
+    const res = await localFetch(daemonUrl('/api/telegram'), {
       headers: { 'x-cq-token': readToken() ?? '' },
       signal: AbortSignal.timeout(3000),
     })

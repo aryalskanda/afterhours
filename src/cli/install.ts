@@ -8,6 +8,8 @@ import { homebrewLink, isNewer, latestRelease } from '../daemon/updates'
 import { BRAND, LEGACY } from '../shared/brand'
 import { CQ_HOME, ensureHome, findExecutable, LAUNCH_AGENT_LABEL, loadConfig, paths, writeFileAtomic } from '../shared/config'
 import { inContainer, installHint, isMac, isWindows, isWsl } from '../platform/os'
+import { desktopLid } from '../platform/linux-lid'
+import { windowsLidSwitch, type SleepSwitch } from '../platform/power'
 import { noteAdded, startNote } from '../shared/added'
 import { samePath } from '../shared/paths'
 import { BUILT_FROM, selfCommand, VERSION } from '../shared/self'
@@ -391,9 +393,15 @@ export function offPath(): void {
   else if (isOurLink()) rmSync(cqLink())
 }
 
+/** A daemon that crashed, or couldn't as it stopped, left what closing the lid does changed: nothing else puts it back. */
+export function putLidBack(there = existsSync(paths.lidAction), lid = (): Pick<SleepSwitch, 'setNow'> => (isWindows || isWsl() ? windowsLidSwitch : desktopLid())): boolean {
+  return isMac || !there || lid().setNow(false)
+}
+
 export function uninstall(): void {
   service().uninstall()
   offPath()
+  if (!putLidBack()) console.log('What closing the lid does couldn’t be put back: check it in your power settings.')
   console.log(`Stopped ${BRAND.name} and removed it from ${isWindows ? 'the startup apps and your Path' : 'what starts by itself'}. Your queue and settings stay in ${CQ_HOME}.`)
   console.log(`To remove those too, with everything else it left on this computer: ${cqByPath()} uninstall --all`)
 }

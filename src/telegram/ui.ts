@@ -1821,7 +1821,9 @@ export function macView(s: PowerStatus, now: number, o: { reconnect?: boolean } 
   const lidText =
     `With the lid closed: <b>${onOff(lid.on)}</b>. ` +
       (lid.on && lid.ready
-        ? `Closing the lid doesn’t sleep it while it stays awake${s.kind !== 'linux' ? ' (below 20% battery it may)' : ''}${lid.holding ? '; doing so now' : ''}.`
+        ? lid.note
+          ? esc(lid.note)
+          : `Closing the lid doesn’t sleep it while it stays awake (below 20% battery it may)${lid.holding ? '; doing so now' : ''}.`
         : s.kind === 'mac' && !lid.ready
           ? 'It needs a one-time setup at the Mac: in Terminal, run <code>cq awake lid on</code> (it asks for your password once).'
           : s.kind === 'wsl' && !lid.ready

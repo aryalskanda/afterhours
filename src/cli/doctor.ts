@@ -6,11 +6,13 @@ import type { Health } from '../daemon/main'
 import { parseAuthStatus } from '../daemon/account'
 import { updateNews } from '../daemon/updates'
 import { isTrusted } from '../daemon/sessions'
+import { ruleThere } from './awake'
 import { BRAND } from '../shared/brand'
 import { findHost } from '../daemon/winterm'
 import { codeRoots, DEFAULT_CONFIG, findClaude, findExecutable, findGitBash, loadConfig, paths, readToken, type Config } from '../shared/config'
 import { VERSION } from '../shared/self'
 import { installHint, isMac, isWindows, MIN_WINDOWS_BUILD, osLabel, packageLine, windowsBuild } from '../platform/os'
+import { desktopLid, polkitVersion } from '../platform/linux-lid'
 import { powerSystem, systemSleepSwitch, windowsLidSwitch } from '../platform/power'
 import { wifiSystem } from '../platform/network'
 import { service } from '../platform/service'
@@ -18,7 +20,7 @@ import { freeBytes, gb, LOW_BYTES } from '../daemon/disk'
 import { tmuxInUse } from '../daemon/tmux'
 import { cqCommand, hasDevTools, installerLine, launcherPath, updateLine } from './install'
 import { relayHealth } from './remote'
-import { daemonHealth, run, runAsync, shellQuote } from './util'
+import { daemonHealth, daemonPort, portTaken, run, runAsync, shellQuote } from './util'
 
 /** Something to paste in a terminal, as the page `cq web` opens shows it. */
 export interface Line {
@@ -145,7 +147,14 @@ export async function checks(o: { health?: Health | null } = {}): Promise<Check[
         ? { say: `${first} runs it in a terminal you leave open (there’s no background service here):`, run: `${cq} daemon` }
         : { say: `${first} starts it in the background:`, run: `${cq} install` }
     const why: Line[] = existsSync(paths.log) ? [{ say: 'If it doesn’t stay running, its log says why:', run: `${cq} logs` }] : []
-    bad(`${BRAND.name} is not running`, { hint: ' (cq install, or cq daemon to run it in this terminal)', fix: [start, ...why] })
+    const port = daemonPort()
+    const taken = await portTaken(port)
+    if (taken) {
+      bad(`${BRAND.name} doesn’t answer: something runs on its port (${port})`, {
+        hint: `. If it’s ${BRAND.name}, it’s busy or stuck: cq restart. If it’s another program, stop it, or change "port" in ${paths.config}, then: cq restart`,
+        fix: [{ say: `If it’s ${BRAND.name} itself, busy or stuck, this starts it again:`, run: `${cq} restart` }, { say: `If it’s another program, stop it, or change "port" to another number, like ${port + 1}, and then restart:`, run: editLine() }],
+      })
+    } else bad(`${BRAND.name} is not running`, { hint: ' (cq install, or cq daemon to run it in this terminal)', fix: [start, ...why] })
   } else {
     ok(`${BRAND.name} ${health.version} is running (pid ${health.pid}, ${health.home})`)
     if (isMac && health.fullDiskAccess) ok('Full Disk Access: yes (Claude sessions can work in your folders unattended)')
@@ -177,6 +186,15 @@ export async function checks(o: { health?: Health | null } = {}): Promise<Check[
     } else if (readable) info('Telegram: not set up', { hint: ' (cq telegram <token>)', fix: [{ say: 'In Telegram, send /newbot to @BotFather and paste the token it gives you:', run: `${cq} telegram`, blank: 'token' }] })
   }
 
+  // Linux: a desktop that handles the lid itself, and whose setting can't be changed from here.
+  const linux = (config.alwaysReachable || config.keepAwakeLidClosed) && powerSystem()?.kind === 'linux'
+  if (linux) {
+    const laptop = (await powerSystem()!.battery()) !== null
+    const desktop = laptop ? await desktopLid().blocked() : null
+    if (desktop) warn(`Closing the lid still sleeps it: ${desktop} decides that, and ${BRAND.name} can't change it here. In its power settings, set it to do nothing`)
+    else if (laptop && config.keepAwakeLidClosed) ok('Awake with the lid closed: on')
+    if (polkitVersion() && !ruleThere()) info('Staying awake works while you’re logged in, also with the screen locked', { hint: '. At the login screen too: run cq awake lid on', fix: [{ say: 'To have it at the login screen too, after a restart, say. It asks for your password once:', run: `${cq} awake ${config.keepAwakeLidClosed ? 'lid' : 'always'} on` }] })
+  }
   const reach = config.alwaysReachable ? powerSystem() : null
   if (reach) {
     const lid = reach.kind === 'linux' || (await reach.battery()) === null || (await (reach.kind === 'mac' ? systemSleepSwitch : windowsLidSwitch).allowed())

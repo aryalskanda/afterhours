@@ -1,9 +1,10 @@
 // How the machine is doing, for apps: Claude Code's version, disk, battery, load, the log's tail.
 // Read-only; nothing here touches a task.
 
-import { closeSync, fstatSync, openSync, readFileSync, readSync, statfsSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readSync, statfsSync } from 'node:fs'
 import { cpus, homedir, loadavg } from 'node:os'
 import type { HealthInfo } from '@afterhours/protocol'
+import { linuxBattery } from '../platform/power'
 import { cleanEnv } from '../shared/config'
 
 /** "85%; charging" from `pmset -g batt`, or a Linux battery's capacity and status. */
@@ -27,11 +28,7 @@ function battery(): HealthInfo['battery'] {
     const out = r.exitCode === 0 ? r.stdout.toString() : ''
     return /InternalBattery/.test(out) ? parseBattery(out, null) : null
   }
-  try {
-    return parseBattery(null, { capacity: readFileSync('/sys/class/power_supply/BAT0/capacity', 'utf8'), status: readFileSync('/sys/class/power_supply/BAT0/status', 'utf8') })
-  } catch {
-    return null // a server or a desktop: no battery
-  }
+  return process.platform === 'linux' ? linuxBattery() : null
 }
 
 let claudeVersionCache: { at: number; version: string | null } | null = null

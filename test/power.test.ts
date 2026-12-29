@@ -209,9 +209,18 @@ describe('staying awake for a while, tasks or not', () => {
 describe('awake with the lid closed', () => {
   test('Linux: a lock on the lid switch, no password; Windows: its own power settings', async () => {
     const linux = control({ kind: 'linux', canInhibitLid: true })
-    expect(await linux.power.lidClosed(true)).toEqual({ ok: true, text: 'While tasks run, the computer stays awake with its lid closed too.' })
+    expect(await linux.power.lidClosed(true)).toEqual({ ok: true, text: 'While tasks run, the computer stays awake with its lid closed too. Below 20% battery it may sleep.' })
     expect(linux.config()).toMatchObject({ keepAwake: true, keepAwakeLidClosed: true })
-    expect((await linux.power.status()).lidClosed).toEqual({ on: true, ready: true, holding: false })
+    expect((await linux.power.status()).lidClosed).toEqual({ on: true, ready: true, holding: false, note: null })
+    // A desktop that has its own way with the lid, or nobody logged in: that's said, wherever it shows.
+    const kde = control({ kind: 'linux', canInhibitLid: true, lidDesktop: 'LXQt' })
+    expect((await kde.power.lidClosed(true)).text).toContain('LXQt decides what closing the lid does')
+    expect((await kde.power.status()).lidClosed.note).toContain('LXQt decides')
+    kde.sys.batteryNow = null
+    expect((await kde.power.status()).lidClosed.note).toBeNull()
+    const greeter = control({ kind: 'linux', canInhibitLid: true, refused: () => true })
+    await greeter.power.lidClosed(true)
+    expect((await greeter.power.status()).lidClosed).toMatchObject({ on: true, holding: false, note: expect.stringContaining('cq awake lid on') })
     const noSystemd = control({ kind: 'linux', canInhibitLid: false })
     expect((await noSystemd.power.lidClosed(true)).ok).toBe(false)
     const wsl = control({ kind: 'wsl' })
@@ -302,7 +311,7 @@ describe('awake with the lid closed', () => {
     expect(t.logs.filter(l => l.includes('cq awake lid on'))).toHaveLength(1)
     expect((await t.power.lidClosed(true)).text).toContain('cq awake lid on')
     expect(t.config().keepAwakeLidClosed).toBe(false)
-    expect((await t.power.status()).lidClosed).toEqual({ on: false, ready: false, holding: false })
+    expect((await t.power.status()).lidClosed).toEqual({ on: false, ready: false, holding: false, note: null })
   })
 
   test('turned on and off from your phone; sleeping now turns sleep back on first', async () => {
@@ -310,7 +319,7 @@ describe('awake with the lid closed', () => {
     expect((await t.power.lidClosed(true)).ok).toBe(true)
     expect(t.config().keepAwakeLidClosed).toBe(true)
     await t.awake.tick(true)
-    expect((await t.power.status()).lidClosed).toEqual({ on: true, ready: true, holding: true })
+    expect((await t.power.status()).lidClosed).toEqual({ on: true, ready: true, holding: true, note: null })
     const r = await t.power.sleepNow({ by: 'iPhone' })
     expect(r.ok).toBe(true)
     expect(t.sleep.calls).toEqual([true, false])
@@ -404,7 +413,7 @@ describe('Windows: the lid action of the power plan', () => {
     const ok = mk()
     expect((await ok.power.lidClosed(true)).ok).toBe(true)
     expect(ok.config().keepAwakeLidClosed).toBe(true)
-    expect((await ok.power.status()).lidClosed).toEqual({ on: true, ready: true, holding: false })
+    expect((await ok.power.status()).lidClosed).toEqual({ on: true, ready: true, holding: false, note: null })
     sleep.allowedNow = false
     const no = mk()
     expect(await no.power.lidClosed(true)).toMatchObject({ ok: false })
@@ -560,6 +569,26 @@ describe('always reachable', () => {
     expect(linuxBattery(supplies({ BAT1: battery('Discharging') }))).toEqual({ pct: 64, charging: false })
     expect(linuxBattery(supplies({ mouse: { ...battery('Discharging'), scope: 'Device' } }))).toBeNull()
   })
+})
+
+test.skipIf(process.platform !== 'linux')('Linux: the lock on the lid switch is waited for, and a refused one is told', async () => {
+  const lock = (script: string) => new KeepAwake({ desktop: null, command: () => ['sh', '-c', script] })
+  const held = lock('sleep 0.1; echo held; sleep 30')
+  expect(await held.lidLock()).toBe(true)
+  await held.release()
+  expect(held.holding).toBe(false)
+  expect(await lock('exit 1').lidLock()).toBe(false)
+})
+
+test('turning the lid off leaves it held while always reachable needs it', async () => {
+  const sys = new FakePower('mac')
+  const sleep = new FakeSleepSwitch(sys)
+  const awake = new LidAwake({ system: sys, sleep, store: new Store(':memory:'), now: () => 1_000_000, log: () => {} })
+  let config: Config = { ...DEFAULT_CONFIG, keepAwakeLidClosed: true, alwaysReachable: true }
+  const power = new PowerControl({ system: sys, store: new Store(':memory:'), runner: { paused: false } as Runner, config: () => config, saveConfig: c => (config = c), notify: () => {}, now: () => 1_000_000, log: () => {}, lid: { awake, sleep } })
+  await awake.tick(true)
+  await power.lidClosed(false)
+  expect([config.keepAwakeLidClosed, awake.holds, sleep.calls]).toEqual([false, true, [true]])
 })
 
 test.skipIf(process.platform === 'win32')('what keeps it awake is started again when it ends by itself, but not at once', async () => {
