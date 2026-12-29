@@ -6,7 +6,7 @@ import type { Health } from '../daemon/main'
 import { parseAuthStatus } from '../daemon/account'
 import { updateNews } from '../daemon/updates'
 import { isTrusted } from '../daemon/sessions'
-import { readAdded } from '../shared/added'
+import { ruleThere } from './awake'
 import { BRAND } from '../shared/brand'
 import { findHost } from '../daemon/winterm'
 import { codeRoots, DEFAULT_CONFIG, findClaude, findExecutable, findGitBash, loadConfig, paths, readToken, type Config } from '../shared/config'
@@ -193,7 +193,7 @@ export async function checks(o: { health?: Health | null } = {}): Promise<Check[
     const desktop = laptop ? await desktopLid().blocked() : null
     if (desktop) warn(`Closing the lid still sleeps it: ${desktop} decides that, and ${BRAND.name} can't change it here. In its power settings, set it to do nothing`)
     else if (laptop && config.keepAwakeLidClosed) ok('Awake with the lid closed: on')
-    if (!readAdded()?.has('polkit-rule') && polkitVersion()) info('Staying awake works while you’re logged in, also with the screen locked', { hint: '. At the login screen too: run cq awake lid on', fix: [{ say: 'To have it at the login screen too, after a restart, say. It asks for your password once:', run: `${cq} awake ${config.keepAwakeLidClosed ? 'lid' : 'always'} on` }] })
+    if (polkitVersion() && !ruleThere()) info('Staying awake works while you’re logged in, also with the screen locked', { hint: '. At the login screen too: run cq awake lid on', fix: [{ say: 'To have it at the login screen too, after a restart, say. It asks for your password once:', run: `${cq} awake ${config.keepAwakeLidClosed ? 'lid' : 'always'} on` }] })
   }
   const reach = config.alwaysReachable ? powerSystem() : null
   if (reach) {

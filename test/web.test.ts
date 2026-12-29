@@ -481,13 +481,14 @@ describe('when it doesn’t answer', () => {
   })
 
   /** Answers from the `at`th time it's asked. */
-  async function up(at: number, o: { installed?: boolean; home?: string; starts?: boolean; cqPort?: string } = {}) {
+  async function up(at: number, o: { busy?: boolean; installed?: boolean; home?: string; starts?: boolean; cqPort?: string } = {}) {
     let asked = 0
     let restarts = 0
     if (o.cqPort) process.env.CQ_PORT = o.cqPort
     const said: string[] = []
     const got = await bringUp({
       ask: async () => (++asked >= at ? served : null),
+      busy: async () => o.busy ?? false,
       service: { installed: () => o.installed ?? true, home: () => o.home ?? CQ_HOME, restart: () => (restarts++, o.starts ?? true) },
       say: line => said.push(line),
       ms: 60,
@@ -500,7 +501,11 @@ describe('when it doesn’t answer', () => {
   test('it’s started, and waited for', async () => {
     const r = await up(3)
     expect([r.got, r.restarts]).toEqual([served, 1])
-    expect(r.said).toEqual(['Afterhours isn’t answering, so it’s being started…'])
+    expect(r.said).toEqual(['Afterhours isn’t running, so it’s being started…'])
+  })
+
+  test('one that runs but is slow is waited for, not started again', async () => {
+    expect(await up(4, { busy: true })).toEqual({ got: served, restarts: 0, said: ['Afterhours isn’t answering yet…'] })
   })
 
   test('one that was just starting is left to it', async () => {

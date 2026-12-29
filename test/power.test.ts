@@ -571,6 +571,26 @@ describe('always reachable', () => {
   })
 })
 
+test.skipIf(process.platform !== 'linux')('Linux: the lock on the lid switch is waited for, and a refused one is told', async () => {
+  const lock = (script: string) => new KeepAwake({ desktop: null, command: () => ['sh', '-c', script] })
+  const held = lock('sleep 0.1; echo held; sleep 30')
+  expect(await held.lidLock()).toBe(true)
+  await held.release()
+  expect(held.holding).toBe(false)
+  expect(await lock('exit 1').lidLock()).toBe(false)
+})
+
+test('turning the lid off leaves it held while always reachable needs it', async () => {
+  const sys = new FakePower('mac')
+  const sleep = new FakeSleepSwitch(sys)
+  const awake = new LidAwake({ system: sys, sleep, store: new Store(':memory:'), now: () => 1_000_000, log: () => {} })
+  let config: Config = { ...DEFAULT_CONFIG, keepAwakeLidClosed: true, alwaysReachable: true }
+  const power = new PowerControl({ system: sys, store: new Store(':memory:'), runner: { paused: false } as Runner, config: () => config, saveConfig: c => (config = c), notify: () => {}, now: () => 1_000_000, log: () => {}, lid: { awake, sleep } })
+  await awake.tick(true)
+  await power.lidClosed(false)
+  expect([config.keepAwakeLidClosed, awake.holds, sleep.calls]).toEqual([false, true, [true]])
+})
+
 test.skipIf(process.platform === 'win32')('what keeps it awake is started again when it ends by itself, but not at once', async () => {
   let now = 0
   let started = 0

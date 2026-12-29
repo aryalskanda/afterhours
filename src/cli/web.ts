@@ -24,7 +24,7 @@ import { VERSION } from '../shared/self'
 import { canOpenLinks, openLink } from './clipboard'
 import { checks, doctor, type Check } from './doctor'
 import { cqCommand } from './install'
-import { daemonPort } from './util'
+import { daemonPort, portTaken } from './util'
 import { here } from './web-commands'
 import { closedPage, found, page, type PageInfo } from './web-page'
 
@@ -283,17 +283,21 @@ const START_MS = 15_000
  * Starts it (running tasks aren't in it, they go on) and waits. Null when it doesn't come up.
  */
 export async function bringUp(
-  o: { ask?: () => Promise<Served | null>; service?: Pick<Service, 'installed' | 'home' | 'restart'>; say?: (line: string) => void; ms?: number; every?: number } = {},
+  o: { ask?: () => Promise<Served | null>; busy?: () => Promise<boolean>; service?: Pick<Service, 'installed' | 'home' | 'restart'>; say?: (line: string) => void; ms?: number; every?: number } = {},
 ): Promise<Served | null> {
-  const { ask = fromDaemon, service: svc = service(), say = console.log, ms = START_MS, every = 500 } = o
+  const { ask = fromDaemon, busy = () => portTaken(daemonPort()), service: svc = service(), say = console.log, ms = START_MS, every = 500 } = o
   // Another one's, or one on a port of its own for a test, isn't this one's to start.
   if (process.env.CQ_PORT || !samePath(svc.home() ?? '', CQ_HOME) || !svc.installed()) return null
   // It may be starting right now.
   await Bun.sleep(every)
   const up = await ask()
   if (up) return up
-  say(`${BRAND.name} isn’t answering, so it’s being started…`)
-  if (!svc.restart()) return null
+  // It runs, and is slow to answer: starting it again would lose what waits for you.
+  if (await busy()) say(`${BRAND.name} isn’t answering yet…`)
+  else {
+    say(`${BRAND.name} isn’t running, so it’s being started…`)
+    if (!svc.restart()) return null
+  }
   for (const end = Date.now() + ms; Date.now() < end; ) {
     await Bun.sleep(every)
     const served = await ask()
@@ -302,10 +306,12 @@ export async function bringUp(
   return null
 }
 
-/** Why it didn't start, as its log says. */
-function whyNot(): string {
+/** Why there's no page from it, as its log says. */
+async function whyNot(): Promise<string> {
+  const rest = 'so this page has only the checks, which say what’s wrong, and the commands.'
+  if (await portTaken(daemonPort())) return `What runs on port ${daemonPort()} didn’t answer as ${BRAND.name} does, ${rest} If it’s ${BRAND.name}, cq restart starts it again.\n`
   const last = logTail(paths.log, 3).map(line => `  ${line.replace(/^\S+Z /, '')}`)
-  return `${BRAND.name} didn’t start, so this page has only the checks, which say what’s wrong, and the commands.${last.length > 0 ? ` The end of its log:\n${last.join('\n')}` : ''}\n`
+  return `${BRAND.name} didn’t start, ${rest}${last.length > 0 ? ` The end of its log:\n${last.join('\n')}` : ''}\n`
 }
 
 /** The page from this terminal, until Ctrl-C. Nothing of it is written down. */
@@ -344,7 +350,7 @@ export async function web(): Promise<void> {
   let daemon = await fromDaemon()
   if (!daemon) {
     daemon = await bringUp()
-    if (!daemon && service().installed()) console.log(whyNot())
+    if (!daemon && service().installed()) console.log(await whyNot())
   }
   const { port, path, again } = daemon ?? fromHere()
   const end = 'This terminal serves the page: leave it open, and paste the commands in another one. Ctrl-C ends it.'

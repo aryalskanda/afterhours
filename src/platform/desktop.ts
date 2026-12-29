@@ -33,6 +33,15 @@ export class KeepAwake {
   }
   private readonly desktop: Pick<DesktopAwake, 'set'> | null
 
+  /** Whether the lock that was taken last is held: settles once it is, or was refused. */
+  private taken: Promise<boolean> = Promise.resolve(false)
+
+  /** Takes the lock on the lid switch too, and waits for it (Linux). */
+  async lidLock(): Promise<boolean> {
+    this.set(true, { lid: true })
+    return this.proc !== null && (await this.taken)
+  }
+
   /** Holding the computer awake right now. */
   get holding(): boolean {
     return this.proc !== null
@@ -63,9 +72,12 @@ export class KeepAwake {
         // Windows: powershell.exe stops once its input closes, which is when this process ends.
         const windows = isWindows || isWsl()
         if (argv) {
-          const proc = Bun.spawn(argv, { stdin: windows ? 'pipe' : 'ignore', stdout: 'ignore', stderr: 'ignore', windowsHide: true })
+          const proc = Bun.spawn(argv, { stdin: windows ? 'pipe' : 'ignore', stdout: isLinux && !windows ? 'pipe' : 'ignore', stderr: 'ignore', windowsHide: true })
           this.proc = proc
           void proc.exited.then(() => this.ended(proc))
+          // systemd-inhibit runs its command, which says so, once it has the lock.
+          const says = proc.stdout ? proc.stdout.getReader().read().then(r => !r.done, () => false) : true
+          this.taken = Promise.race([says, proc.exited.then(() => false), Bun.sleep(5000).then(() => false)])
         }
         this.lid = lid
       } catch {
@@ -111,7 +123,7 @@ export function keepAwakeCommand(pid: number, o: { lid?: boolean } = {}): string
     '--mode=block',
     'sh',
     '-c',
-    `while kill -0 ${pid} 2>/dev/null; do sleep 30; done`,
+    `echo held; while kill -0 ${pid} 2>/dev/null; do sleep 30; done`,
   ]
 }
 

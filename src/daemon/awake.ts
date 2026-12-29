@@ -29,6 +29,8 @@ export interface AwakeDeps {
   needsSetup?: () => void
   /** Sleep is back on, and the computer isn't being put to sleep already. */
   released?: () => void
+  /** How long nothing has to need it before it lets go: the message that the work is done goes first, and the next task may follow. */
+  graceMs?: number
 }
 
 export class LidAwake {
@@ -37,6 +39,10 @@ export class LidAwake {
   private checkedAt = 0
   private busy = false
   private failed = false
+  /** Since when nothing needs it. */
+  private idleAt: number | null = null
+  /** Turning sleep back on failed: not again before then. */
+  private releaseAt = 0
 
   constructor(private readonly d: AwakeDeps) {
     this.holding = Boolean(d.store.kvGet<{ since: number } | null>(LID_KEY))
@@ -54,10 +60,17 @@ export class LidAwake {
     try {
       const now = this.d.now()
       if (!want) {
-        if (this.holding) await this.release('nothing needs it awake')
+        this.idleAt ??= now
+        if (this.holding && now - this.idleAt >= (this.d.graceMs ?? 0) && now >= this.releaseAt) await this.release('nothing needs it awake')
         return
       }
+      this.idleAt = null
       if (now < this.retryAt) return
+      if (this.holding && this.releaseAt) {
+        // It went back only in part: off again, whole.
+        this.releaseAt = 0
+        await this.d.sleep.set(true)
+      }
       if (this.holding) {
         // While it holds: the battery, now and then.
         if (now - this.checkedAt < RETRY_MS) return
@@ -98,13 +111,21 @@ export class LidAwake {
     if (pauseMs) this.retryAt = this.d.now() + pauseMs
     if (!this.holding) return
     if (!(await this.d.sleep.set(false))) {
-      this.d.log(`awake: couldn't turn sleep back on (${why})${this.d.system.kind === 'mac' ? '; at the Mac: sudo pmset -a disablesleep 0' : ''}`)
+      const told = this.releaseAt > 0
+      this.releaseAt = this.d.now() + RETRY_MS
+      if (!told) this.d.log(`awake: couldn't turn sleep back on (${why})${this.d.system.kind === 'mac' ? '; at the Mac: sudo pmset -a disablesleep 0' : ''}`)
       return
     }
     this.holding = false
+    this.releaseAt = 0
     this.d.store.kvSet(LID_KEY, null)
     this.d.log(`awake: sleep is on again (${why})`)
     if (!pauseMs) this.d.released?.()
+  }
+
+  /** It didn't sleep after all: held again as soon as it's needed. */
+  stayedAwake(): void {
+    this.retryAt = 0
   }
 
   /** As the engine stops: sleep back on at once (it can't wait for a reply). */

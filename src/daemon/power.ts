@@ -290,7 +290,7 @@ export class PowerControl {
     }
     const config = this.d.config()
     this.d.saveConfig({ ...config, keepAwakeLidClosed: on, ...(on ? { keepAwake: true } : {}) })
-    if (!on) await this.d.lid?.awake.release('turned off')
+    // Off: let go of at the next look, unless always reachable still needs it (awake.ts).
     const note = on && this.d.system.kind === 'linux' ? await this.linuxNote(true) : null
     return {
       ok: true,
@@ -304,7 +304,8 @@ export class PowerControl {
   async sleepNow(o: { by: string }): Promise<{ ok: boolean; text: string }> {
     if (this.goingToSleep) return { ok: true, text: `The ${this.word} is already going to sleep.` }
     // Sleep turned off for tasks: on again, and left on while it sleeps.
-    await this.d.lid?.awake.release('sleeping now', 10 * 60_000)
+    // On Linux a short while does: it's asleep by then, and woken it's needed again.
+    await this.d.lid?.awake.release('sleeping now', this.d.system.kind === 'linux' ? 60_000 : 10 * 60_000)
     if (await this.d.system.sleepDisabled()) {
       // Something else turned sleep off (pmset disablesleep). With the sudo rule, turn it back on.
       if (!(this.d.lid && (await this.d.lid.sleep.set(false)) && !(await this.d.system.sleepDisabled()))) {
@@ -322,6 +323,7 @@ export class PowerControl {
         .then(() => this.d.system.sleepNow())
         .then(r => {
           if (!r.ok) {
+            this.d.lid?.awake.stayedAwake()
             this.d.log(`power: it didn't sleep: ${r.error}`)
             this.d.notify({ type: 'sleeping', by: o.by, quit: [], failed: `It didn't sleep: ${r.error}` })
           }

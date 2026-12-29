@@ -88,7 +88,7 @@ cq awake             # what's on now, and whether anything is in the way
 
 - **What it does:** it holds a systemd lock on sleep and on the lid switch. KDE, Xfce, Cinnamon and MATE handle the lid themselves, whatever lock is held, so there it also changes their own setting for it, only for as long as it's needed, and puts yours back after. Below 20% battery it may sleep.
 - **LXQt** has a setting that can't be changed reliably from outside: set the lid to do nothing in its power settings. `cq awake` and the app say so when it's needed.
-- **At the login screen** (after a restart, or when you've logged out) Linux doesn't let your account hold off sleep. Both commands offer to allow it. That takes your password once, and puts one file in place: `/etc/polkit-1/rules.d/49-afterhours.rules`, or on Ubuntu 22.04 `/etc/polkit-1/localauthority/50-local.d/afterhours.pkla`. It allows your account to hold off sleep and the lid switch, and to put the computer to sleep, and nothing else. `cq uninstall --all` removes it.
+- **At the login screen** (after a restart, or when you've logged out) Linux doesn't let your account hold off sleep. Both commands offer to allow it. That takes your password once, and puts one file in place: `/etc/polkit-1/rules.d/49-afterhours.rules`, or on Ubuntu 22.04 `/etc/polkit-1/localauthority/50-local.d/afterhours.pkla`. It allows your account to hold off sleep and the lid switch, and to put the computer to sleep, and nothing else. `cq awake rule` puts it there again, and `cq uninstall --all` removes it.
 - **To check it,** with a task running: `systemd-inhibit --list` shows Afterhours with `handle-lid-switch`.
 
 ## Behind a proxy

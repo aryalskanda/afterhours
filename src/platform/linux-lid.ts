@@ -18,7 +18,7 @@ import type { SleepSwitch } from './power'
 import { lidDesktop } from './session-bus'
 
 export interface ToolRun {
-  (argv: string[]): { code: number; out: string }
+  (argv: string[]): { code: number; out: string; err?: string }
 }
 
 interface Setting {
@@ -89,6 +89,10 @@ export interface LidDeps {
   /** The desktop that handles the lid itself, if one runs. */
   desktop: () => Promise<string | null>
   stateFile: string
+  /** Takes our lock on the lid switch, and says whether it's held. */
+  lock?: () => Promise<boolean>
+  /** Waits a moment, for the desktop to see a change. */
+  settle?: () => void
   log?: (line: string) => void
 }
 
@@ -96,6 +100,7 @@ export interface LidDeps {
 export class DesktopLid implements SleepSwitch {
   /** The desktop whose setting wouldn't change. */
   private stuck: string | null = null
+  private held = false
   /** On which power the setting put back last sleeps it for a closed lid, by a desktop that won't look at one that's closed already. */
   private sleeps = new Set<Setting['on']>()
 
@@ -112,16 +117,22 @@ export class DesktopLid implements SleepSwitch {
     return this.stuck === desktop || settingsOf(desktop, this.d).length === 0 ? desktop : null
   }
 
+  /** Whether our lock has to be on the lid switch: from before a setting changes until it's back. */
+  get holding(): boolean {
+    return this.held
+  }
+
   /** The lock counts either way, so a setting that can't be changed doesn't stop that: `blocked` tells. */
   async set(off: boolean): Promise<boolean> {
     if (!off) return this.setNow(false)
+    const fresh = !this.held
+    this.held = true
+    // First, as Xfce leaves the lid to logind at once, and logind looks at one that's closed already.
+    const locked = (await this.d.lock?.()) ?? true
     const desktop = await this.d.desktop()
-    const saved = this.saved()
-    if (saved && saved.desktop === desktop) return true // already ours (a crash before): keep the values saved then
-    // Nobody is logged in, or it's another desktop now: the one before gets its own back first.
-    if (saved && desktop) this.setNow(false)
+    if (desktop === 'Xfce' && !locked) return true
     const before = this.stuck
-    this.stuck = desktop && !this.hold(desktop) ? desktop : null
+    this.stuck = desktop && !this.take(desktop, fresh) ? desktop : null
     if (this.stuck && this.stuck !== before) this.d.log?.(`awake: couldn't change what closing the lid does in ${desktop}: set it to do nothing in its power settings`)
     return true
   }
@@ -131,14 +142,21 @@ export class DesktopLid implements SleepSwitch {
     await this.set(true)
   }
 
+  /** False when a setting couldn't be put back. What it was is kept then, for the next try. */
   setNow(off: boolean): boolean {
     // On is `set`'s: which desktop runs isn't known at once.
     if (off) return false
-    const saved = this.saved()
+    this.held = false
     this.sleeps.clear()
-    // Kept when that fails: it's tried again the next time, and as the daemon starts.
-    if (!saved || this.putBack(saved)) rmSync(this.d.stateFile, { force: true })
-    return true
+    const saved = this.saved()
+    if (!saved) {
+      rmSync(this.d.stateFile, { force: true })
+      return true
+    }
+    const ok = this.putBack(saved)
+    // Xfce takes the lid back from logind once it hears of it; until then our lock has to stay.
+    if (saved.desktop === 'Xfce') this.d.settle?.()
+    return ok
   }
 
   /** After it was put back: whether a lid that's closed already should have slept it, which nothing else sees to. */
@@ -146,37 +164,70 @@ export class DesktopLid implements SleepSwitch {
     return this.sleeps.has(plugged ? 'ac' : 'battery')
   }
 
-  private hold(desktop: string): boolean {
+  /** Has the desktop do nothing. `fresh`: not only looking again, so a setting of ours that went back since changes again. */
+  private take(desktop: string, fresh: boolean): boolean {
+    const saved = this.saved()
+    if (saved && saved.desktop !== desktop) return this.putBack(saved) && this.change(desktop)
+    if (!saved) return this.change(desktop)
+    if (!fresh) return true
+    // Ours already (after a crash, or it only went back in part). The values from before stay the ones saved.
+    let wrote = false
+    const ok = settingsOf(desktop, this.d).every(s => {
+      const was = saved.was[s.id]
+      if (was === undefined) return true
+      const now = this.read(s)
+      if (now === undefined) return false
+      if (now !== was) return true // ours, or changed by you since
+      wrote = true
+      return this.write(s, s.want)
+    })
+    if (wrote) this.reload(desktop)
+    return ok
+  }
+
+  private change(desktop: string): boolean {
     const settings = settingsOf(desktop, this.d)
     if (settings.length === 0) return false
-    const before = settings.map(s => ({ s, value: this.read(s) }))
-    const change = before.filter(({ s, value }) => value !== s.want)
-    if (change.length === 0) return true // it already does: nothing to put back
-    const saved: Saved = { desktop, was: Object.fromEntries(change.map(({ s, value }) => [s.id, value])) }
+    const was: Saved['was'] = {}
+    for (const s of settings) {
+      const value = this.read(s)
+      if (value === undefined) return false
+      if (value !== s.want) was[s.id] = value
+    }
+    const change = settings.filter(s => s.id in was)
+    if (change.length === 0) return true // it does nothing already: nothing to put back
+    const saved: Saved = { desktop, was }
     writeFileAtomic(this.d.stateFile, JSON.stringify(saved), 0o600)
-    // Read again: gsettings without its storage says it worked, and forgets it.
-    if (change.every(({ s }) => this.d.run(s.set(s.want)).code === 0 && this.read(s) === s.want)) {
+    if (change.every(s => this.write(s, s.want))) {
       this.reload(desktop)
       return true
     }
-    this.setNow(false)
+    this.putBack(saved)
     return false
   }
 
+  /** Puts the values back, and forgets them once they all are. */
   private putBack({ desktop, was }: Saved): boolean {
-    let ok = true
-    for (const s of settingsOf(desktop, this.d)) {
+    const settings = settingsOf(desktop, { ...this.d, plasma5: () => true })
+    // A tool that's gone since: nothing to put it back with.
+    let ok = Object.keys(was).every(id => settings.some(s => s.id === id))
+    for (const s of settings) {
       const before = was[s.id]
+      if (before === undefined) continue
+      const now = this.read(s)
+      if (now === undefined) {
+        ok = false
+        continue
+      }
       // Changed by you since: that's what you want now.
-      if (before === undefined || this.read(s) !== s.want) continue
+      if (now !== s.want) continue
       if (desktop === 'Xfce') this.xfceSleeps()
       // KDE sleeps where nothing is set (1 and 2: sleep, hibernate).
       else if (before === null || /^(1|2|'suspend'|'hibernate')$/.test(before)) this.sleeps.add(s.on)
-      if (this.d.run(before === null ? s.unset : s.set(before)).code === 0) continue
-      ok = false
-      this.d.log?.(`awake: couldn't put back what closing the lid does in ${desktop}: check it in its power settings`)
+      if (!this.write(s, before)) ok = false
     }
     this.reload(desktop)
+    if (ok) rmSync(this.d.stateFile, { force: true })
     return ok
   }
 
@@ -188,10 +239,18 @@ export class DesktopLid implements SleepSwitch {
     }
   }
 
-  private read(s: Setting): string | null {
+  /** Null: never set. Undefined: it couldn't be read (the desktop is going away, say). */
+  private read(s: Setting): string | null | undefined {
     const r = this.d.run(s.get)
     const value = r.out.trim()
-    return r.code !== 0 || value === '' || value === UNSET ? null : value
+    // xfconf-query's way to say it was never set.
+    if (r.code !== 0) return /does not exist/i.test(r.err ?? '') ? null : undefined
+    return value === UNSET ? null : value || undefined
+  }
+
+  /** Read again: gsettings without its storage says it worked, and forgets it. */
+  private write(s: Setting, value: string | null): boolean {
+    return this.d.run(value === null ? s.unset : s.set(value)).code === 0 && this.read(s) === value
   }
 
   private reload(desktop: string): void {
@@ -212,21 +271,23 @@ export class DesktopLid implements SleepSwitch {
 
 const systemRun: ToolRun = argv => {
   try {
-    const r = Bun.spawnSync(argv, { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: 5000 })
-    return { code: r.exitCode ?? 1, out: r.stdout.toString() }
+    // In English, for what `read` looks for.
+    const r = Bun.spawnSync(argv, { env: { ...process.env, LC_ALL: 'C' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 5000 })
+    return { code: r.exitCode ?? 1, out: r.stdout.toString(), err: r.stderr.toString() }
   } catch {
     return { code: 1, out: '' }
   }
 }
 
-export function desktopLid(log?: (line: string) => void): DesktopLid {
+export function desktopLid(o: Pick<LidDeps, 'log' | 'lock'> = {}): DesktopLid {
   return new DesktopLid({
     run: systemRun,
     has: tool => Bun.which(tool) !== null,
     plasma5: () => existsSync(join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'powermanagementprofilesrc')),
     desktop: () => lidDesktop(),
     stateFile: paths.lidAction,
-    log,
+    settle: () => Bun.sleepSync(400),
+    ...o,
   })
 }
 

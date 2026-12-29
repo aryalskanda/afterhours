@@ -24,9 +24,10 @@ const LOGIND = '/xfce4-power-manager/logind-handle-lid-switch'
 function computer(desktop: string | null, settings: Record<string, string> = {}, o: { tools?: string[]; plasma5?: boolean; forgets?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'cq-lid-'))
   dirs.push(dir)
-  const now = { desktop, settings: { ...settings }, refuses: false, reloads: 0, logs: [] as string[] }
+  const now = { desktop, settings: { ...settings }, refuses: false, gone: false, locks: true, did: [] as string[], reloads: 0, logs: [] as string[] }
   const tools = o.tools ?? ['gsettings', 'xfconf-query', 'kreadconfig6', 'kwriteconfig6']
   const write = (key: string, value: string | null) => {
+    now.did.push(value === null ? `${key} unset` : `${key} ${value}`)
     if (now.refuses) return { code: 1, out: '' }
     if (!o.forgets) {
       if (value === null) delete now.settings[key]
@@ -37,6 +38,7 @@ function computer(desktop: string | null, settings: Record<string, string> = {},
   const run = (argv: string[]) => {
     const [tool, verb] = argv
     const after = (flag: string) => argv[argv.indexOf(flag) + 1]!
+    if (now.gone) return { code: 1, out: '', err: 'Failed to connect' }
     if (tool === 'busctl') return now.reloads++, { code: 0, out: '' }
     if (tool === 'gsettings') {
       const key = argv[3]!
@@ -47,13 +49,13 @@ function computer(desktop: string | null, settings: Record<string, string> = {},
       const key = after('-p')
       if (argv.includes('-r')) return write(key, null)
       if (argv.includes('-s')) return write(key, after('-s'))
-      return key in now.settings ? { code: 0, out: `${now.settings[key]}\n` } : { code: 1, out: '' }
+      return key in now.settings ? { code: 0, out: `${now.settings[key]}\n` } : { code: 1, out: '', err: `Property "${key}" does not exist on channel` }
     }
     const key = `${after('--file')} ${after('--group')} ${after('--key')}`
     if (tool!.startsWith('kreadconfig')) return { code: 0, out: `${now.settings[key] ?? after('--default')}\n` }
     return write(key, argv.includes('--delete') ? null : argv.at(-1)!)
   }
-  const deps: LidDeps = { run, has: tool => tools.includes(tool), plasma5: () => o.plasma5 ?? false, desktop: async () => now.desktop, stateFile: join(dir, 'lid.json'), log: line => now.logs.push(line) }
+  const deps: LidDeps = { run, has: tool => tools.includes(tool), plasma5: () => o.plasma5 ?? false, desktop: async () => now.desktop, stateFile: join(dir, 'lid.json'), lock: async () => (now.did.push('lock'), now.locks), settle: () => void now.did.push('settle'), log: line => now.logs.push(line) }
   return { now, deps, lid: new DesktopLid(deps), saved: () => existsSync(deps.stateFile) }
 }
 
@@ -132,13 +134,51 @@ describe('a desktop that handles the lid itself', () => {
   test('couldn’t be put back: tried again the next time', async () => {
     const t = computer('Cinnamon', { [CINNAMON[0]!]: "'suspend'", [CINNAMON[1]!]: "'suspend'" })
     await t.lid.set(true)
-    t.now.refuses = true
-    t.lid.setNow(false)
-    expect(t.saved()).toBe(true)
-    t.now.refuses = false
-    t.lid.setNow(false)
+    // The desktop is going away: a setting that can't be read isn't one you changed.
+    for (const how of ['refuses', 'gone'] as const) {
+      t.now[how] = true
+      expect([t.lid.setNow(false), t.saved(), t.lid.holding]).toEqual([false, true, false])
+      t.now[how] = false
+    }
+    expect(new DesktopLid({ ...t.deps, has: () => false }).setNow(false)).toBe(false)
+    expect(t.lid.setNow(false)).toBe(true)
     expect(t.saved()).toBe(false)
     expect(t.now.settings[CINNAMON[0]!]).toBe("'suspend'")
+  })
+
+  test('went back only in part: the next hold sets it whole again, and the values from before stay', async () => {
+    const before = { [CINNAMON[0]!]: "'suspend'", [CINNAMON[1]!]: "'hibernate'" }
+    const t = computer('Cinnamon', before)
+    await t.lid.set(true)
+    t.now.gone = true
+    t.lid.setNow(false)
+    t.now.gone = false
+    t.now.settings[CINNAMON[0]!] = "'suspend'"
+    await t.lid.set(true)
+    expect(t.now.settings).toEqual({ [CINNAMON[0]!]: "'nothing'", [CINNAMON[1]!]: "'nothing'" })
+    // While it holds, one you set yourself is yours.
+    t.now.settings[CINNAMON[0]!] = "'suspend'"
+    await t.lid.again()
+    expect(t.now.settings[CINNAMON[0]!]).toBe("'suspend'")
+    t.lid.setNow(false)
+    expect(t.now.settings).toEqual(before)
+  })
+
+  test('the lock is there before the setting changes, and until Xfce has the lid back', async () => {
+    const t = computer('Xfce')
+    await t.lid.set(true)
+    expect(t.lid.holding).toBe(true)
+    t.lid.setNow(false)
+    expect(t.now.did).toEqual(['lock', `${LOGIND} true`, `${LOGIND} unset`, 'settle'])
+    expect(t.lid.holding).toBe(false)
+    // Refused: then Xfce keeps the lid, as nothing else would hold it.
+    const refused = computer('Xfce')
+    refused.now.locks = false
+    await refused.lid.set(true)
+    expect(refused.now.settings).toEqual({})
+    refused.now.locks = true
+    await refused.lid.again()
+    expect(refused.now.settings[LOGIND]).toBe('true')
   })
 
   test('says which desktop it can’t change, once, and still holds the lock', async () => {
@@ -209,6 +249,32 @@ test('needed again right after it was let go: held again at once', async () => {
   }
 })
 
+test('let go only once nothing needed it for a while; a failure is tried again a minute later, and said once', async () => {
+  const logs: string[] = []
+  let now = 1_000_000
+  const t = computer('Cinnamon', { [CINNAMON[0]!]: "'suspend'", [CINNAMON[1]!]: "'suspend'" })
+  const awake = new LidAwake({ system: new FakePower('linux'), sleep: t.lid, store: new Store(':memory:'), now: () => now, log: l => logs.push(l), graceMs: 10_000 })
+  const at = async (ms: number, want: boolean) => {
+    now += ms
+    await awake.tick(want)
+    return awake.holds
+  }
+  await at(0, true)
+  expect([await at(2000, false), await at(8000, false), await at(2000, true), await at(2000, false), await at(9000, false)]).toEqual([true, true, true, true, true])
+  t.now.gone = true
+  expect([await at(2000, false), await at(2000, false), await at(60_000, false)]).toEqual([true, true, true])
+  expect(logs.filter(l => l.includes('couldn\'t turn sleep back on'))).toHaveLength(1)
+  t.now.gone = false
+  expect(await at(60_000, false)).toBe(false)
+  expect(t.saved()).toBe(false)
+  // Told to sleep, but it didn't: held again at once.
+  await at(2000, true)
+  await awake.release('sleeping now', 60_000)
+  expect(await at(2000, true)).toBe(false)
+  awake.stayedAwake()
+  expect(await at(2000, true)).toBe(true)
+})
+
 test('a lid that’s shut counts only without another screen', () => {
   const says = (closed: boolean, docked: boolean) => lidShut(argv => ({ code: 0, out: `b ${argv.at(-1) === 'LidClosed' ? closed : docked}\n` }))
   expect([says(true, false), says(true, true), says(false, false)]).toEqual([true, false, false])
@@ -238,7 +304,7 @@ describe('with nobody logged in', () => {
       const noted: string[] = []
       const placed: string[] = []
       const r = await atTerminal([answer], async () =>
-        offerRule({ tty: true, there: () => false, version: () => '124', sudo: () => true, user: 'ana', place: rule => (placed.push(rule.file), true), note: (what, by) => void noted.push(`${what} ${by ?? ''}`.trim()), ...o }),
+        offerRule({ tty: true, there: () => undefined, version: () => '124', sudo: () => true, user: 'ana', place: rule => (placed.push(rule.file), true), note: (what, by) => void noted.push(`${what} ${by ?? ''}`.trim()), ...o }),
       )
       return { ...r, placed, noted: noted.filter(n => n !== 'earlier') }
     }
@@ -249,7 +315,11 @@ describe('with nobody logged in', () => {
     expect([no.placed, no.noted]).toEqual([[], []])
     expect(no.shown).toContain('while you’re logged in')
     expect((await offer('y', { place: () => false })).noted).toEqual([])
-    expect((await offer('y', { there: () => true })).asked).toEqual([])
+    expect((await offer('y', { there: () => '/etc/polkit-1/rules.d/49-afterhours.rules' })).asked).toEqual([])
+    // The rule for an older polkit isn't read after a system update.
+    expect((await offer('y', { there: () => '/etc/polkit-1/localauthority/50-local.d/afterhours.pkla' })).placed).toHaveLength(1)
+    const again = await offer('', { sure: true })
+    expect([again.asked, again.placed.length]).toEqual([[], 1])
     for (const quiet of [{ tty: false }, { version: () => null }, { sudo: () => false }, { user: 'an a' }]) {
       const r = await offer('y', quiet)
       expect([r.asked, r.placed]).toEqual([[], []])

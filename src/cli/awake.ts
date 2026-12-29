@@ -19,7 +19,7 @@ import { BRAND } from '../shared/brand'
 import { loadConfig, saveConfig, type Config } from '../shared/config'
 import { confirmYes, runHere } from './util'
 
-const USAGE = 'Usage: cq awake [status] | cq awake on|off | cq awake lid on|off | cq awake always on|off'
+const USAGE = 'Usage: cq awake [status] | cq awake on|off | cq awake lid on|off | cq awake always on|off | cq awake rule (Linux)'
 
 /** Asks for your password (in this terminal) to put the sudo rule in place; true once it works. */
 export async function installRule(): Promise<boolean> {
@@ -41,6 +41,12 @@ export async function installRule(): Promise<boolean> {
 
 const byDesktop = (desktop: string) => `${desktop} decides what closing the lid does, and ${BRAND.name} can’t change that here: in its power settings, set it to do nothing.`
 
+/** Whether the rule was put where this system's polkit reads it. */
+export function ruleThere(version = polkitVersion()): boolean {
+  const file = readAdded()?.get('polkit-rule')
+  return Boolean(file && version && polkitRule('x', version).file === file)
+}
+
 /** Puts root's file in place; false when it isn't. */
 function placeRule(rule: PolkitRule): boolean {
   const dir = mkdtempSync(join(tmpdir(), 'cq-awake-'))
@@ -58,10 +64,9 @@ function placeRule(rule: PolkitRule): boolean {
  * terminal to answer. Without it everything works while you're logged in.
  */
 export function offerRule(
-  o: { tty?: boolean; there?: () => boolean; version?: () => string | null; sudo?: () => boolean; place?: (rule: PolkitRule) => boolean; user?: string; note?: typeof noteAdded } = {},
+  o: { sure?: boolean; tty?: boolean; there?: () => string | undefined; version?: () => string | null; sudo?: () => boolean; place?: (rule: PolkitRule) => boolean; user?: string; note?: typeof noteAdded } = {},
 ): void {
-  const { tty = process.stdin.isTTY === true, there = () => readAdded()?.has('polkit-rule') ?? false, version = polkitVersion, sudo = () => Bun.which('sudo') !== null, place = placeRule, user = userInfo().username, note = noteAdded } = o
-  if (there()) return
+  const { sure = false, tty = process.stdin.isTTY === true, there = () => readAdded()?.get('polkit-rule'), version = polkitVersion, sudo = () => Bun.which('sudo') !== null, place = placeRule, user = userInfo().username, note = noteAdded } = o
   const now = 'It works while you’re logged in at the computer; a locked screen is fine.'
   const polkit = version()
   let rule: PolkitRule | null = null
@@ -70,10 +75,12 @@ export function offerRule(
   } catch {
     // An account name this doesn't put in a rule.
   }
+  // Only root can look whether it's still there. After a system update, polkit may read another file.
+  if (rule && there() === rule.file) return console.log('It works at the login screen too. If it doesn’t, put the rule for that in place again: cq awake rule')
   if (!rule) return console.log(now)
-  if (!tty) return console.log(`${now} To have it at the login screen too, run this in a terminal.`)
-  console.log(`\n${now} At the login screen, after a restart say, Linux doesn’t allow it.`)
-  if (!confirmYes(`Allow ${BRAND.name} to do it there too? It asks for your password once (${rule.file})`)) return
+  if (!tty && !sure) return console.log(`${now} To have it at the login screen too, run this in a terminal.`)
+  if (!sure) console.log(`\n${now} At the login screen, after a restart say, Linux doesn’t allow it.`)
+  if (!sure && !confirmYes(`Allow ${BRAND.name} to do it there too? It asks for your password once (${rule.file})`)) return
   if (!place(rule)) return console.log('That didn’t work, so it’s as before: it works while you’re logged in.')
   if (readAdded() === null) note('earlier')
   note('polkit-rule', rule.file)
@@ -96,7 +103,7 @@ export async function awakeCommand(args: string[]): Promise<boolean> {
       const desktop = config.keepAwakeLidClosed || config.alwaysReachable ? await desktopLid().blocked() : null
       console.log(`With the lid closed: ${config.keepAwakeLidClosed ? (desktop ? 'on, but see below' : 'stays awake too') : 'sleeps (cq awake lid on to change)'}`)
       if (desktop) console.log(byDesktop(desktop))
-      console.log(`With nobody logged in: ${readAdded()?.has('polkit-rule') ? 'the same' : 'it may sleep (cq awake lid on asks to change that)'}`)
+      console.log(`With nobody logged in: ${ruleThere() ? 'the same' : 'it may sleep (cq awake lid on asks to change that)'}`)
     } else if (power?.kind === 'wsl') {
       const ready = await windowsLidSwitch.allowed()
       console.log(`With the lid closed: ${config.keepAwakeLidClosed ? (ready ? 'stays awake too (the power plan’s lid action is "do nothing" while tasks run)' : 'on, but Windows wouldn’t let Afterhours change it: set "When I close the lid: Do nothing" in Windows’ power settings') : 'sleeps (cq awake lid on to change)'}`)
@@ -106,6 +113,10 @@ export async function awakeCommand(args: string[]): Promise<boolean> {
   if (sub === 'on' || sub === 'off') {
     saveConfig({ ...config, keepAwake: sub === 'on', ...(sub === 'off' ? { keepAwakeLidClosed: false } : {}) })
     console.log(sub === 'on' ? `While tasks run, the ${word} stays awake.` : `The ${word} sleeps as it usually does, tasks or not.`)
+    return true
+  }
+  if (sub === 'rule' && power?.kind === 'linux') {
+    offerRule({ sure: true, there: () => undefined })
     return true
   }
   if (sub === 'always' && (value === 'on' || value === 'off')) return always(value === 'on', config, power, word)
