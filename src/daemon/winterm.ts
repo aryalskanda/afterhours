@@ -11,6 +11,7 @@ import { SerializeAddon } from '@xterm/addon-serialize'
 import { Terminal } from '@xterm/headless'
 import type { ServerWebSocket } from 'bun'
 import { ensureToken, paths, readToken, writeFileAtomic } from '../shared/config'
+import { localFetch } from '../shared/local'
 import type { PaneInfo, TmuxDriver } from './tmux'
 
 /** The size tmux windows get elsewhere (new-session -x 200 -y 50). */
@@ -66,7 +67,7 @@ export async function findHost(): Promise<{ url: string; pid: number } | null> {
   if (!a) return null
   const url = `http://127.0.0.1:${a.port}`
   try {
-    const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(1500) })
+    const res = await localFetch(`${url}/health`, { signal: AbortSignal.timeout(1500) })
     return res.ok ? { url, pid: a.pid } : null
   } catch {
     return null
@@ -305,7 +306,7 @@ export class WinTerm implements TmuxDriver {
   private async call(method: 'GET' | 'POST', path: string, body?: unknown): Promise<Response> {
     const token = readToken() ?? ''
     const send = (base: string) =>
-      fetch(`${base}${path}`, {
+      localFetch(`${base}${path}`, {
         method,
         headers: { 'x-cq-token': token, ...(body ? { 'content-type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,

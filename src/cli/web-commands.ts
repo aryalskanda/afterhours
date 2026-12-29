@@ -141,8 +141,17 @@ function settingUp(env: Env): Card[] {
       ? [
           {
             title: 'Keep working with the lid closed',
-            say: `Only while tasks run.${env.os === 'mac' ? ' It asks for your password once.' : ''}`,
+            say: `Only while tasks run.${env.os === 'mac' ? ' It asks for your password once.' : env.os === 'linux' ? ' It can ask for your password once, to work at the login screen too.' : ''}`,
             lines: [{ run: `${cq} awake lid on` }, { say: 'Back to sleeping when it closes:', run: `${cq} awake lid off` }],
+          },
+        ]
+      : []),
+    ...(env.lid
+      ? [
+          {
+            title: 'Always reach it from your phone',
+            say: 'It stays awake whenever it’s plugged in, tasks or not.',
+            lines: [{ run: `${cq} awake always on` }, { say: 'Back to sleeping as usual:', run: `${cq} awake always off` }],
           },
         ]
       : []),

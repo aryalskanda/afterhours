@@ -7,6 +7,7 @@ import { updateNotice } from '../daemon/updates'
 import { findHost, runTermHost } from '../daemon/winterm'
 import { BRAND } from '../shared/brand'
 import { CQ_HOME, expandHome, findExecutable, loadConfig, paths, readToken, saveConfig, TMUX_SESSION, TMUX_SOCKET } from '../shared/config'
+import { localFetch } from '../shared/local'
 import { VERSION } from '../shared/self'
 import type { LaunchSpec } from '../shared/types'
 import { doctor, report } from './doctor'
@@ -59,7 +60,7 @@ async function remote(text: string): Promise<void> {
   const token = readToken()
   try {
     if (!token) throw new Error('no token yet')
-    const res = await fetch(daemonUrl('/api/command'), {
+    const res = await localFetch(daemonUrl('/api/command'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-cq-token': token },
       body: JSON.stringify({ text, cwd: process.cwd() }),
@@ -79,7 +80,7 @@ async function launch(id: number): Promise<void> {
   let spec: LaunchSpec | null = null
   for (let i = 0; i < 20 && !spec; i++) {
     try {
-      const res = await fetch(daemonUrl(`/api/jobs/${id}/launch`), { headers: { 'x-cq-token': token } })
+      const res = await localFetch(daemonUrl(`/api/jobs/${id}/launch`), { headers: { 'x-cq-token': token } })
       if (res.ok) spec = (await res.json()) as LaunchSpec
     } catch {
       // daemon busy or restarting
@@ -108,7 +109,7 @@ async function relay(path: string, o: { maxSec: number; fallback?: string }): Pr
   let out = ''
   try {
     if (!token) throw new Error('no token')
-    const res = await fetch(`http://127.0.0.1:${process.env.CQ_PORT || 7787}${path}?job=${encodeURIComponent(job)}`, {
+    const res = await localFetch(`http://127.0.0.1:${process.env.CQ_PORT || 7787}${path}?job=${encodeURIComponent(job)}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-cq-token': token },
       body: await Bun.stdin.text(),

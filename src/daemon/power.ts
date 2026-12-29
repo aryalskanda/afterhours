@@ -4,6 +4,7 @@
 // (platform/power.ts): no keep-awake app to install.
 
 import { machineWord, type PowerKind, type PowerSystem, type SleepSwitch } from '../platform/power'
+import { BRAND } from '../shared/brand'
 import type { Config } from '../shared/config'
 import type { LidAwake } from './awake'
 import { formatClock } from './limits'
@@ -30,9 +31,10 @@ export interface PowerStatus {
   keepAwake: boolean
   /**
    * Awake with the lid closed while tasks run: `on` (the setting), `ready` (it can be done here: on
-   * a Mac, once the sudo rule is in place), `holding` (held for tasks right now).
+   * a Mac, once the sudo rule is in place), `holding` (held for tasks right now), `note` (Linux: why
+   * closing the lid still sleeps it, and what to do, in a sentence).
    */
-  lidClosed: { on: boolean; ready: boolean; holding: boolean }
+  lidClosed: { on: boolean; ready: boolean; holding: boolean; note: string | null }
   /** Staying awake for a while even with nothing running (stayAwake): until when, and for how many hours it was asked. */
   awake: { until: number; hours: number } | null
   /**
@@ -82,7 +84,7 @@ export interface PowerDeps {
   now: () => number
   log: (line: string) => void
   later?: (run: () => void, ms: number) => void
-  /** macOS (through the sudo rule) and Windows (the power plan's lid action): awake with the lid closed. */
+  /** Awake with the lid closed: through the sudo rule (macOS), the power plan's lid action (Windows), or a lock and the desktop's setting (Linux). */
   lid?: { awake: LidAwake; sleep: SleepSwitch }
   /** Linux: whether systemd-inhibit is there to hold off the lid switch. */
   canInhibitLid?: boolean
@@ -91,8 +93,8 @@ export interface PowerDeps {
   /** The system wouldn't let it be held awake (Linux, with nobody logged in). */
   refusedAwake?: () => boolean
   /** Lets go of what holds it awake, right before it sleeps: a lock on Linux stops that too. */
-  letGo?: () => void
-  /** Linux: the desktop that decides itself what closing the lid does (platform/session-bus.ts). */
+  letGo?: () => void | Promise<void>
+  /** Linux: the desktop that sleeps it when the lid closes, and whose setting can't be changed from here (platform/linux-lid.ts). */
   lidDesktop?: () => Promise<string | null>
   /** A chain reaction is under way: it queues its next task by itself, so an empty queue isn't the end. */
   chained?: () => boolean
@@ -164,16 +166,19 @@ export class PowerControl {
 
   /** What stands in the way of Always reachable: a refusal, or what a closed lid still needs; null when it's fine. */
   private async reachNote(): Promise<string | null> {
-    if (this.d.system.kind === 'linux') {
-      if (this.reachable() && this.d.refusedAwake?.()) return 'Linux only allows this while you’re logged in at the computer, and nobody is. Log in there; a locked screen is fine.'
-      const desktop = await this.d.lidDesktop?.()
-      if (!desktop || (await this.d.system.battery()) === null) return null
-      return `${desktop} decides what closing the lid does: in its power settings, set it to do nothing while plugged in.`
-    }
+    if (this.d.system.kind === 'linux') return this.linuxNote(this.reachable(), ' while plugged in')
     if ((await this.lidReady()) || (await this.d.system.battery()) === null) return null
     return this.d.system.kind === 'mac'
       ? 'Closing the lid still sleeps it. To stop that, run this once at the Mac, in Terminal: cq awake always on'
       : 'Closing the lid still sleeps it, because Windows wouldn’t let Afterhours change that. In Windows’ power settings, set “When I close the lid: Do nothing”.'
+  }
+
+  /** Linux: nobody is logged in to hold it awake (`wanted`: it should be now), or a desktop that has its own way with the lid. */
+  private async linuxNote(wanted: boolean, when = ''): Promise<string | null> {
+    if (wanted && this.d.refusedAwake?.()) return 'Linux only allows this while you’re logged in at the computer, and nobody is. Log in there (a locked screen is fine), or allow it always: run this there once, in a terminal: cq awake lid on'
+    const desktop = await this.d.lidDesktop?.()
+    if (!desktop || (await this.d.system.battery()) === null) return null
+    return `${desktop} decides what closing the lid does, and ${BRAND.name} can’t change that here: in its power settings, set it to do nothing${when}.`
   }
 
   /** Whether Always reachable can be done here: on Linux it takes systemd. */
@@ -223,7 +228,9 @@ export class PowerControl {
     const reach = config.alwaysReachable
     const [disabled, idle, ready, note] = await Promise.all([this.d.system.sleepDisabled(), this.d.system.idleSeconds(), this.lidReady(), reach ? this.reachNote() : null])
     const plan = this.plan()
-    const holding = config.keepAwakeLidClosed && (this.d.system.kind !== 'linux' ? (this.d.lid?.awake.holds ?? false) : (this.d.holdingAwake?.() ?? false))
+    const linux = this.d.system.kind === 'linux'
+    const holding = config.keepAwakeLidClosed && (this.d.lid?.awake.holds ?? linux) && (!linux || (this.d.holdingAwake?.() ?? false))
+    const lidNote = linux && config.keepAwakeLidClosed && this.lidSupported ? await this.linuxNote(true) : null
     return {
       kind: this.d.system.kind,
       apps: [],
@@ -233,7 +240,7 @@ export class PowerControl {
       idleSeconds: idle,
       running: this.d.store.running().at(-1)?.id ?? null,
       keepAwake: config.keepAwake,
-      lidClosed: { on: config.keepAwakeLidClosed && this.lidSupported, ready, holding },
+      lidClosed: { on: config.keepAwakeLidClosed && this.lidSupported, ready, holding, note: lidNote },
       awake: (h => (h ? { until: h.until, hours: h.hours } : null))(this.hold()),
       ...(this.reachSupported ? { reach: { on: reach, plugged: this.plugged, holding: this.reachable() && (this.d.holdingAwake?.() ?? true), note } } : {}),
     }
@@ -284,10 +291,11 @@ export class PowerControl {
     const config = this.d.config()
     this.d.saveConfig({ ...config, keepAwakeLidClosed: on, ...(on ? { keepAwake: true } : {}) })
     if (!on) await this.d.lid?.awake.release('turned off')
+    const note = on && this.d.system.kind === 'linux' ? await this.linuxNote(true) : null
     return {
       ok: true,
       text: on
-        ? `While tasks run, the ${this.word} stays awake with its lid closed too.${this.d.system.kind !== 'linux' ? ' Below 20% battery it may sleep.' : ''}`
+        ? (note ?? `While tasks run, the ${this.word} stays awake with its lid closed too. Below 20% battery it may sleep.`)
         : `Closing the lid sleeps the ${this.word} again, tasks or not.${this.still()}`,
     }
   }
@@ -310,9 +318,8 @@ export class PowerControl {
     this.d.notify({ type: 'sleeping', by: o.by, quit: [] })
     this.d.log(`power: going to sleep (asked from ${o.by})`)
     ;(this.d.later ?? setTimeout)(() => {
-      this.d.letGo?.()
-      void this.d.system
-        .sleepNow()
+      void Promise.resolve(this.d.letGo?.())
+        .then(() => this.d.system.sleepNow())
         .then(r => {
           if (!r.ok) {
             this.d.log(`power: it didn't sleep: ${r.error}`)

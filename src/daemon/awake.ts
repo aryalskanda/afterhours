@@ -3,7 +3,9 @@
 // `keepAwakeLidClosed` on, sleep is turned off altogether while there's work (`pmset disablesleep`)
 // and back on when it's done; with `alwaysReachable` on, for as long as it's plugged in (power.ts).
 // It needs the sudo rule `cq awake lid on` (or `cq awake always on`) puts in place. Sleep is only ever turned back on if this turned it off, and a low battery turns it back on.
-// On Windows the same happens to the power plan's lid action (platform/power.ts), which needs no rule.
+// On Windows the same happens to the power plan's lid action (platform/power.ts), which needs no rule. On
+// Linux it's a lock on the lid switch (platform/desktop.ts), held while this holds, and the setting of a
+// desktop that handles the lid itself (platform/linux-lid.ts).
 
 import type { PowerSystem, SleepSwitch } from '../platform/power'
 import type { Store } from './store'
@@ -18,13 +20,15 @@ const RETRY_MS = 60_000
 const RETRY_FAILED_MS = 5 * 60_000
 
 export interface AwakeDeps {
-  system: Pick<PowerSystem, 'sleepDisabled' | 'battery'>
+  system: Pick<PowerSystem, 'kind' | 'sleepDisabled' | 'battery'>
   sleep: SleepSwitch
   store: Store
   now: () => number
   log: (line: string) => void
   /** Called when sleep couldn't be turned off, so the person can be told how to fix it. */
   needsSetup?: () => void
+  /** Sleep is back on, and the computer isn't being put to sleep already. */
+  released?: () => void
 }
 
 export class LidAwake {
@@ -61,7 +65,7 @@ export class LidAwake {
         if (await this.low()) {
           await this.release(`the battery is below ${LOW_BATTERY_PCT}%`)
           this.retryAt = now + RETRY_MS
-        }
+        } else await this.d.sleep.again?.()
         return
       }
       this.retryAt = now + RETRY_MS
@@ -80,6 +84,8 @@ export class LidAwake {
       this.failed = false
       this.holding = true
       this.checkedAt = now
+      // Let go and needed again a moment later (the next task): held again at once.
+      this.retryAt = 0
       this.d.store.kvSet(LID_KEY, { since: now })
       this.d.log('awake: sleep is off, lid closed or not')
     } finally {
@@ -92,12 +98,13 @@ export class LidAwake {
     if (pauseMs) this.retryAt = this.d.now() + pauseMs
     if (!this.holding) return
     if (!(await this.d.sleep.set(false))) {
-      this.d.log(`awake: couldn't turn sleep back on (${why}); at the Mac: sudo pmset -a disablesleep 0`)
+      this.d.log(`awake: couldn't turn sleep back on (${why})${this.d.system.kind === 'mac' ? '; at the Mac: sudo pmset -a disablesleep 0' : ''}`)
       return
     }
     this.holding = false
     this.d.store.kvSet(LID_KEY, null)
     this.d.log(`awake: sleep is on again (${why})`)
+    if (!pauseMs) this.d.released?.()
   }
 
   /** As the engine stops: sleep back on at once (it can't wait for a reply). */

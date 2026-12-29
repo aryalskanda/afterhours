@@ -1,7 +1,9 @@
 // `cq awake`: keeping the computer awake while tasks run. Idle sleep is held off by default
 // (keepAwake). `cq awake always on` keeps it awake whenever it's plugged in, tasks or not and lid
-// closed or not, so a phone can always reach it (alwaysReachable). `cq awake lid on` keeps it awake with the lid closed too: on Linux, a systemd-inhibit
-// lock on the lid switch; on a Mac it takes turning sleep off (pmset disablesleep) and so root: it
+// closed or not, so a phone can always reach it (alwaysReachable). `cq awake lid on` keeps it awake
+// with the lid closed too: on Linux, a systemd-inhibit lock on the lid switch, and the setting of a
+// desktop that handles the lid itself (platform/linux-lid.ts), with a rule for when nobody is logged in,
+// which takes your password once; on a Mac it takes turning sleep off (pmset disablesleep) and so root: it
 // asks for your password once, to put a sudo rule in place that allows exactly that and nothing else
 // (platform/power.ts). On Windows, the power plan's lid action is set to "do nothing" while tasks run
 // and put back after; no rights needed.
@@ -11,8 +13,11 @@ import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { LOW_BATTERY_PCT } from '../daemon/awake'
 import { machineWord, powerSystem, SUDOERS_FILE, sudoersRule, systemSleepSwitch, windowsLidSwitch, type PowerSystem } from '../platform/power'
-import { lidDesktop } from '../platform/session-bus'
+import { desktopLid, polkitRule, polkitVersion, type PolkitRule } from '../platform/linux-lid'
+import { noteAdded, readAdded } from '../shared/added'
+import { BRAND } from '../shared/brand'
 import { loadConfig, saveConfig, type Config } from '../shared/config'
+import { confirmYes, runHere } from './util'
 
 const USAGE = 'Usage: cq awake [status] | cq awake on|off | cq awake lid on|off | cq awake always on|off'
 
@@ -34,6 +39,47 @@ export async function installRule(): Promise<boolean> {
   }
 }
 
+const byDesktop = (desktop: string) => `${desktop} decides what closing the lid does, and ${BRAND.name} can’t change that here: in its power settings, set it to do nothing.`
+
+/** Puts root's file in place; false when it isn't. */
+function placeRule(rule: PolkitRule): boolean {
+  const dir = mkdtempSync(join(tmpdir(), 'cq-awake-'))
+  const file = join(dir, 'rule')
+  try {
+    writeFileSync(file, rule.text, { mode: 0o600 })
+    return runHere(['sudo', 'install', '-D', '-m', '0644', '-o', 'root', '-g', 'root', file, rule.file])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Linux: offers the rule for when nobody is logged in, once it isn't there yet and someone is at the
+ * terminal to answer. Without it everything works while you're logged in.
+ */
+export function offerRule(
+  o: { tty?: boolean; there?: () => boolean; version?: () => string | null; sudo?: () => boolean; place?: (rule: PolkitRule) => boolean; user?: string; note?: typeof noteAdded } = {},
+): void {
+  const { tty = process.stdin.isTTY === true, there = () => readAdded()?.has('polkit-rule') ?? false, version = polkitVersion, sudo = () => Bun.which('sudo') !== null, place = placeRule, user = userInfo().username, note = noteAdded } = o
+  if (there()) return
+  const now = 'It works while you’re logged in at the computer; a locked screen is fine.'
+  const polkit = version()
+  let rule: PolkitRule | null = null
+  try {
+    rule = polkit && sudo() ? polkitRule(user, polkit) : null
+  } catch {
+    // An account name this doesn't put in a rule.
+  }
+  if (!rule) return console.log(now)
+  if (!tty) return console.log(`${now} To have it at the login screen too, run this in a terminal.`)
+  console.log(`\n${now} At the login screen, after a restart say, Linux doesn’t allow it.`)
+  if (!confirmYes(`Allow ${BRAND.name} to do it there too? It asks for your password once (${rule.file})`)) return
+  if (!place(rule)) return console.log('That didn’t work, so it’s as before: it works while you’re logged in.')
+  if (readAdded() === null) note('earlier')
+  note('polkit-rule', rule.file)
+  console.log('Allowed. It works at the login screen too.')
+}
+
 export async function awakeCommand(args: string[]): Promise<boolean> {
   const config = loadConfig()
   const power = powerSystem()
@@ -47,7 +93,10 @@ export async function awakeCommand(args: string[]): Promise<boolean> {
       console.log(`With the lid closed: ${config.keepAwakeLidClosed ? (ready ? 'stays awake too' : 'on, but not set up: run cq awake lid on') : 'sleeps (cq awake lid on to change)'}`)
       if (await power.sleepDisabled()) console.log('Sleep is turned off on this Mac right now.')
     } else if (power?.kind === 'linux') {
-      console.log(`With the lid closed: ${config.keepAwakeLidClosed ? 'stays awake too (a systemd-inhibit lock on the lid switch)' : 'sleeps (cq awake lid on to change)'}`)
+      const desktop = config.keepAwakeLidClosed || config.alwaysReachable ? await desktopLid().blocked() : null
+      console.log(`With the lid closed: ${config.keepAwakeLidClosed ? (desktop ? 'on, but see below' : 'stays awake too') : 'sleeps (cq awake lid on to change)'}`)
+      if (desktop) console.log(byDesktop(desktop))
+      console.log(`With nobody logged in: ${readAdded()?.has('polkit-rule') ? 'the same' : 'it may sleep (cq awake lid on asks to change that)'}`)
     } else if (power?.kind === 'wsl') {
       const ready = await windowsLidSwitch.allowed()
       console.log(`With the lid closed: ${config.keepAwakeLidClosed ? (ready ? 'stays awake too (the power plan’s lid action is "do nothing" while tasks run)' : 'on, but Windows wouldn’t let Afterhours change it: set "When I close the lid: Do nothing" in Windows’ power settings') : 'sleeps (cq awake lid on to change)'}`)
@@ -76,7 +125,13 @@ export async function awakeCommand(args: string[]): Promise<boolean> {
       return false
     }
     saveConfig({ ...config, keepAwake: true, keepAwakeLidClosed: true })
-    console.log('Done. While tasks run, closing the lid doesn’t sleep the computer; once they’re done, it does again.')
+    const desktop = await desktopLid().blocked()
+    if (desktop) console.log(`It’s on, but closing the lid still sleeps the computer. ${byDesktop(desktop)}`)
+    else {
+      console.log('Done. While tasks run, closing the lid doesn’t sleep the computer; once they’re done, it does again.')
+      console.log(`On battery below ${LOW_BATTERY_PCT}% it may sleep. Turn it off with: cq awake lid off`)
+    }
+    offerRule()
     return true
   }
   if (power?.kind === 'wsl') {
@@ -124,8 +179,9 @@ async function always(on: boolean, config: Config, power: PowerSystem | null, wo
   saveConfig({ ...loadConfig(), alwaysReachable: true })
   console.log(`Done. The ${word} stays awake whenever it's plugged in, tasks or not${laptop ? (lid ? ', lid closed or not. On battery it sleeps as usual.' : '. On battery it sleeps as usual.') : '.'}`)
   if (!lid) console.log(power.kind === 'mac' ? 'Closing the lid still sleeps it: that takes your password, once. Run this again to set it up.' : 'Closing the lid still sleeps it: set "When I close the lid: Do nothing" in Windows’ power settings.')
-  const desktop = power.kind === 'linux' && laptop ? await lidDesktop() : null
-  if (desktop) console.log(`${desktop} decides what closing the lid does: in its power settings, set it to do nothing while plugged in.`)
+  const desktop = power.kind === 'linux' && laptop ? await desktopLid().blocked() : null
+  if (desktop) console.log(byDesktop(desktop))
   console.log('Turn it off with: cq awake always off')
+  if (power.kind === 'linux') offerRule()
   return true
 }

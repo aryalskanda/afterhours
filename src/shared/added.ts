@@ -7,8 +7,13 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { paths } from './config'
 
-/** `linger` is a setting, not a program: Linux keeps your services running after you log out. */
-export type Added = 'tmux' | 'git' | 'curl' | 'claude' | 'apple-tools' | 'linger'
+/**
+ * Two aren't programs. `linger` is a setting: Linux keeps your services running after you log out.
+ * `polkit-rule` is the file, named after it, that lets this keep the computer awake with nobody logged
+ * in (platform/linux-lid.ts): only root can look whether it's there. `earlier` says that what was
+ * installed before this note began isn't in it.
+ */
+export type Added = 'tmux' | 'git' | 'curl' | 'claude' | 'apple-tools' | 'linger' | 'polkit-rule' | 'earlier'
 
 function append(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })

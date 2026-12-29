@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { samePath } from '../shared/paths'
-import { hasDisplay, isMac, isWindows } from './os'
+import { borrowDisplay, hasDisplay, isMac, isWindows } from './os'
 
 /** How long a new window gets until Claude's extension runs in it. */
 const READY_MS = 15_000
@@ -98,7 +98,10 @@ function folderOpener(): string[] | null {
 }
 
 const desktop: Desktop = {
-  display: hasDisplay,
+  display: () => {
+    borrowDisplay()
+    return hasDisplay()
+  },
   windows: () => vsCodeWindows(),
   openFolder: async folder => {
     const opener = folderOpener()

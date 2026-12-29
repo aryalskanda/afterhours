@@ -1175,9 +1175,11 @@ export const MacInfo = z.object({
   running: z.number().int().nullable(),
   /**
    * Awake with the lid closed while tasks run: the setting, whether it's set up (it takes the Mac's
-   * password once, at the Mac), and whether sleep is off for tasks now. Missing from older machines.
+   * password once, at the Mac), and whether sleep is off for tasks now. `note`: why closing the lid
+   * still sleeps a Linux computer and what to do, in a sentence; null when it doesn't. Older machines
+   * don't have `note`: on Linux, those don't mind the battery either. Missing from still older ones.
    */
-  lidClosed: z.object({ on: z.boolean(), ready: z.boolean(), holding: z.boolean() }).optional(),
+  lidClosed: z.object({ on: z.boolean(), ready: z.boolean(), holding: z.boolean(), note: z.string().nullable().optional() }).optional(),
   /** Staying awake for a while, tasks or not (`command` with "awake 2h"): until when, and for how many hours it was asked. */
   awake: z.object({ until: z.number(), hours: z.number() }).nullable().optional(),
   /**

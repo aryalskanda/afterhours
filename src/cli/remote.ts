@@ -5,12 +5,13 @@ import { resolve } from 'node:path'
 import type { RemoteStatus } from '../daemon/remote'
 import { BRAND } from '../shared/brand'
 import { expandHome, loadConfig, readToken, saveConfig } from '../shared/config'
+import { localFetch } from '../shared/local'
 import { daemonUrl, qr } from './util'
 
 type Role = 'owner' | 'operator' | 'viewer'
 
 async function api<T>(path: string, body?: unknown): Promise<{ ok: boolean; status: number; data: T }> {
-  const res = await fetch(daemonUrl(path), {
+  const res = await localFetch(daemonUrl(path), {
     method: body === undefined ? 'GET' : 'POST',
     headers: { 'content-type': 'application/json', 'x-cq-token': readToken() ?? '' },
     body: body === undefined ? undefined : JSON.stringify(body),

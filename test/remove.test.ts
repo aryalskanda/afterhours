@@ -392,6 +392,27 @@ describe('cq uninstall --all', () => {
     })
   })
 
+  test('Linux: the rule for when nobody is logged in goes too, and only that file', async () => {
+    const file = '/etc/polkit-1/rules.d/49-afterhours.rules'
+    const run = async (note: string) => {
+      const m = computer('linux')
+      m.c.here = argv => (m.did.push(argv.join(' ')), true)
+      m.put('added', note)
+      return { ...(await uninstall(m, 'y')), did: m.did }
+    }
+    const r = await run(`polkit-rule ${file}\n`)
+    expect(r.did).toContain(`sudo rm -f ${file}`)
+    expect(r.shown).toContain('nobody logged in')
+    expect((await run('polkit-rule /etc/passwd\n')).did.join()).not.toContain('sudo')
+  })
+
+  test('Linux: what closing the lid does goes back to how it was', async () => {
+    const m = computer('linux')
+    m.put('lid.json', '{}')
+    expect((await uninstall(m, 'y')).shown).toContain('sleep, held off for its tasks')
+    expect(m.did).toContain('sleep again')
+  })
+
   describe.skipIf(!posix)('the line in the shell’s startup file', () => {
     /** The file after it, from `text`. */
     async function after(text: string | Uint8Array, name = '.bashrc'): Promise<string | null> {

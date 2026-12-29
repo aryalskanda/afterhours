@@ -62,7 +62,7 @@ Day to day:
 - **User:** run it as an ordinary user, not root. Claude Code won't skip permission prompts as root anyway.
 - **Setup over SSH:** there's no browser to open there, so `cq setup` shows each link (Claude's sign-in, BotFather, your new bot) to open on the computer or phone you're at.
 - **Folders:** `cq setup` takes the folder it finds your projects in, or your home folder when there are none yet. The bot shows it once it's paired, with **Change folder**, and only browses that.
-- **Sleep:** a server doesn't sleep. On a Linux laptop, `cq awake lid on` keeps it working with the lid closed (no password), and `/sleep` in the bot suspends it.
+- **Sleep:** a server doesn't sleep. `/sleep` in the bot suspends a Linux laptop, and the next part keeps one awake.
 
 This cloud-init (Ubuntu 24.04) installs everything at first boot; you then run `cq setup` over SSH, to sign in and connect Telegram:
 
@@ -77,6 +77,23 @@ runcmd:
 ```
 
 To skip the SSH sign-in, put the `claude setup-token` token in `/home/ubuntu/.afterhours/env` (mode 600, owned by ubuntu) from a secret store (AWS Secrets Manager, say). Don't put it in the user data, which other processes on the machine can read.
+
+## A laptop: awake with the lid closed
+
+```sh
+cq awake lid on      # while tasks run
+cq awake always on   # whenever it's plugged in, so your phone can always reach it
+cq awake             # what's on now, and whether anything is in the way
+```
+
+- **What it does:** it holds a systemd lock on sleep and on the lid switch. KDE, Xfce, Cinnamon and MATE handle the lid themselves, whatever lock is held, so there it also changes their own setting for it, only for as long as it's needed, and puts yours back after. Below 20% battery it may sleep.
+- **LXQt** has a setting that can't be changed reliably from outside: set the lid to do nothing in its power settings. `cq awake` and the app say so when it's needed.
+- **At the login screen** (after a restart, or when you've logged out) Linux doesn't let your account hold off sleep. Both commands offer to allow it. That takes your password once, and puts one file in place: `/etc/polkit-1/rules.d/49-afterhours.rules`, or on Ubuntu 22.04 `/etc/polkit-1/localauthority/50-local.d/afterhours.pkla`. It allows your account to hold off sleep and the lid switch, and to put the computer to sleep, and nothing else. `cq uninstall --all` removes it.
+- **To check it,** with a task running: `systemd-inhibit --list` shows Afterhours with `handle-lid-switch`.
+
+## Behind a proxy
+
+Afterhours never asks your proxy for its own pages and commands, which stay on this computer. Your browser might: if the page `cq web` opens doesn't load, add `127.0.0.1` and `localhost` to the addresses it opens without the proxy.
 
 ## Windows
 

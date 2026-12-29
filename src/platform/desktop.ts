@@ -74,6 +74,13 @@ export class KeepAwake {
     } else if (!on) this.letGo()
   }
 
+  /** Lets go, and waits until it's really gone: until then Linux refuses to sleep. */
+  async release(): Promise<void> {
+    const proc = this.proc
+    this.set(false)
+    if (proc) await Promise.race([proc.exited, Bun.sleep(2000)])
+  }
+
   private letGo(): void {
     const proc = this.proc
     this.proc = null
