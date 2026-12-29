@@ -54,6 +54,8 @@ interface Logic {
   waitsFor(j: JobInfo, now: number, out?: boolean): string
   phaseOf(j: JobInfo): string
   titleOf(j: JobInfo): string
+  chatNameOf(j: JobInfo): string | null
+  folderOf(c: { folder: string | null; project?: string }): string | null
   endOf(j: JobInfo): string
   whyEnded(j: JobInfo): string
   limitText(minutes: number): string
@@ -65,7 +67,7 @@ interface Logic {
   markdown(text: string): Node[]
   patchLines(patch: string): { kind: string; was?: number; is?: number; text: string }[]
 }
-const names = ['newDraft', 'draftOf', 'localTime', 'settled', 'missing', 'optionsOf', 'chatChoices', 'defaultsOf', 'modelChoices', 'needsYou', 'goAhead', 'runningActions', 'finishedActions', 'limitRows', 'withoutAnswer', 'heldOf', 'keepChoices', 'setupOf', 'waitsFor', 'phaseOf', 'titleOf', 'endOf', 'whyEnded', 'limitText', 'baseName', 'projectOf', 'placeOf', 'alsoNamed', 'clock', 'markdown', 'patchLines']
+const names = ['newDraft', 'draftOf', 'localTime', 'settled', 'missing', 'optionsOf', 'chatChoices', 'defaultsOf', 'modelChoices', 'needsYou', 'goAhead', 'runningActions', 'finishedActions', 'limitRows', 'withoutAnswer', 'heldOf', 'keepChoices', 'setupOf', 'waitsFor', 'phaseOf', 'titleOf', 'chatNameOf', 'folderOf', 'endOf', 'whyEnded', 'limitText', 'baseName', 'projectOf', 'placeOf', 'alsoNamed', 'clock', 'markdown', 'patchLines']
 const page = new Function(`${shared()}\n${logic}\nreturn { ${names.join(', ')} }`)() as Logic
 
 const NOW = new Date(2026, 4, 12, 14, 0).getTime()
@@ -247,6 +249,9 @@ describe('what runs', () => {
     expect(page.waitsFor({ ...JOB, waitsFor: 4 }, NOW, true)).toBe('after #4, in the same project · starts once you sign in to Claude')
     expect(page.phaseOf(at({ status: 'held', holdReason: 'stopped by you' }))).toBe('paused: stopped by you')
     expect(page.titleOf({ ...JOB, source: 'chain', prompt: 'Search\nBuild it like this' })).toBe('Search')
+    expect(page.chatNameOf({ ...JOB, chatTitle: 'Checkout speed' })).toBe('Checkout speed')
+    expect([page.chatNameOf(JOB), page.chatNameOf({ ...JOB, chatTitle: JOB.prompt }), page.chatNameOf({ ...JOB, chatTitle: 'x', source: 'chain' })]).toEqual([null, null, null])
+    expect([page.folderOf({ folder: '/code/shop' }), page.folderOf({ folder: '/code/shop/.claude/worktrees/afterhours-7', project: '/code/shop' })]).toEqual(['/code/shop', '/code/shop'])
     expect(page.baseName('C:\\Users\\sam\\code\\')).toBe('code')
     expect(page.baseName('/')).toBe('/')
     expect([30, 60, 90, 240].map(page.limitText)).toEqual(['30 min', '1 h', '90 min', '4 h'])

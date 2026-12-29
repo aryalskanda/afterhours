@@ -42,6 +42,16 @@ function titleOf(job) {
   return inChain(job) ? job.prompt.split('\n', 1)[0] : job.prompt
 }
 
+/** What a task's conversation is called, where that says more than the task's own words. */
+function chatNameOf(job) {
+  return job.chatTitle && !inChain(job) && job.chatTitle !== job.prompt.trim() ? job.chatTitle : null
+}
+
+/** The project a conversation belongs to: one on a task's own branch ran in a copy of it. */
+function folderOf(chat) {
+  return chat.project ?? chat.folder
+}
+
 function inChain(job) {
   return CHAINS.includes(job.source)
 }

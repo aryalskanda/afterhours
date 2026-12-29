@@ -146,6 +146,9 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
   const chats: ChatSource = {
     list: folder => chatList.filter(c => c.cwd === folder),
     recent: (page, perPage) => ({ chats: chatList.slice(page * perPage, (page + 1) * perPage), more: chatList.length > (page + 1) * perPage }),
+    each: folder => chatList.filter(c => !folder || c.cwd === folder),
+    nameOf: job => job.name,
+    dropOldName: () => {},
     get: sessionId => chatList.find(c => c.sessionId === sessionId) ?? null,
     rename: (id, title) => {
       const c = chatList.find(x => x.sessionId === id)

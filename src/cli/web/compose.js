@@ -6,6 +6,8 @@ const KEEP = 'cq-new'
 const chosen = { new: readKept() }
 /** Each folder's conversations, for the ones that can go on. */
 const chats = {}
+/** Conversations you picked from all of them: a folder's list may not go back that far. */
+const picked = {}
 /** Whether a folder is a git repo, for the ones that have been listed. */
 const repo = {}
 /** How many files are on their way up, by draft. */
@@ -71,6 +73,9 @@ function chatsIn(folder) {
   return known.list
 }
 
+/** The conversation a draft goes on with, as far as it's known here. */
+const chatOf = d => (d.chat && (chatsIn(d.folder).find(c => c.session === d.chat) ?? picked[d.chat])) || null
+
 const modelOptions = chosenModel => modelChoices(state.snapshot.models ?? [], state.snapshot.modelNames, chosenModel).map(m => [m.model, m.label])
 const effortOptions = EFFORTS.map(e => [e, effortLabel(e)])
 const sayModel = model => modelName(model, state.snapshot.modelNames)
@@ -130,20 +135,76 @@ function renameSheet(chat, folder) {
     const result = await tell('chat.rename', { session: chat.session, title }, { said: 'Renamed.' })
     if (!result.ok) return
     chat.title = title
+    if (picked[chat.session]) picked[chat.session].title = title
     // Looked up again the next time it's shown.
     if (chats[folder]) chats[folder].at = 0
     closeSheet(true)
+    refresh()
   }
   openSheet({ title: 'Rename the conversation', inside: () => h('div.group.rows', h('div.side.line', field('rename', 'Its name', { first: true, send: save }), button('Save', 'rename-save', save, { kind: 'main' }))) })
 }
 
+let seeking = 0
+
+/** All your conversations, whatever folder they're in, to go on with one: found by name or by what was said last. */
+function chatSheet(choose) {
+  const at = { list: null, more: false, page: 0, query: '', error: '' }
+  typed.chat = ''
+  const load = async (query, page = 0) => {
+    const mine = ++seeking
+    const result = await ask('chats', { page, limit: 20, ...(query ? { query } : {}) })
+    if (mine !== seeking) return
+    if (!result.ok) Object.assign(at, { error: result.error })
+    else {
+      const before = page > 0 ? at.list : []
+      const fresh = result.data.chats.filter(c => !before.some(b => b.session === c.session))
+      Object.assign(at, { list: [...before, ...fresh], more: result.data.more, page, query, error: '' })
+    }
+    render()
+  }
+  let wait = 0
+  const search = text => {
+    clearTimeout(wait)
+    wait = setTimeout(() => load(text.trim()), 200)
+  }
+  openSheet({
+    title: 'All conversations',
+    inside: () => {
+      const now = Date.now()
+      return [
+        h('div.search', { 'data-key': 'search' }, field('chat', 'Search by name, folder or what was said last', { first: true, input: search })),
+        at.error && h('p.note.fail', { 'data-key': 'error' }, at.error),
+        !at.list && !at.error && h('p.note.soft', { 'data-key': 'wait' }, 'Looking…'),
+        at.list?.length > 0 && h('ul.group', { 'data-key': 'all' }, at.list.map(c => h('li.line', { 'data-key': c.session }, h('button.entry', { type: 'button', onclick: () => {
+          closeSheet(true)
+          choose(c)
+        } }, h('span', c.title), h('span.soft', [baseName(folderOf(c)), `${duration(now - c.updatedAt)} ago`, c.running ? 'running' : c.where && `open in ${c.where}`].filter(Boolean).join(' · ')))))),
+        at.list?.length === 0 && h('p.note.soft', { 'data-key': 'none' }, at.query ? 'No conversation has those words.' : 'No conversations yet.'),
+        at.more && h('p.note', { 'data-key': 'more' }, h('button.plain', { type: 'button', onclick: () => load(at.query, at.page + 1) }, 'Show more')),
+      ]
+    },
+  })
+  load('')
+}
+
+const ANOTHER = 'another'
+
 function chatRows(d, set) {
   const known = d.folder ? chatsIn(d.folder) : []
-  const chat = known.find(c => c.session === d.chat)
+  const chat = chatOf(d)
+  const other = chat && !known.some(c => c.session === chat.session)
+  const choose = v => {
+    if (v !== ANOTHER) return set({ chat: v, takeover: Boolean(known.find(c => c.session === v)?.where) })
+    // It goes on in its own folder.
+    chatSheet(c => {
+      picked[c.session] = c
+      set({ folder: folderOf(c), chat: c.session, takeover: Boolean(c.where) })
+    })
+  }
   const now = Date.now()
   const branches = d.how !== 'ask' && !d.chat && repo[d.folder] !== false
   return [
-    d.fixed ? null : pick('Conversation', d.chat, [['', 'New'], ...chatChoices(known, chats[d.folder]?.last, now), ...(d.chat && !chat ? [[d.chat, 'The one you chose']] : [])], v => set({ chat: v, takeover: Boolean(known.find(c => c.session === v)?.where) })),
+    d.fixed ? null : pick('Conversation', d.chat, [['', 'New'], ...chatChoices(known, chats[d.folder]?.last, now), ...(d.chat && !chat ? [[d.chat, 'The one you chose']] : other ? chatChoices([chat], null, now) : []), [ANOTHER, 'Another one…']], choose),
     !d.chat && nameRow(d, set),
     chat && leads('Rename it', d.fixed ? chat.title : '', () => renameSheet(chat, d.folder)),
     chat?.where && toggle('Take it over', d.takeover, async on => set({ takeover: on }), { hint: `It’s open in ${chat.where}. ${d.takeover ? 'It’s closed there when this starts.' : 'This waits until you close it there.'}` }),
@@ -213,10 +274,11 @@ function compose(key, o) {
     e.currentTarget.classList.remove('over')
     addFiles(key, files(e), o.job)
   }
-  const where = d.chat && chatsIn(d.folder).find(c => c.session === d.chat)?.where
+  const goesOn = chatOf(d)
+  const where = goesOn?.where
   const summary = [
     setupOf({ ...optionsOf(d, 0), prompt: '' }, state.snapshot.modelNames),
-    d.fixed || !d.chat ? '' : `Goes on with “${(chatsIn(d.folder).find(c => c.session === d.chat)?.title ?? 'a conversation').slice(0, 60)}”`,
+    d.fixed || !d.chat ? '' : `Goes on with “${(goesOn?.title ?? 'a conversation').slice(0, 60)}”`,
     !d.chat && d.name.trim() ? `Called “${d.name.trim().slice(0, 60)}”` : '',
     where ? (d.takeover ? `Takes it over from ${where}` : `Waits until it’s closed in ${where}`) : '',
     { now: '', next: 'Next', at: d.at && clock(new Date(d.at).getTime(), Date.now()), daily: `Every day at ${d.daily}`, after: `After #${d.after}`, reset: 'At the limit reset' }[d.start] ?? clock(START[d.start](Date.now()), Date.now()),

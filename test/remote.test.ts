@@ -64,7 +64,10 @@ let conversations: Chat[] = []
 const chats: ChatSource = {
   list: () => conversations,
   recent: () => ({ chats: conversations, more: false }),
+  each: folder => conversations.filter(c => !folder || c.cwd === folder),
   get: id => conversations.find(c => c.sessionId === id) ?? null,
+  nameOf: job => conversations.find(c => c.sessionId === job.sessionId)?.title ?? job.name,
+  dropOldName: () => {},
   rename: (id, title) => {
     const c = conversations.find(x => x.sessionId === id)
     if (c) c.title = title
@@ -1379,6 +1382,39 @@ describe('machines, money, safety', () => {
     conversations = [chat('a', 'Refactor the checkout', m.project), chat('b', 'Checkout notes', m.outside), chat('c', 'Dark mode', m.project)]
     const r = await conn.request({ type: 'chats', query: 'checkout price' })
     expect((r.data as { chats: { session: string }[] }).chats.map(c => c.session)).toEqual(['a'])
+  })
+
+  test('chats: pages and searches, in a folder and across them; never one outside the shared folders', async () => {
+    const m = machine()
+    const { conn } = await pairedApp(m, { role: 'viewer' })
+    const other = join(m.project, '..', 'notes')
+    const chat = (id: string, title: string, cwd: string) => ({ sessionId: id, cwd, title, lastPrompt: null, lastReply: null, updatedAt: 1, model: null, permissionMode: null, limit: null, where: null, busy: false, running: false })
+    conversations = [chat('a', 'Checkout speed', m.project), chat('b', 'Ideas', other), chat('x', 'Checkout secrets', m.outside), chat('c', 'Dark mode', m.project), chat('d', 'Checkout tests', m.project), chat('e', 'Checkout copy', other)]
+    const page = async (o: object) => {
+      const r = (await conn.request({ type: 'chats', limit: 2, ...o })).data as { chats: { session: string }[]; more: boolean }
+      return `${r.chats.map(c => c.session).join('')}${r.more ? '+' : ''}`
+    }
+    expect([await page({}), await page({ page: 1 }), await page({ page: 2 })]).toEqual(['ab+', 'cd+', 'e'])
+    expect([await page({ folder: m.project }), await page({ folder: m.project, page: 1 })]).toEqual(['ac+', 'd'])
+    expect([await page({ query: 'checkout' }), await page({ query: 'checkout', page: 1 })]).toEqual(['ad+', 'e'])
+    expect([await page({ folder: other, query: 'checkout' }), await page({ query: 'notes ideas' })]).toEqual(['e', 'b'])
+  })
+
+  test('a chat from another folder, or on a task’s own branch, goes on where it belongs; tasks say its name', async () => {
+    const m = machine()
+    const { conn } = await pairedApp(m)
+    const other = join(m.project, '..', 'notes')
+    const tree = join(other, '.claude', 'worktrees', 'afterhours-1')
+    require('node:fs').mkdirSync(tree, { recursive: true })
+    const first = await conn.request({ type: 'queue', folder: other, prompt: 'Start' })
+    m.store.updateJob((first.data as { job: { id: number } }).job.id, { workDir: tree, status: 'done', finishedAt: 1 })
+    conversations = [{ sessionId: 'a', cwd: tree, title: 'Meeting notes', lastPrompt: null, lastReply: null, updatedAt: 1, model: null, permissionMode: null, limit: null, where: null, busy: false, running: false }]
+    expect(await conn.request({ type: 'chats' })).toMatchObject({ data: { chats: [{ session: 'a', folder: tree, project: other }] } })
+    // The folder sent along is still the one that was picked before.
+    const sent = await conn.request({ type: 'queue', folder: m.project, prompt: 'Go on', options: { session: 'a' } })
+    expect(sent).toMatchObject({ ok: true, data: { job: { folder: other, session: 'a', chatTitle: 'Meeting notes' } } })
+    await conn.request({ type: 'chat.rename', session: 'a', title: 'Notes from May' })
+    expect((await conn.request({ type: 'snapshot' })).data).toMatchObject({ queued: [{ chatTitle: 'Notes from May' }] })
   })
 
   test('folders: where tasks and chats were lately, newest first; a folder’s tasks; a chat renamed', async () => {

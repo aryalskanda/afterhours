@@ -175,6 +175,10 @@ export interface Conversation {
   limit: { text: string; at: number } | null
   /** Claude's last turn ended (it answered, and nothing was asked since): it isn't working, whatever a window says. */
   turnEnded?: boolean
+  /** The title is a name: you gave it, or Claude did. Otherwise it's how the first prompt begins. */
+  named?: boolean
+  /** Claude Code still knows it by a name from before 0.11.0, "Afterhours: …" (the title leaves that out). */
+  oldName?: boolean
 }
 
 /** The transcript lines Afterhours reads. Claude Code writes many more kinds; the rest are skipped. */
@@ -277,7 +281,8 @@ export function readConversation(path: string): Conversation | null {
   for (const e of entries) {
     if (!c.cwd && typeof e.cwd === 'string') c.cwd = e.cwd
     if (e.type === 'custom-title' && e.customTitle) {
-      if (OLD_NAME.test(e.customTitle)) old = e.customTitle.replace(OLD_NAME, '')
+      c.oldName = OLD_NAME.test(e.customTitle)
+      if (c.oldName) old = e.customTitle.replace(OLD_NAME, '')
       else custom = e.customTitle
     } else if (e.type === 'agent-name' && e.agentName) {
       if (OLD_NAME.test(e.agentName)) old = e.agentName.replace(OLD_NAME, '')
@@ -307,6 +312,7 @@ export function readConversation(path: string): Conversation | null {
     }
   }
   const first = head.map(typedPrompt).find(t => t !== null)
+  c.named = Boolean(custom ?? agent ?? ai ?? slug)
   c.title = oneLineText(custom ?? agent ?? ai ?? (slug && slug[0]!.toUpperCase() + slug.slice(1).replaceAll('-', ' ')) ?? old ?? first ?? '') || c.sessionId.slice(0, 8)
   if (c.lastPrompt) c.lastPrompt = oneLineText(c.lastPrompt)
   if (last?.type === 'assistant' && last.isApiErrorMessage && last.error === 'rate_limit') {
@@ -316,27 +322,70 @@ export function readConversation(path: string): Conversation | null {
   return c
 }
 
-/** The most recent conversations that ran in any of `dirs`, newest first. */
-export function listConversations(dirs: string[], limit: number, claudeDir = CLAUDE_DIR): Conversation[] {
-  const found: Conversation[] = []
+/** Conversations as they were last read, by transcript: one that hasn't changed isn't read again. */
+const known = new Map<string, { size: number; mtime: number; read: Conversation | null }>()
+const MOST_KNOWN = 3000
+
+function conversationAt(path: string): Conversation | null {
+  let size: number
+  let mtime: number
+  try {
+    ;({ size, mtimeMs: mtime } = statSync(path))
+  } catch {
+    known.delete(path)
+    return null
+  }
+  let k = known.get(path)
+  if (!k || k.size !== size || k.mtime !== mtime) {
+    known.delete(path)
+    if (known.size >= MOST_KNOWN) known.delete(known.keys().next().value!)
+    known.set(path, (k = { size, mtime, read: readConversation(path) }))
+  }
+  return k.read && { ...k.read }
+}
+
+/** The transcripts in a store folder, with when each last changed. */
+function transcripts(store: string): { path: string; mtime: number }[] {
+  let names: string[]
+  try {
+    names = readdirSync(store)
+  } catch {
+    return []
+  }
+  return names.flatMap(name => {
+    if (!name.endsWith('.jsonl')) return []
+    const path = join(store, name)
+    try {
+      return [{ path, mtime: statSync(path).mtimeMs }]
+    } catch {
+      return [] // Removed while listing.
+    }
+  })
+}
+
+/** The conversations of these folders, newest first. Each is read as you get to it. */
+export function* conversationsIn(dirs: string[], claudeDir = CLAUDE_DIR): Generator<Conversation> {
+  // Different folders can map to the same store name; the recorded folder decides.
+  const stores = new Map<string, string[]>()
   for (const dir of new Set(dirs)) {
     const store = projectStoreDir(dir, claudeDir)
-    let files: { path: string; mtime: number }[]
-    try {
-      files = readdirSync(store)
-        .filter(f => f.endsWith('.jsonl'))
-        .map(f => ({ path: join(store, f), mtime: statSync(join(store, f)).mtimeMs }))
-    } catch {
-      continue
-    }
-    files.sort((a, b) => b.mtime - a.mtime)
-    for (const f of files.slice(0, limit)) {
-      const c = readConversation(f.path)
-      // Different folders can map to the same store name; the recorded folder decides.
-      if (c && (c.cwd === null || samePath(c.cwd, dir))) found.push({ ...c, cwd: c.cwd ?? dir })
-    }
+    stores.set(store, [...(stores.get(store) ?? []), dir])
   }
-  return found.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit)
+  const files = [...stores].flatMap(([store, of]) => transcripts(store).map(f => ({ ...f, of })))
+  for (const f of files.sort((a, b) => b.mtime - a.mtime)) {
+    const c = conversationAt(f.path)
+    const dir = c && (c.cwd === null ? f.of[0] : f.of.find(d => samePath(c.cwd!, d)))
+    if (c && dir) yield { ...c, cwd: c.cwd ?? dir }
+  }
+}
+
+/** The most recent conversations of these folders, newest first. */
+export function listConversations(dirs: string[], limit: number, claudeDir = CLAUDE_DIR): Conversation[] {
+  const found: Conversation[] = []
+  if (limit > 0) {
+    for (const c of conversationsIn(dirs, claudeDir)) if (found.push(c) === limit) break
+  }
+  return found
 }
 
 /** Scratch and system temp folders: chats there are test runs, not your work. */
@@ -344,45 +393,54 @@ const TEMP_DIRS = /^\/(private\/)?(tmp|var\/folders)\//
 const inTemp = (cwd: string) => TEMP_DIRS.test(cwd) || (process.platform === 'win32' && within(tmpdir(), cwd))
 
 /**
- * Your most recent conversations across every project, newest first: `limit` of them after skipping
- * `skip`, and whether there are more. Chats whose folder is gone, or in a temp folder, are left out.
+ * Your conversations across every project, newest first, each read as you get to it. Chats whose
+ * folder is gone, or in a temp folder, are left out.
  */
-export function listRecentConversations(skip: number, limit: number, claudeDir = CLAUDE_DIR): { chats: Conversation[]; more: boolean } {
+export function* allConversations(claudeDir = CLAUDE_DIR): Generator<Conversation> {
   const root = join(claudeDir, 'projects')
-  const files: { path: string; mtime: number }[] = []
-  let dirs: string[] = []
+  let dirs: string[]
   try {
     dirs = readdirSync(root)
   } catch {
-    return { chats: [], more: false }
+    return
   }
-  for (const dir of dirs) {
-    let names: string[]
-    try {
-      names = readdirSync(join(root, dir))
-    } catch {
-      continue
-    }
-    for (const name of names) {
-      if (!name.endsWith('.jsonl')) continue
-      try {
-        files.push({ path: join(root, dir, name), mtime: statSync(join(root, dir, name)).mtimeMs })
-      } catch {
-        // Removed while listing.
-      }
-    }
+  for (const f of dirs.flatMap(dir => transcripts(join(root, dir))).sort((a, b) => b.mtime - a.mtime)) {
+    const c = conversationAt(f.path)
+    if (c?.cwd && !inTemp(c.cwd) && existsSync(c.cwd)) yield c
   }
-  files.sort((a, b) => b.mtime - a.mtime)
+}
+
+/** `limit` of all your conversations after skipping `skip`, and whether there are more. */
+export function listRecentConversations(skip: number, limit: number, claudeDir = CLAUDE_DIR): { chats: Conversation[]; more: boolean } {
   const chats: Conversation[] = []
-  let usable = 0
-  for (const f of files) {
-    const c = readConversation(f.path)
-    if (!c?.cwd || inTemp(c.cwd) || !existsSync(c.cwd)) continue
-    if (usable++ < skip) continue
+  let passed = 0
+  for (const c of allConversations(claudeDir)) {
+    if (passed++ < skip) continue
     if (chats.length === limit) return { chats, more: true }
     chats.push(c)
   }
   return { chats, more: false }
+}
+
+/** Where conversations were found, by id; null: nowhere, looked at the time that goes with it. */
+const places = new Map<string, { path: string | null; at: number }>()
+
+/** The name a conversation has, looked up often: null when it has none yet (or is gone). `dir`: where it most likely ran. */
+export function conversationName(sessionId: string, dir: string, claudeDir = CLAUDE_DIR): string | null {
+  const likely = join(projectStoreDir(dir, claudeDir), `${sessionId}.jsonl`)
+  let path: string | null = existsSync(likely) ? likely : null
+  if (!path) {
+    const key = `${claudeDir}\n${sessionId}`
+    const place = places.get(key)
+    if (place && (place.path ? existsSync(place.path) : Date.now() - place.at < 60_000)) path = place.path
+    else {
+      path = findSessions(sessionId, claudeDir).find(s => s.sessionId === sessionId)?.path ?? null
+      if (places.size >= MOST_KNOWN) places.clear()
+      places.set(key, { path, at: Date.now() })
+    }
+  }
+  const c = path ? conversationAt(path) : null
+  return c?.named ? c.title : null
 }
 
 /** A conversation by its full session id, wherever it ran. */

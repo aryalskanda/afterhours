@@ -21,6 +21,7 @@ import type {
   FolderHit,
   FolderRoots,
   HostSession,
+  JobInfo,
   MacInfo,
   MachineInfo,
   Notice as WireNotice,
@@ -54,7 +55,7 @@ import { browse, canChoose, THIS_PC } from '../browse'
 import { listChildren, relativeToRoots, suggestRoots, within as withinFolders, type FolderMap } from '../folders'
 import { settleBranch } from '../branches'
 import type { PowerControl } from '../power'
-import { taskStart, type Runner } from '../runner'
+import { taskStart, type Runner, type Wait } from '../runner'
 import { findSessions } from '../sessions'
 import type { Store } from '../store'
 import type { git as gitModule } from '../system'
@@ -117,9 +118,14 @@ export const FEATURES = [
   'account.state',
   // A task can name the chat it starts, and `chats` says which one a folder goes on with.
   'chat.name',
+  // Any chat can be found and gone on with: `chats` has pages and a search for a folder as for all, and tasks say what their chat is called.
+  'chat.any',
 ]
 
 type Outcome = Omit<Result, 'type' | 'id'>
+
+/** The most chats a request looks through, the newest first. */
+const MOST_CHATS = 3000
 
 /** The least role each request needs. */
 const NEEDS: Record<RequestType, Role> = {
@@ -475,6 +481,11 @@ export class Router {
     session.send(result)
   }
 
+  /** A task as apps get it, with what its chat is called. */
+  private info(job: Job, o: { brief?: boolean; waits?: Map<number, Wait> } = {}): JobInfo {
+    return jobInfo(job, { ...o, chats: this.d.chats })
+  }
+
   snapshot(role: Role): Snapshot {
     void this.d.usage?.refresh(2 * 60_000)
     const config = this.d.config()
@@ -487,10 +498,10 @@ export class Router {
       machine: this.d.machine(),
       role,
       paused: this.d.runner.paused,
-      active: active ? jobInfo(active) : null,
-      running: running.map(j => jobInfo(j)),
-      queued: this.d.store.queued().map(j => jobInfo(j, { brief: true, waits })),
-      recent: this.d.store.recentFinished(10).map(j => jobInfo(j, { brief: true })),
+      active: active ? this.info(active) : null,
+      running: running.map(j => this.info(j)),
+      queued: this.d.store.queued().map(j => this.info(j, { brief: true, waits })),
+      recent: this.d.store.recentFinished(10).map(j => this.info(j, { brief: true })),
       approvals: this.d.store.pendingApprovals().map(a => {
         const p = (a.payload ?? {}) as { tool?: string; input?: unknown }
         const allowedBefore = a.kind === 'permission' && p.tool ? this.d.store.countAllowed(p.tool, permissionDetail(p.tool, p.input), permissionDetail) : undefined
@@ -559,10 +570,10 @@ export class Router {
         return {
           ok: true,
           data: {
-            active: active ? jobInfo(active) : null,
-            running: running.map(j => jobInfo(j)),
-            queued: store.queued().map(j => jobInfo(j, { waits })),
-            recent: found.slice(0, limit).map(j => jobInfo(j)),
+            active: active ? this.info(active) : null,
+            running: running.map(j => this.info(j)),
+            queued: store.queued().map(j => this.info(j, { waits })),
+            recent: found.slice(0, limit).map(j => this.info(j)),
             more: found.length > limit,
           },
         }
@@ -570,7 +581,7 @@ export class Router {
       case 'task': {
         const job = store.getJob(r.job)
         if (!job) return { ok: false, code: 'not-found', error: `No task #${r.job}.` }
-        return { ok: true, data: { job: jobInfo(job), plan: job.planText, answer: job.lastMessage } }
+        return { ok: true, data: { job: this.info(job), plan: job.planText, answer: job.lastMessage } }
       }
       case 'queue':
         return this.queue(r, config, session.role)
@@ -645,7 +656,7 @@ export class Router {
         if (r.action === 'lock' || r.action === 'unlock') {
           const locked = runner.lockForEdit(r.job, r.action === 'lock')
           if (!locked) return { ok: false, code: 'gone', error: `#${r.job} isn't waiting in the queue any more: it started or was removed.` }
-          return { ok: true, text: r.action === 'lock' ? `#${r.job} won't start until you save or cancel.` : `#${r.job} can start again.`, data: { job: jobInfo(locked) } }
+          return { ok: true, text: r.action === 'lock' ? `#${r.job} won't start until you save or cancel.` : `#${r.job} can start again.`, data: { job: this.info(locked) } }
         }
         if (r.action === 'hold' || r.action === 'release') {
           if (store.getJob(r.job)?.status !== 'queued') return { ok: false, code: 'gone', error: `#${r.job} isn't waiting in the queue.` }
@@ -667,31 +678,30 @@ export class Router {
       case 'chats': {
         if (r.folder && !isAllowed(r.folder, roots)) return { ok: false, code: 'policy', error: 'That folder is outside the ones this machine shares with apps.' }
         const limit = r.limit ?? 20
+        const skip = (r.page ?? 0) * limit
         const words = (r.query ?? '').toLowerCase().split(/\s+/).filter(Boolean)
-        if (words.length > 0) {
-          // A search looks through your last 500 conversations.
-          const matches = (c: Chat) => {
-            const text = `${c.title} ${c.lastPrompt ?? ''} ${c.lastReply ?? ''}`.toLowerCase()
-            return words.every(w => text.includes(w))
-          }
-          const found: Chat[] = []
-          for (let page = 0; page < 10 && found.length < limit; page++) {
-            const batch = this.d.chats.recent(page, 50)
-            found.push(...batch.chats.filter(c => c.cwd !== null && isAllowed(c.cwd, roots) && matches(c)))
-            if (!batch.more) break
-          }
-          return { ok: true, data: { chats: found.slice(0, limit).map(chatInfo), more: false } satisfies ChatList }
+        const matches = (c: Chat) => {
+          const text = `${c.title} ${basename(worktrees.get(c.cwd!) ?? c.cwd!)} ${c.lastPrompt ?? ''} ${c.lastReply ?? ''}`.toLowerCase()
+          return words.every(w => text.includes(w))
         }
-        const list = r.folder ? { chats: this.d.chats.list(resolve(expandHome(r.folder)), limit), more: false } : this.d.chats.recent(r.page ?? 0, limit)
-        const visible = list.chats.filter(c => c.cwd !== null && isAllowed(c.cwd, roots))
+        const worktrees = this.d.store.worktrees()
+        const found: Chat[] = []
+        let looked = 0
+        for (const c of this.d.chats.each(r.folder ? resolve(expandHome(r.folder)) : undefined)) {
+          if (looked++ >= MOST_CHATS || found.length > skip + limit) break
+          // Reading many for the first time takes a while: hooks and apps are answered in between.
+          if (looked % 50 === 0) await new Promise(done => setImmediate(done))
+          if (c.cwd !== null && isAllowed(c.cwd, roots) && (words.length === 0 || matches(c))) found.push(c)
+        }
+        const info = (c: Chat) => chatInfo(c, worktrees)
         const next = r.folder ? this.d.chats.next(resolve(expandHome(r.folder))) : null
         const last = next?.chat?.cwd && isAllowed(next.chat.cwd, roots) ? next.chat : null
         return {
           ok: true,
           data: {
-            chats: visible.map(chatInfo),
-            more: list.more,
-            ...(next ? { last: last && chatInfo(last), lastJob: next.job && { id: next.job.id, name: next.job.name } } : {}),
+            chats: found.slice(skip, skip + limit).map(info),
+            more: found.length > skip + limit,
+            ...(next ? { last: last && info(last), lastJob: next.job && { id: next.job.id, name: next.job.name } } : {}),
           } satisfies ChatList,
         }
       }
@@ -1041,7 +1051,7 @@ export class Router {
     if (refusal) return { ok: false, code: 'policy', error: refusal }
     // Saved: it may start again.
     this.d.store.updateJob(job.id, { ...patch, editingUntil: null })
-    return { ok: true, text: `Changed #${job.id}.`, data: { job: jobInfo(this.d.store.getJob(job.id)!) } }
+    return { ok: true, text: `Changed #${job.id}.`, data: { job: this.info(this.d.store.getJob(job.id)!) } }
   }
 
   /** A finished task's own branch: merged, thrown away, or proposed as a pull request. */
@@ -1375,10 +1385,10 @@ export class Router {
     const refusal = this.guard(spec, role)
     if (refusal) return { ok: false, code: 'policy', error: refusal }
     const twin = spec.group ? null : this.waitingTwin(spec)
-    if (twin) return { ok: true, text: `Already queued as #${twin.id}.`, data: { job: jobInfo(twin) } }
+    if (twin) return { ok: true, text: `Already queued as #${twin.id}.`, data: { job: this.info(twin) } }
     const job = this.d.runner.enqueue(spec)
     this.d.store.kvSet('lastProject', projectDir)
-    return { ok: true, text: `Queued #${job.id}.`, data: { job: jobInfo(job) } }
+    return { ok: true, text: `Queued #${job.id}.`, data: { job: this.info(job) } }
   }
 
   /**
@@ -1413,11 +1423,11 @@ export class Router {
     const refusal = this.guard(spec, role)
     if (refusal) return { ok: false, code: 'policy', error: refusal }
     const twin = this.waitingTwin(spec)
-    if (twin) return { ok: true, text: `Already sent to ${title} as #${twin.id}.`, data: { job: jobInfo(twin) } }
+    if (twin) return { ok: true, text: `Already sent to ${title} as #${twin.id}.`, data: { job: this.info(twin) } }
     const job = this.d.runner.enqueue(spec)
     this.d.log(`${name} sent a message to chat ${chat.sessionId.slice(0, 8)} as #${job.id}`)
     // Says how it runs, so a reply is never in a mode or model you didn't expect.
-    return { ok: true, text: `Sent to ${title} as #${job.id} · ${setupLine(job)}.`, data: { job: jobInfo(job) } }
+    return { ok: true, text: `Sent to ${title} as #${job.id} · ${setupLine(job)}.`, data: { job: this.info(job) } }
   }
 }
 

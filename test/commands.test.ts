@@ -140,7 +140,7 @@ describe('chats', () => {
     now: () => now,
     source: 'cli' as const,
     cwd: project,
-    chats: { list: () => list, recent: () => ({ chats: list, more: false }), get: id => list.find(c => c.sessionId === id) ?? null, rename: (id, title) => (list.find(c => c.sessionId === id)!.title = title) !== '', next: () => ({ chat: list[0] ?? null, job: null }), settleNames: () => {} },
+    chats: { list: () => list, recent: () => ({ chats: list, more: false }), each: () => list, nameOf: job => job.name, dropOldName: () => {}, get: id => list.find(c => c.sessionId === id) ?? null, rename: (id, title) => (list.find(c => c.sessionId === id)!.title = title) !== '', next: () => ({ chat: list[0] ?? null, job: null }), settleNames: () => {} },
     findSessions: start => list.filter(c => c.sessionId.startsWith(start)).map(c => ({ sessionId: c.sessionId, cwd: c.cwd, path: '' })),
   })
 

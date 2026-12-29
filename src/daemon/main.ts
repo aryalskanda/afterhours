@@ -165,6 +165,13 @@ export async function runDaemon(): Promise<void> {
     procs: systemProcs,
     models: () => offeredModels(getConfig()),
     conversationExists: sessionId => findConversation(sessionId) !== null,
+    resuming: sessionId => {
+      try {
+        chats.dropOldName(sessionId)
+      } catch (err) {
+        log(`couldn't name conversation ${sessionId}: ${err instanceof Error ? err.message : err}`)
+      }
+    },
     signIn: {
       get out() {
         return signIn.out

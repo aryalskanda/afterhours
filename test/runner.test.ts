@@ -17,7 +17,7 @@ import type { Procs } from '../src/daemon/procs'
 import { FakeTmux, type FakeWindow } from './fakes'
 import { ADD_DIR_SCREEN, CHROME_SCREEN, CONTINUE_SCREEN, NUMBERED_SCREEN, PLAN_SCREEN, THEME_SCREEN, TRUST_REPO_SCREEN, TRUST_REPO_SCREEN_YES, TRUST_SCREEN, TRUST_SCREEN_YES } from './fixtures'
 
-function setup(timeouts: Partial<Config['timeouts']> = {}, opts: { gitRepo?: boolean; procs?: Procs; slowSnapshot?: Promise<void>; saved?: (sessionId: string) => boolean; signIn?: RunnerDeps['signIn'] } = {}) {
+function setup(timeouts: Partial<Config['timeouts']> = {}, opts: { gitRepo?: boolean; procs?: Procs; slowSnapshot?: Promise<void>; saved?: (sessionId: string) => boolean; resuming?: (sessionId: string) => void; signIn?: RunnerDeps['signIn'] } = {}) {
   let now = Date.UTC(2026, 9, 14, 14, 0)
   const project = mkdtempSync(join(tmpdir(), 'cq-run-'))
   const gitCalls: string[] = []
@@ -91,6 +91,7 @@ function setup(timeouts: Partial<Config['timeouts']> = {}, opts: { gitRepo?: boo
     procs: opts.procs,
     ...(opts.signIn ? { signIn: opts.signIn } : {}),
     ...(opts.saved ? { conversationExists: opts.saved } : {}),
+    ...(opts.resuming ? { resuming: opts.resuming } : {}),
   })
   const spec = (over: Partial<JobSpec> = {}): JobSpec => ({
     projectDir: project,
@@ -2369,6 +2370,19 @@ describe('a conversation that was never saved', () => {
     const job = h.runner.enqueue(h.spec({ plan: false, sessionPolicy: 'session', sessionId: sid }))
     await h.runner.tick()
     expect(h.runner.launchSpec(job.id)!.argv.slice(1, 3)).toEqual(['--resume', sid])
+  })
+
+  test('its old name can go before Claude Code reads it; a new one has none', async () => {
+    const sid = 'eeeeeeee-1111-2222-3333-444444444444'
+    const resumed: string[] = []
+    const h = setup({}, { resuming: id => resumed.push(id) })
+    h.runner.enqueue(h.spec({ plan: false, sessionPolicy: 'session', sessionId: sid }))
+    await h.runner.tick()
+    expect(resumed).toEqual([sid])
+    const fresh = setup({}, { resuming: id => resumed.push(id) })
+    fresh.runner.enqueue(fresh.spec({ plan: false }))
+    await fresh.runner.tick()
+    expect(resumed).toEqual([sid])
   })
 
   test("Claude Code's theme picker before it starts: Enter keeps the selected theme", async () => {
