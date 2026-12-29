@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { inChain, type Effort, type ExecMode, type Job, type JobSpec } from '../shared/types'
-import { findConversation, listConversations, listRecentConversations, renameConversation, whereLabel, type Conversation, type LiveSession } from './sessions'
+import { allConversations, conversationName, conversationsIn, findConversation, listConversations, listRecentConversations, renameConversation, whereLabel, type Conversation, type LiveSession } from './sessions'
 import type { Store } from './store'
 
 /** The prompt a hand-off continues a stopped conversation with (Claude Code's own wording). */
@@ -30,9 +30,15 @@ export interface ChatSource {
   list(folder: string, limit: number): Chat[]
   /** Your recent chats across every project, a page at a time. */
   recent(page: number, perPage: number): { chats: Chat[]; more: boolean }
+  /** All of them, or a folder's (its jobs' worktrees included), newest first: each is read as you get to it. */
+  each(folder?: string): Iterable<Chat>
   get(sessionId: string): Chat | null
+  /** What a task's chat is called: its name now, or the one it will start with. Null while it has none. */
+  nameOf(job: Pick<Job, 'sessionId' | 'workDir' | 'projectDir' | 'name' | 'source'>): string | null
   /** Names it (Claude Code's custom title), open or not; false if it's gone. */
   rename(sessionId: string, title: string): boolean
+  /** Before a task goes on with it: a name from before 0.11.0, "Afterhours: …", loses that in Claude Code too. */
+  dropOldName(sessionId: string): void
   /**
    * The chat a task queued now in a folder goes on with, unless it's told otherwise. `job`: a task
    * still waiting there starts a new one first, so it's that one's. Both null: it starts a new one.
@@ -64,9 +70,17 @@ export function chatSource(o: { store: Store; liveSessions: () => LiveSession[];
     const holder = running.has(c.sessionId) ? undefined : live.find(s => s.sessionId === c.sessionId)
     return { ...c, title: names()[c.sessionId] ?? c.title, where: holder ? whereLabel(holder) : null, busy: holder?.status === 'busy' && !settled(c), running: running.has(c.sessionId) }
   }
+  const dirsOf = (folder: string) => [folder, ...o.store.worktreeDirs(folder).filter(d => existsSync(d))]
+  const rename = (sessionId: string, title: string): boolean => {
+    if (!renameConversation(sessionId, title, o.claudeDir)) return false
+    const { [sessionId]: _, ...others } = names()
+    const open = sessionsRunning().has(sessionId) || o.liveSessions().some(s => s.sessionId === sessionId)
+    o.store.kvSet(NAMES, open ? { ...others, [sessionId]: title } : others)
+    return true
+  }
   return {
     list(folder, limit) {
-      const dirs = [folder, ...o.store.worktreeDirs(folder).filter(d => existsSync(d))]
+      const dirs = dirsOf(folder)
       const live = o.liveSessions()
       const running = sessionsRunning()
       return listConversations(dirs, limit, o.claudeDir).map(c => withState(c, live, running))
@@ -77,13 +91,21 @@ export function chatSource(o: { store: Store; liveSessions: () => LiveSession[];
       const running = sessionsRunning()
       return { chats: chats.map(c => withState(c, live, running)), more }
     },
+    *each(folder) {
+      const live = o.liveSessions()
+      const running = sessionsRunning()
+      for (const c of folder ? conversationsIn(dirsOf(folder), o.claudeDir) : allConversations(o.claudeDir)) yield withState(c, live, running)
+    },
     get,
-    rename(sessionId, title) {
-      if (!renameConversation(sessionId, title, o.claudeDir)) return false
-      const { [sessionId]: _, ...others } = names()
-      const open = sessionsRunning().has(sessionId) || o.liveSessions().some(s => s.sessionId === sessionId)
-      o.store.kvSet(NAMES, open ? { ...others, [sessionId]: title } : others)
-      return true
+    nameOf(job) {
+      if (inChain(job)) return null
+      if (!job.sessionId) return job.name
+      return names()[job.sessionId] ?? conversationName(job.sessionId, job.workDir ?? job.projectDir, o.claudeDir) ?? job.name
+    },
+    rename,
+    dropOldName(sessionId) {
+      const c = findConversation(sessionId, o.claudeDir)
+      if (c?.oldName && !names()[sessionId]) rename(sessionId, c.title)
     },
     next(folder) {
       const thread = o.store.getThread(folder)

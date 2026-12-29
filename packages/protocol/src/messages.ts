@@ -139,6 +139,8 @@ export const JobInfo = z.object({
   workEffort: Effort.nullable().optional(),
   /** What the chat it starts will be called; null when Claude names it (or it goes on with a chat). */
   name: z.string().nullable().optional(),
+  /** What its chat is called now; before it starts one, the name that will have. Missing: it has none yet. */
+  chatTitle: z.string().optional(),
 })
 export type JobInfo = z.infer<typeof JobInfo>
 
@@ -156,6 +158,8 @@ export const ChatInfo = z.object({
   busy: z.boolean(),
   running: z.boolean(),
   limited: z.boolean(),
+  /** On a task's own branch, `folder` is a copy inside this project: a task that goes on with it is the project's. */
+  project: z.string().optional(),
 })
 export type ChatInfo = z.infer<typeof ChatInfo>
 
@@ -701,7 +705,7 @@ export const Request = z.discriminatedUnion('type', [
   withId({ type: z.literal('peek'), lines: z.number().int().min(5).max(200).optional(), job: z.number().int().optional(), ansi: z.boolean().optional() }),
   withId({ type: z.literal('say'), text: z.string().min(1).max(20_000), job: z.number().int().optional() }),
   withId({ type: z.literal('keys'), keys: z.array(z.string().min(1).max(20)).min(1).max(20), job: z.number().int().optional() }),
-  /** `query`: only conversations whose title or last messages have these words. */
+  /** Your conversations, newest first: a folder's, or all. `query`: only those whose title, folder or last messages have these words. */
   withId({
     type: z.literal('chats'),
     folder: z.string().max(4096).optional(),

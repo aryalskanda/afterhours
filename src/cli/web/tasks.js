@@ -10,7 +10,9 @@ let unfolded = 0
 /** What's opened with "Deny…" and "Ask for changes…": something to type under the buttons. */
 const asking = {}
 
-const jobTitle = (job, id = job?.id) => [h('span.num', `#${id}`), ' ', job ? titleOf(job) : '']
+/** Its conversation's name, then what it was asked. */
+const named = job => (chatNameOf(job) ? [chatNameOf(job), ' ', h('span.soft.asks', titleOf(job))] : titleOf(job))
+const jobTitle = (job, id = job?.id) => [h('span.num', `#${id}`), ' ', job ? named(job) : '']
 const linked = job => h('a.title', { href: taskLink(job.id) }, jobTitle(job))
 
 /** Settles a request. Someone else may have been faster: then what it says is that. */

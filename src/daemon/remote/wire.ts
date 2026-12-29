@@ -3,14 +3,18 @@
 import type { ApprovalInfo, ChainInfo, ChatInfo, JobInfo, LimitsInfo, Notice as WireNotice } from '@afterhours/protocol'
 import type { Config } from '../../shared/config'
 import type { Approval, Job, LimitState } from '../../shared/types'
-import type { Chat } from '../chats'
+import type { Chat, ChatSource } from '../chats'
 import { permissionDetail, promptOf, type Notice, type Question, type TerminalPrompt } from '../notify'
 import { suggestionLabel, type PermissionUpdate } from '../rules'
 import type { Wait } from '../runner'
 import type { Conversation } from '../sessions'
 
+/** Says what a task's chat is called. */
+export type ChatNames = Pick<ChatSource, 'nameOf'>
+
 /** `brief`: prompts cut to 500 characters, for the lists sent on every change. */
-export function jobInfo(job: Job, o: { brief?: boolean; waits?: Map<number, Wait> } = {}): JobInfo {
+export function jobInfo(job: Job, o: { chats: ChatNames; brief?: boolean; waits?: Map<number, Wait> }): JobInfo {
+  const chatTitle = o.chats.nameOf(job)
   return {
     id: job.id,
     status: job.status,
@@ -54,10 +58,13 @@ export function jobInfo(job: Job, o: { brief?: boolean; waits?: Map<number, Wait
     workModel: job.workModel,
     workEffort: job.workEffort,
     name: job.name,
+    ...(chatTitle ? { chatTitle: chatTitle.slice(0, 200) } : {}),
   }
 }
 
-export function chatInfo(c: Conversation & Partial<Pick<Chat, 'where' | 'busy' | 'running'>>): ChatInfo {
+/** `worktrees`: the folders that are a task's own copy of a project, and which one. */
+export function chatInfo(c: Conversation & Partial<Pick<Chat, 'where' | 'busy' | 'running'>>, worktrees?: Map<string, string>): ChatInfo {
+  const project = c.cwd ? worktrees?.get(c.cwd) : undefined
   return {
     session: c.sessionId,
     folder: c.cwd,
@@ -71,6 +78,7 @@ export function chatInfo(c: Conversation & Partial<Pick<Chat, 'where' | 'busy' |
     busy: c.busy ?? false,
     running: c.running ?? false,
     limited: c.limit !== null,
+    ...(project ? { project } : {}),
   }
 }
 
@@ -129,14 +137,15 @@ export function chainInfo(c: ChainInfo): ChainInfo {
 /** What older apps, which take the state's words for all of them, let you write. */
 const STATE_WORDS = 2000
 
-export function wireNotice(n: Notice, o: { screens?: boolean } = {}): WireNotice {
+export function wireNotice(n: Notice, o: { chats: ChatNames; screens?: boolean }): WireNotice {
+  const { chats } = o
   switch (n.type) {
     case 'question':
-      return { type: n.type, job: jobInfo(n.job), code: n.code, minutes: n.minutes, questions: n.questions, ...(n.prompt ? shownPrompt(n.questions, n.prompt, o.screens ?? true) : {}) }
+      return { type: n.type, job: jobInfo(n.job, { chats }), code: n.code, minutes: n.minutes, questions: n.questions, ...(n.prompt ? shownPrompt(n.questions, n.prompt, o.screens ?? true) : {}) }
     case 'plan_review':
-      return { type: n.type, job: jobInfo(n.job), code: n.code, plan: n.job.planText, previousPlan: n.job.planVersions?.at(-1)?.text ?? null }
+      return { type: n.type, job: jobInfo(n.job, { chats }), code: n.code, plan: n.job.planText, previousPlan: n.job.planVersions?.at(-1)?.text ?? null }
     case 'done':
-      return { type: n.type, job: jobInfo(n.job), diff: n.diff, next: n.next ? jobInfo(n.next, { brief: true }) : null }
+      return { type: n.type, job: jobInfo(n.job, { chats }), diff: n.diff, next: n.next ? jobInfo(n.next, { chats, brief: true }) : null }
     case 'session_limit':
       return { type: n.type, chat: chatInfo(n.chat), where: n.where, at: n.at, window: n.window, autoAt: n.autoAt }
     case 'chat_continue':
@@ -163,6 +172,6 @@ export function wireNotice(n: Notice, o: { screens?: boolean } = {}): WireNotice
     }
     default:
       // Every other notice is a job plus fields that are already plain data.
-      return { ...n, job: jobInfo(n.job) } as WireNotice
+      return { ...n, job: jobInfo(n.job, { chats }) } as WireNotice
   }
 }

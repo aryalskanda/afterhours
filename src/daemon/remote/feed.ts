@@ -7,7 +7,7 @@ import type { Notice } from '../notify'
 import type { Runner } from '../runner'
 import type { Store } from '../store'
 import type { RemoteDb } from './db'
-import { chainInfo, jobInfo, limitsInfo, wireNotice } from './wire'
+import { chainInfo, jobInfo, limitsInfo, wireNotice, type ChatNames } from './wire'
 import { modelsForApps } from '../models'
 import type { Config } from '../../shared/config'
 
@@ -18,6 +18,7 @@ export interface FeedDeps {
   db: RemoteDb
   store: Store
   runner: Runner
+  chats: ChatNames
   /** Sends to everyone listening: the apps connected now, and the pages open on this computer. */
   broadcast: (message: MachineMessage) => void
   /** Who answered an approval from an app, by approval code. */
@@ -41,7 +42,7 @@ export class Feed {
   record(text: string, notice: Notice): void {
     // Known from now, not from the next tick: it may be answered before that.
     if ('code' in notice) (this.pending ??= new Map()).set(notice.code, notice.job.id)
-    this.publish(wireNotice(notice, { screens: this.d.config?.().remote.allowScreens }), text)
+    this.publish(wireNotice(notice, { chats: this.d.chats, screens: this.d.config?.().remote.allowScreens }), text)
   }
 
   /** The machine is moving to another relay: apps save its address and follow. */
@@ -61,12 +62,13 @@ export class Feed {
     const running = this.d.store.running()
     const active = running[0] ?? null
     const waits = this.d.runner.waits()
+    const { chats } = this.d
     return {
       type: 'state',
       paused: this.d.runner.paused,
-      active: active ? jobInfo(active, { brief: true }) : null,
-      running: running.map(j => jobInfo(j, { brief: true })),
-      queued: this.d.store.queued().map(j => jobInfo(j, { brief: true, waits })),
+      active: active ? jobInfo(active, { chats, brief: true }) : null,
+      running: running.map(j => jobInfo(j, { chats, brief: true })),
+      queued: this.d.store.queued().map(j => jobInfo(j, { chats, brief: true, waits })),
       limits: limitsInfo(this.d.runner.limits()),
       ...(this.d.config ? modelsForApps(this.d.config()) : {}),
       ...(this.d.config && this.d.chains ? { chains: this.d.chains.running().map(chainInfo), chainSettings: this.d.config().chain } : {}),

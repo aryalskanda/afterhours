@@ -137,7 +137,7 @@ export class Remote {
   constructor(private readonly d: RemoteDeps) {
     this.db = new RemoteDb(d.store.db)
     this.pusher = new PushSender({ ...d.push, gone: token => this.db.dropPushToken(token), log: d.log, now: d.now })
-    this.feed = new Feed({ db: this.db, store: d.store, runner: d.runner, broadcast: m => this.broadcast(m), resolvedBy: this.resolvedBy, now: d.now, config: d.config, chains: d.chains, signIn: d.signIn })
+    this.feed = new Feed({ db: this.db, store: d.store, runner: d.runner, chats: d.chats, broadcast: m => this.broadcast(m), resolvedBy: this.resolvedBy, now: d.now, config: d.config, chains: d.chains, signIn: d.signIn })
     const deps: RouterDeps = {
       mac: d.mac ?? null,
       account: d.account,

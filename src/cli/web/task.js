@@ -94,7 +94,9 @@ function taskView(from) {
   const stands = ended ? [endOf(job), job.finishedAt && `${duration(now - job.finishedAt)} ago`] : atWork(job) ? [sentence(phaseOf(job)), timeOf(job, now)] : ['Waiting', waitsFor(job, now, signedOut())]
   return [
     back,
-    h('header.about', { 'data-key': 'about' }, h('h1', { tabindex: '-1' }, h('span.num', `#${job.id}`), ' ', placeOf(job)), h('p', stands.filter(Boolean).join(' · '))),
+    h('header.about', { 'data-key': 'about' }, h('h1', { tabindex: '-1' }, h('span.num', `#${job.id}`), ' ', chatNameOf(job) ?? placeOf(job)),
+      h('p', [chatNameOf(job) && placeOf(job), ...stands].filter(Boolean).join(' · ')),
+      job.session && job.chatTitle && !inChain(job) && h('p', { 'data-key': 'name' }, h('button.plain', { type: 'button', onclick: () => renameSheet({ session: job.session, title: job.chatTitle }, projectOf(job.folder)) }, 'Rename'))),
     askedPart(job),
     needs.length > 0 && part('needs', 'Needs you', null, h('ul.group', needs.map(n => needCard(n, true)))),
     atWork(job) && workPart(job, needs, now),

@@ -81,6 +81,8 @@ export interface RunnerDeps {
   models?: () => string[]
   /** Whether Claude Code saved a conversation (one that never got its first message wasn't). Unset: assumed yes. */
   conversationExists?: (sessionId: string) => boolean
+  /** A task is about to go on with this conversation: its name loses what older versions put in it. */
+  resuming?: (sessionId: string) => void
   /** Whether Claude is signed in here. Unset: a task that's turned down simply pauses. */
   signIn?: {
     readonly out: boolean
@@ -788,6 +790,7 @@ export class Runner {
       }
     }
     const cwd = workDir ?? job.projectDir
+    if (!isNew && !job.fork) this.d.resuming?.(sessionId)
     if (!existsSync(cwd)) {
       this.d.store.updateJob(job.id, { status: 'failed', finishedAt: now, error: `folder not found: ${cwd}` })
       this.d.notify({ type: 'failed', job: this.d.store.getJob(job.id)!, reason: `folder not found: ${cwd}` })
