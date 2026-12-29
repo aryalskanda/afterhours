@@ -35,6 +35,8 @@ export function pushGroup(notice: Notice): PushGroup | null {
     case 'held':
     case 'conflict':
     case 'setup_warning':
+    case 'signed_out':
+    case 'sign_in_ending':
     case 'stalled':
       return 'failed'
     case 'limit':
@@ -89,6 +91,8 @@ function generic(notice: Notice): string {
   }
   if (notice.type === 'limit_reset') return 'A usage limit has reset.'
   if (notice.type === 'reset_offer') return 'You have a limit reset you haven’t used.'
+  if (notice.type === 'signed_out') return 'Claude is signed out.'
+  if (notice.type === 'sign_in_ending') return 'Claude’s sign-in ends soon.'
   if (notice.type === 'update') return notice.error ? `${BRAND.name} couldn’t update itself.` : `${BRAND.name} is updated.`
   switch (pushGroup(notice)) {
     case 'requests':

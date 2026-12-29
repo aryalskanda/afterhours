@@ -6,7 +6,7 @@ import { join, resolve, sep } from 'node:path'
 /** Where the runner writes a job's session settings (it joins the path, so it has \ on Windows). */
 const settingsFile = (id: number) => join('/tmp/cqhome/jobs', `${id}.settings.json`)
 import type { Notice } from '../src/daemon/notify'
-import { canTakeOver, Runner, stallLines, windowName, type ToolActivity } from '../src/daemon/runner'
+import { canTakeOver, Runner, SIGNED_OUT, stallLines, windowName, type RunnerDeps, type ToolActivity } from '../src/daemon/runner'
 import { Playbooks } from '../src/daemon/playbooks'
 import { sessionSettings } from '../src/daemon/launch'
 import type { LiveSession } from '../src/daemon/sessions'
@@ -17,7 +17,7 @@ import type { Procs } from '../src/daemon/procs'
 import { FakeTmux, type FakeWindow } from './fakes'
 import { ADD_DIR_SCREEN, CHROME_SCREEN, CONTINUE_SCREEN, NUMBERED_SCREEN, PLAN_SCREEN, THEME_SCREEN, TRUST_REPO_SCREEN, TRUST_REPO_SCREEN_YES, TRUST_SCREEN, TRUST_SCREEN_YES } from './fixtures'
 
-function setup(timeouts: Partial<Config['timeouts']> = {}, opts: { gitRepo?: boolean; procs?: Procs; slowSnapshot?: Promise<void>; saved?: (sessionId: string) => boolean } = {}) {
+function setup(timeouts: Partial<Config['timeouts']> = {}, opts: { gitRepo?: boolean; procs?: Procs; slowSnapshot?: Promise<void>; saved?: (sessionId: string) => boolean; signIn?: RunnerDeps['signIn'] } = {}) {
   let now = Date.UTC(2026, 9, 14, 14, 0)
   const project = mkdtempSync(join(tmpdir(), 'cq-run-'))
   const gitCalls: string[] = []
@@ -89,6 +89,7 @@ function setup(timeouts: Partial<Config['timeouts']> = {}, opts: { gitRepo?: boo
     activity: a => activity.push(a),
     uploadsDir: '/tmp/cqhome/uploads',
     procs: opts.procs,
+    ...(opts.signIn ? { signIn: opts.signIn } : {}),
     ...(opts.saved ? { conversationExists: opts.saved } : {}),
   })
   const spec = (over: Partial<JobSpec> = {}): JobSpec => ({
@@ -161,7 +162,72 @@ function lastNotice<T extends Notice['type']>(h: Harness, type: T): Extract<Noti
   return n as Extract<Notice, { type: T }>
 }
 
+describe('Claude is signed out', () => {
+  /** A stand-in for what the daemon knows of the sign-in. */
+  const signIn = () => ({ out: false, told: [] as number[], worked: [] as number[], refused(job: number) { this.out = true; this.told.push(job) }, works(since: number) { this.worked.push(since) } })
+  const turnedDown = (h: Harness, id: number) => h.runner.onHook('StopFailure', id, { error: 'authentication_failed', last_assistant_message: 'Login expired · Please run /login' })
+
+  test('the task waits, nothing new starts, and no message comes for each of them', async () => {
+    const s = signIn()
+    const h = setup({}, { signIn: s })
+    const j = await startJob(h)
+    const next = h.runner.enqueue(h.spec({ prompt: 'Another', sessionPolicy: 'new' }))
+    await turnedDown(h, j.id)
+    expect(h.store.getJob(j.id)).toMatchObject({ status: 'held', holdReason: SIGNED_OUT })
+    expect(s.told).toEqual([j.id])
+    expect(h.notices.map(n => n.type)).not.toContain('held')
+    h.runner.kill(j.id, { by: 'test' })
+    await h.runner.tick()
+    await h.runner.tick()
+    expect(h.store.getJob(next.id)!.status).toBe('queued')
+  })
+
+  test('after the sign-in it goes on in the same conversation, and the queue does too', async () => {
+    const s = signIn()
+    const h = setup({}, { signIn: s })
+    const j = await startJob(h)
+    await turnedDown(h, j.id)
+    s.out = false
+    expect(await h.runner.signedIn()).toEqual([j.id])
+    expect(h.store.getJob(j.id)).toMatchObject({ status: 'running', holdReason: null })
+    const argv = h.runner.launchSpec(j.id)!.argv
+    expect(argv.slice(1, 3)).toEqual(['--resume', j.sid])
+    expect(argv.at(-1)).toBe('continue')
+  })
+
+  test('one paused for it by an earlier version goes on too; one you stopped stays stopped', async () => {
+    const h = setup({}, { signIn: signIn() })
+    const j = await startJob(h)
+    h.store.updateJob(j.id, { status: 'held', holdReason: 'Claude stopped with "authentication_failed": Login expired · Please run /login' })
+    expect(await h.runner.signedIn()).toEqual([j.id])
+    h.store.updateJob(j.id, { status: 'held', holdReason: 'stopped by you' })
+    expect(await h.runner.signedIn()).toEqual([])
+  })
+
+  test('an answer from Claude says it’s signed in after all', async () => {
+    const s = signIn()
+    const h = setup({}, { signIn: s })
+    const j = await startJob(h)
+    s.out = true
+    await h.runner.onHook('PostToolUse', j.id, { tool_name: 'Read' })
+    expect(s.worked).toHaveLength(1)
+  })
+})
+
 describe('launch', () => {
+  test('a new chat gets the name you gave it; without one Claude names it, and one that goes on keeps its own', async () => {
+    const h = setup()
+    const j = await startJob(h, { name: 'Checkout speed' })
+    const argv = h.runner.launchSpec(j.id)!.argv
+    expect(argv[argv.indexOf('--name') + 1]).toBe('Checkout speed')
+    // What you call it is yours: not in the log.
+    expect(h.logs.join('\n')).not.toContain('Checkout speed')
+    await finishTurn(h, j)
+    const next = h.runner.enqueue(h.spec({ name: 'Another name' }))
+    await h.runner.tick()
+    expect(h.runner.launchSpec(next.id)!.argv).not.toContain('--name')
+  })
+
   test('the log records how a job started but never its prompt', async () => {
     const h = setup()
     const job = h.runner.enqueue(h.spec({ prompt: 'Rotate the secret staging keys' }))
@@ -178,7 +244,7 @@ describe('launch', () => {
     await h.runner.tick()
     const w = h.tmux.windows.get(windowName(job.id))!
     expect(w.argv).toEqual(['/bin/cq', 'launch', String(job.id)])
-    expect(w.env).toEqual({ CQ_JOB_ID: String(job.id), CQ_PORT: '7787', CQ_HOME: '/tmp/cqhome' })
+    expect(w.env).toEqual({ CQ_JOB_ID: String(job.id), CQ_PORT: '7787', CQ_HOME: '/tmp/cqhome', CLAUDE_CODE_OAUTH_TOKEN: '' })
     const sid = h.store.getJob(job.id)!.sessionId!
     expect(h.runner.launchSpec(job.id)!.argv).toEqual([
       '/bin/claude',
@@ -192,8 +258,6 @@ describe('launch', () => {
       'plan',
       '--settings',
       settingsFile(1),
-      '--name',
-      'Afterhours: Create hello.txt',
       '--',
       'Create hello.txt',
     ])

@@ -1,7 +1,7 @@
 // What apps hear: every notice, stored with a sequence number so an app that was offline catches
 // up; queue changes as they happen; and approvals answered anywhere else.
 
-import type { HostSession, MachineMessage, Notice as WireNotice, Snapshot, State } from '@afterhours/protocol'
+import type { HostSession, MachineMessage, Notice as WireNotice, SignInInfo, Snapshot, State } from '@afterhours/protocol'
 import type { Chains } from '../chains'
 import type { Notice } from '../notify'
 import type { Runner } from '../runner'
@@ -27,6 +27,8 @@ export interface FeedDeps {
   config?: () => Config
   /** The chain reactions under way go with the state. */
   chains?: Chains
+  /** Whether Claude is signed in here. */
+  signIn?: () => SignInInfo
 }
 
 export class Feed {
@@ -68,6 +70,7 @@ export class Feed {
       limits: limitsInfo(this.d.runner.limits()),
       ...(this.d.config ? modelsForApps(this.d.config()) : {}),
       ...(this.d.config && this.d.chains ? { chains: this.d.chains.running().map(chainInfo), chainSettings: this.d.config().chain } : {}),
+      ...(this.d.signIn ? { signIn: this.d.signIn() } : {}),
     }
   }
 

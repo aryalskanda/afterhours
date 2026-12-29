@@ -95,7 +95,7 @@ docker exec -it afterhours cq telegram <token>  # connect your Telegram bot
 
 - **Name:** `--hostname` is the name the bot uses for the machine.
 - **State:** the volume keeps the sign-in, settings, queue and your projects.
-- **Signing in without `docker exec`:** pass `-e CLAUDE_CODE_OAUTH_TOKEN=<token>` instead.
+- **Signing in without `docker exec`:** pass `-e CLAUDE_CODE_OAUTH_TOKEN=<token>` instead. When someone signs in from a phone later, that sign-in counts and this token no longer does; a different token counts again.
 - **Projects:** clone them into `/home/afterhours/projects`, or mount a folder there: `-v ~/code:/home/afterhours/projects`.
 - **Updates:** the bot tells you when a new version is out, but can't put it in here: rebuild or pull the image, then recreate the container. The volume carries everything over.
 - **Removing it:** `docker rm -f afterhours && docker volume rm afterhours`. The volume has all of it, your projects in there too.

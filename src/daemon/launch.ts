@@ -1,4 +1,3 @@
-import { BRAND } from '../shared/brand'
 import type { Config } from '../shared/config'
 import type { ExecMode, Job } from '../shared/types'
 
@@ -77,6 +76,7 @@ export interface ArgvOptions {
   /** --session-id <new> | --resume <id> [--fork-session --session-id <new>] */
   sessionArgs: string[]
   prompt: string
+  /** What you called the chat. Without one Claude Code gives it a title from what it's about. */
   name?: string
   remoteControl?: boolean
 }
@@ -100,9 +100,4 @@ export function claudeArgv(job: Job, o: ArgvOptions): string[] {
   // `--` so a prompt that starts with "-" is never read as a flag.
   argv.push('--', o.prompt)
   return argv
-}
-
-export function sessionName(prompt: string): string {
-  const oneLine = prompt.replace(/\s+/g, ' ').trim()
-  return `${BRAND.name}: ${oneLine.length > 48 ? oneLine.slice(0, 47) + '…' : oneLine}`
 }

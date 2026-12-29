@@ -123,7 +123,7 @@ function choice(view: { html: string; keyboard: InlineKeyboard }, text: string |
   throw new Error(`no numbered choice ${text} in ${JSON.stringify(lines)}`)
 }
 
-function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean; chains?: boolean; updates?: TelegramOptions['updates']; usage?: TelegramOptions['usage'] } = {}) {
+function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; signedOut?: () => boolean; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean; chains?: boolean; updates?: TelegramOptions['updates']; usage?: TelegramOptions['usage'] } = {}) {
   let now = Date.UTC(2026, 9, 14, 9, 0)
   const root = makeTree()
   const home = mkdtempSync(join(tmpdir(), 'cq-tg-'))
@@ -147,7 +147,16 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
     list: folder => chatList.filter(c => c.cwd === folder),
     recent: (page, perPage) => ({ chats: chatList.slice(page * perPage, (page + 1) * perPage), more: chatList.length > (page + 1) * perPage }),
     get: sessionId => chatList.find(c => c.sessionId === sessionId) ?? null,
-    rename: () => false,
+    rename: (id, title) => {
+      const c = chatList.find(x => x.sessionId === id)
+      if (c) c.title = title
+      return Boolean(c)
+    },
+    next: folder => {
+      const thread = store.getThread(folder)
+      return { chat: chatList.find(c => c.sessionId === thread?.sessionId) ?? null, job: null }
+    },
+    settleNames: () => {},
   }
   const runner = new Runner({
     store,
@@ -202,6 +211,7 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
     mac,
     wifi: o.wifi,
     account: o.account,
+    signedOut: o.signedOut,
     digest: o.digest,
     updates: o.updates,
     usage: o.usage,
@@ -261,7 +271,7 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
 
 type Harness = ReturnType<typeof setup>
 
-async function paired(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean; chains?: boolean; updates?: TelegramOptions['updates']; usage?: TelegramOptions['usage'] } = {}): Promise<Harness> {
+async function paired(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: TelegramOptions['account']; signedOut?: () => boolean; digest?: TelegramOptions['digest']; logPath?: string; playbooks?: boolean; chains?: boolean; updates?: TelegramOptions['updates']; usage?: TelegramOptions['usage'] } = {}): Promise<Harness> {
   const h = setup(o)
   await h.bridge.start()
   await h.say(`/start ${h.bridge.status().pairCode}`)
@@ -851,6 +861,45 @@ describe('your other chats (VS Code, a terminal)', () => {
     await press(h, id, 'New chat')
     await press(h, id, 'Queue')
     expect(h.store.queued()[0]).toMatchObject({ sessionPolicy: 'new', sessionId: null, takeoverAt: null })
+  })
+
+  test('a new chat gets a name on the card, before or after the prompt; without one Claude names it', async () => {
+    const h = await paired()
+    const id = await card(h, 'Look into the checkout')
+    await press(h, id, 'Chat')
+    expect(h.api.view(id).html).toContain('Claude gives it a name, or you do.')
+    await press(h, id, 'Name it')
+    await h.say('  Checkout   speed ')
+    // The card comes down to where you are.
+    const now = h.api.last().id
+    expect(h.api.view(now).html).toContain('Chat: <b>new</b>, called <b>“Checkout speed”</b>')
+    expect(labels(h, now)).toContain('Change its name')
+    await press(h, now, 'Queue')
+    expect(h.store.queued()[0]).toMatchObject({ prompt: 'Look into the checkout', sessionPolicy: 'new', name: 'Checkout speed' })
+    const other = await card(h, 'Something else')
+    await press(h, other, 'Queue')
+    expect(h.store.queued()[1]!.name).toBeNull()
+  })
+
+  test('the card says which chat "the last one" is, and a chat is renamed from there and from Chats', async () => {
+    const h = await paired()
+    h.chatList.push(chat(h, { where: null }), chat(h, { sessionId: 'bbbbbbbb-1111-2222-3333-444444444444', title: 'Older chat', where: null }))
+    h.store.setThread(join(h.root, 'beta'), SID, h.now())
+    const id = await card(h, 'Keep going')
+    expect(h.api.view(id).html).toContain('<b>continues the last chat</b>, “Claude Code prompt queue optimizer”')
+    await press(h, id, 'Chat')
+    expect(h.api.view(id).html).toContain('<b>Last chat</b>: “Claude Code prompt queue optimizer”.')
+    await h.tap(choice(h.api.view(id), 'Older chat'), id)
+    await press(h, id, 'Rename this chat')
+    await h.say('Dark mode')
+    expect(h.chatList[1]!.title).toBe('Dark mode')
+    expect(h.api.last().html).toContain('Dark mode')
+    await press(h, h.api.last().id, 'Rename')
+    await h.say('Night colours')
+    expect(h.chatList[1]!.title).toBe('Night colours')
+    // What you type next is a prompt again.
+    await h.say('Fix the login page')
+    expect(h.chatList[1]!.title).toBe('Night colours')
   })
 
   test('a chat that hit the usage limit: Continue after the reset continues it here', async () => {
@@ -1894,7 +1943,7 @@ describe('what the bot does without the app', () => {
     let h!: Harness
     const account: TelegramOptions['account'] = {
       current: () => state,
-      status: async () => ({ loggedIn: true, email: 'old@example.com', plan: 'pro', method: 'claude.ai' }),
+      status: async () => ({ loggedIn: true, email: 'old@example.com', plan: 'pro', method: 'claude.ai', endsAt: null }),
       start: async () => {
         state = { stage: 'link', url: 'https://claude.com/cai/oauth/authorize?state=x', since: 0 }
         await h.bridge.accountSwitch(state)
@@ -1902,7 +1951,7 @@ describe('what the bot does without the app', () => {
       },
       code: async c => {
         codes.push(c)
-        state = { stage: 'done', account: { loggedIn: true, email: 'new@example.com', plan: 'max', method: 'claude.ai' } }
+        state = { stage: 'done', account: { loggedIn: true, email: 'new@example.com', plan: 'max', method: 'claude.ai', endsAt: null } }
         await h.bridge.accountSwitch(state)
         return state
       },
@@ -1919,16 +1968,49 @@ describe('what the bot does without the app', () => {
     expect(link.markup).toMatchObject({ inline_keyboard: [[{ text: 'Open the sign-in page', url: 'https://claude.com/cai/oauth/authorize?state=x' }], expect.anything()] })
     await h.say('THE-CODE#1')
     expect(codes).toEqual(['THE-CODE#1'])
-    expect(h.api.last().html).toContain('<b>Switched.</b> Claude Code now uses new@example.com (max)')
+    expect(h.api.last().html).toContain('<b>Signed in.</b> Claude Code now uses new@example.com (max)')
     // The code step is over: the next message is a prompt again.
     await h.say('Fix the login page')
     expect(codes).toHaveLength(1)
   })
 
+  test('Claude is signed out: one message with Sign in, which brings the link; a refused code says so with the next one', async () => {
+    let state: SwitchState = { stage: 'idle' }
+    let h!: Harness
+    const move = async (s: SwitchState) => (await h.bridge.accountSwitch((state = s)), state)
+    const account: TelegramOptions['account'] = {
+      current: () => state,
+      status: async () => ({ loggedIn: true, email: 'old@example.com', plan: 'pro', method: 'claude.ai', endsAt: null }),
+      start: async () => move({ stage: 'link', url: 'https://claude.com/cai/oauth/authorize?state=1', since: 0 }),
+      code: async () => move({ stage: 'link', url: 'https://claude.com/cai/oauth/authorize?state=2', since: 0, reason: 'Claude didn’t take that code, so here is a new link.' }),
+      cancel: async () => ({ stage: 'idle' }),
+      signOut: async () => true,
+    }
+    h = await paired({ account, signedOut: () => true })
+    await h.bridge.notify({ type: 'signed_out', jobs: [13] })
+    const notice = h.api.last().id
+    expect(h.api.view(notice).html).toContain('signed out')
+    expect(h.api.view(notice).html).toContain('#13')
+    await press(h, notice, 'Sign in')
+    expect(h.api.last().html).toContain('shows a <b>code</b>')
+    expect(h.api.view(notice).html).toContain('signed out')
+    await h.say('WRONG#1')
+    expect(h.api.last().html).toContain('didn’t take that code')
+    expect(JSON.stringify(h.api.last().markup)).toContain('state=2')
+    // Status and the account say it too, though Claude Code still calls the old login fine.
+    await h.say('/status')
+    expect(h.api.last().html).toContain('Claude is signed out')
+    expect(labels(h, h.api.last().id)).toContain('Sign in')
+    state = { stage: 'idle' }
+    await h.say('/account')
+    expect(h.api.last().html).not.toContain('old@example.com')
+    expect(labels(h, h.api.last().id)).not.toContain('Switch account')
+  })
+
   test('/account (as typed, or from the menu) shows the Claude account', async () => {
     const account: TelegramOptions['account'] = {
       current: () => ({ stage: 'idle' }),
-      status: async () => ({ loggedIn: true, email: 'me@example.com', plan: 'max', method: 'claude.ai' }),
+      status: async () => ({ loggedIn: true, email: 'me@example.com', plan: 'max', method: 'claude.ai', endsAt: null }),
       start: async () => ({ stage: 'idle' }),
       code: async () => ({ stage: 'idle' }),
       cancel: async () => ({ stage: 'idle' }),

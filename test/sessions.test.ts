@@ -54,7 +54,14 @@ describe('reading a conversation', () => {
     const ai = { type: 'ai-title', aiTitle: 'Login fix', sessionId: 's1' }
     expect(readConversation(write(dir, cwd, 's1', [...lines, ai]))!.title).toBe('Login fix')
     const named = { type: 'agent-name', agentName: 'Afterhours: Fix the login', sessionId: 's1' }
-    expect(readConversation(write(dir, cwd, 's1', [...lines, ai, named]))!.title).toBe('Afterhours: Fix the login')
+    expect(readConversation(write(dir, cwd, 's1', [...lines, ai, named]))!.title).toBe('Login fix')
+    // Nothing better there: the name it was once started with, without what every one of them had in front.
+    expect(readConversation(write(dir, cwd, 's1', [...lines, named]))!.title).toBe('Fix the login')
+    expect(readConversation(write(dir, cwd, 's1', [...lines, ai, { ...named, agentName: 'Login work' }]))!.title).toBe('Login work')
+    // Once a plan is approved Claude Code calls it something like a file; its title in words is still there.
+    const slug = [{ type: 'agent-name', agentName: 'login-form-fix', sessionId: 's1' }, { type: 'ai-title', aiTitle: 'login-form-fix', sessionId: 's1' }]
+    expect(readConversation(write(dir, cwd, 's1', [...lines, ai, ...slug]))!.title).toBe('Login fix')
+    expect(readConversation(write(dir, cwd, 's1', [...lines, ...slug]))!.title).toBe('Login form fix')
     const custom = { type: 'custom-title', customTitle: 'auth work', sessionId: 's1' }
     expect(readConversation(write(dir, cwd, 's1', [...lines, custom, ai, named]))!.title).toBe('auth work')
   })

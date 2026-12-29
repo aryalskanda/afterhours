@@ -2,7 +2,7 @@
 // time, as you'd do it at the computer. `claude auth login` runs in a hidden terminal; without a
 // browser here it prints a sign-in link, and after you sign in, that page shows a code, which is
 // typed back in. Nothing is replaced until the new sign-in succeeds, so giving up leaves the old
-// account signed in. While a task runs, the queue pauses and the switch waits for it.
+// account signed in. While a task works, the queue pauses and the switch waits for it.
 
 import { cleanEnv } from '../shared/config'
 import type { TmuxDriver } from './tmux'
@@ -16,15 +16,23 @@ export interface AuthStatus {
   email: string | null
   plan: string | null
   method: string | null
+  /** When this login ends by itself (ms); null where Claude Code doesn't say. */
+  endsAt: number | null
 }
+
+/** Claude Code isn't signed in, or its login has run out. */
+export const SIGNED_OUT: AuthStatus = { loggedIn: false, email: null, plan: null, method: null, endsAt: null }
+
+/** Claude Code's sign-in from the environment (`claude setup-token`). While it's set, it wins over any other sign-in. */
+export const TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN'
 
 export type SwitchState =
   | { stage: 'idle' }
   /** A task is running: the queue is paused, and the switch starts once it's done. */
   | { stage: 'waiting'; job: number }
   | { stage: 'starting' }
-  /** Open this, sign in, and send the code the page shows. */
-  | { stage: 'link'; url: string; since: number }
+  /** Open this, sign in, and send the code the page shows. `reason`: why the last code didn't work. */
+  | { stage: 'link'; url: string; since: number; reason?: string }
   | { stage: 'checking' }
   | { stage: 'done'; account: AuthStatus }
   | { stage: 'failed'; reason: string }
@@ -34,14 +42,17 @@ export interface AccountDeps {
   claudePath: string
   /** Where the login terminal starts (any folder; it touches no project). */
   cwd: string
-  status(): Promise<AuthStatus>
+  /** Null when Claude Code couldn't say. */
+  status(): Promise<AuthStatus | null>
   logout(): Promise<boolean>
-  /** The tasks running now. */
+  /** The tasks Claude is working on now. Paused ones, and any while it's signed out, have nothing to wait for. */
   running(): number[]
   paused(): boolean
   setPaused(on: boolean): void
-  /** The new account is signed in: its usage limits start fresh. */
-  accountChanged(): void
+  /** The new account is signed in: its usage limits start fresh, and what waited for a sign-in goes on. */
+  accountChanged(endsAt: number | null): void
+  /** Signed out, by the owner. */
+  signedOut?(): void
   /** Every change of the switch, to whoever is following it (Telegram, the apps). */
   tell(state: SwitchState): void
   now(): number
@@ -75,21 +86,31 @@ export function loginLink(screen: string): string | null {
   return ended && /\?[^\s]{16,}/.test(url) ? url : null
 }
 
-/** `claude auth status --json`, read leniently. */
-export function parseAuthStatus(json: string): AuthStatus {
+/**
+ * `claude auth status --json`, read leniently; null when it isn't an answer. Claude Code goes on
+ * saying `loggedIn` for a login that has run out, so the time it ends counts too.
+ */
+export function parseAuthStatus(json: string, now = Date.now()): AuthStatus | null {
   try {
-    const d = JSON.parse(json) as Record<string, unknown>
+    const d = JSON.parse(json) as Record<string, unknown> | null
+    if (typeof d?.loggedIn !== 'boolean') return null
     const s = (k: string) => (typeof d[k] === 'string' && d[k] ? (d[k] as string) : null)
-    return { loggedIn: d.loggedIn === true, email: s('email'), plan: s('subscriptionType') ?? s('planTier'), method: s('authMethod') }
+    const ends = Date.parse(s('loginExpiresAt') ?? '')
+    const endsAt = Number.isFinite(ends) ? ends : null
+    return { loggedIn: d.loggedIn && (endsAt === null || endsAt > now), email: s('email'), plan: s('subscriptionType') ?? s('planTier'), method: s('authMethod'), endsAt }
   } catch {
-    return { loggedIn: false, email: null, plan: null, method: null }
+    return null
   }
 }
 
-/** How many times Claude Code has said a sign-in went wrong on this screen. */
-function errorCount(screen: string): number {
-  return (screen.match(/invalid|expired|error|failed/gi) ?? []).length
+/** Each time Claude Code has turned a code down on this screen, in any of its wordings. */
+function refusals(screen: string): string[] {
+  return screen.match(/invalid|expired|error|failed|the full code|couldn['’]t log in|wasn['’]t accepted/gi) ?? []
 }
+
+const PART_OF_IT = 'That wasn’t the whole code. Copy all of it, with the # in the middle, and send it again.'
+const REFUSED = 'That code didn’t work. Send it again (copy all of it), or start over.'
+const REFUSED_NEW_LINK = 'Claude didn’t take that code, so here is a new link. Sign in with it and send the code it shows.'
 
 export class AccountSwitch {
   private state: SwitchState = { stage: 'idle' }
@@ -97,7 +118,9 @@ export class AccountSwitch {
   private pausedIt = false
   private stageAt = 0
   private busy = false
-  private errorsBefore = 0
+  private refusedBefore = 0
+  /** Said with the next link: why the last code didn't work. */
+  private why: string | undefined
 
   constructor(private readonly d: AccountDeps) {}
 
@@ -130,8 +153,8 @@ export class AccountSwitch {
     if (this.state.stage !== 'link') return this.state
     const clean = code.trim()
     if (!clean) return this.state
-    // Errors already on the screen (from a code before this one) don't count against this one.
-    this.errorsBefore = errorCount(await this.d.term.capture(WINDOW, 80))
+    // What's already on the screen (from a code before this one) doesn't count against this one.
+    this.refusedBefore = refusals(await this.d.term.capture(WINDOW, 80)).length
     await this.d.term.sendText(WINDOW, clean)
     await this.d.term.sendKeys(WINDOW, 'Enter')
     this.d.log('account: code sent; checking the sign-in')
@@ -151,6 +174,7 @@ export class AccountSwitch {
   async signOut(): Promise<boolean> {
     const ok = await this.d.logout()
     this.d.log(ok ? 'account: signed out' : "account: couldn't sign out")
+    if (ok) this.d.signedOut?.()
     return ok
   }
 
@@ -176,7 +200,8 @@ export class AccountSwitch {
       const url = loginLink(await this.d.term.capture(WINDOW, 80))
       if (url) {
         this.d.log('account: sign-in link ready')
-        this.set({ stage: 'link', url, since: now })
+        this.set({ stage: 'link', url, since: now, ...(this.why ? { reason: this.why } : {}) })
+        this.why = undefined
       } else if (now - this.stageAt > LINK_WAIT_MS) {
         await this.fail("Claude Code didn't show a sign-in link. The account you had stays signed in.")
       }
@@ -189,20 +214,30 @@ export class AccountSwitch {
     if (s.stage === 'checking') {
       const screen = await this.d.term.capture(WINDOW, 40)
       const pane = await this.d.term.pane(WINDOW)
-      if (errorCount(screen) > this.errorsBefore && !pane?.dead) {
-        // Claude Code refused the code and is asking again: say so, then back to the link.
+      // Whether it ended well is what says if the code was taken: an old login that has run out is
+      // still there after a refusal, and looks signed in.
+      if (pane?.dead && pane.deadStatus) {
+        this.d.log('account: Claude Code refused the code; starting again for a new link')
+        this.why = REFUSED_NEW_LINK
+        await this.signIn()
+        return
+      }
+      const refused = refusals(screen)
+      if (!pane?.dead && refused.length > this.refusedBefore) {
+        // It's asking again, with the same link.
         const url = loginLink(screen)
-        this.d.tell({ stage: 'failed', reason: 'That code didn’t work. Send it again (copy all of it), or start over.' })
-        if (url) this.set({ stage: 'link', url, since: now })
+        if (url) this.set({ stage: 'link', url, since: now, reason: /full code/i.test(refused.at(-1)!) ? PART_OF_IT : REFUSED })
         else await this.fail('That code didn’t work, and Claude Code stopped. Start again.')
         return
       }
-      if (pane?.dead || /success|logged in|signed in/i.test(screen)) {
+      if (pane?.dead || /login successful|successfully (?:logged|signed) in/i.test(screen)) {
         const account = await this.d.status()
+        // It couldn't say just now: asked again on the next look, for as long as a check may take.
+        if (!account && now - this.stageAt <= CHECK_WAIT_MS) return
         await this.d.term.killWindow(WINDOW).catch(() => {})
-        if (!account.loggedIn) return this.fail('Claude Code isn’t signed in after that. Start again.')
+        if (!account?.loggedIn) return this.fail('Claude Code isn’t signed in after that. Start again.')
         this.d.log(`account: signed in (${account.plan ?? account.method ?? 'claude'})`)
-        this.d.accountChanged()
+        this.d.accountChanged(account.endsAt)
         this.resume()
         this.set({ stage: 'done', account })
         return
@@ -214,12 +249,14 @@ export class AccountSwitch {
   private async signIn(): Promise<SwitchState> {
     await this.d.term.killWindow(WINDOW).catch(() => {})
     // BROWSER: nothing opens on this machine; the link goes to your phone instead.
-    await this.d.term.spawnWindow(WINDOW, this.d.cwd, { BROWSER: 'true' }, loginCommand(this.d.claudePath))
+    // The token: an empty one counts as none, and this sign-in is to take its place.
+    await this.d.term.spawnWindow(WINDOW, this.d.cwd, { BROWSER: 'true', [TOKEN]: '' }, loginCommand(this.d.claudePath))
     this.d.log('account: starting the sign-in')
     return this.set({ stage: 'starting' })
   }
 
   private async fail(reason: string): Promise<void> {
+    this.why = undefined
     await this.d.term.killWindow(WINDOW).catch(() => {})
     this.resume()
     this.d.log(`account: ${reason}`)
@@ -255,11 +292,37 @@ async function auth(claudePath: string, args: string[]): Promise<{ code: number;
   }
 }
 
-/** How Claude Code is signed in on this machine. */
-export async function authStatus(claudePath: string): Promise<AuthStatus> {
+/** How Claude Code is signed in on this machine; null when it couldn't say. */
+export async function authStatus(claudePath: string): Promise<AuthStatus | null> {
   return parseAuthStatus((await auth(claudePath, ['status', '--json'])).out)
 }
 
 export async function authLogout(claudePath: string): Promise<boolean> {
   return (await auth(claudePath, ['logout'])).code === 0
+}
+
+const TOKEN_OFF = 'claude.tokenOff'
+const fingerprint = (token: string) => new Bun.CryptoHasher('sha256').update(`afterhours:${token}`).digest('hex')
+
+type Kv = { kvGet<T>(key: string): T | undefined; kvSet(key: string, value: unknown): void }
+
+/**
+ * Someone signed in on this machine, so the token it was started with is over: otherwise it would
+ * go on winning, however old it is. Remembered (as a fingerprint, never the token) for the next
+ * start, wherever the token comes from: ~/.afterhours/env, a container's settings. A new one counts.
+ */
+export function retireToken(kv: Kv, env: Record<string, string | undefined> = process.env): boolean {
+  const token = env[TOKEN]
+  if (!token) return false
+  kv.kvSet(TOKEN_OFF, fingerprint(token))
+  delete env[TOKEN]
+  return true
+}
+
+/** At start: whether the token was one that a sign-in here has replaced; then it's dropped. */
+export function dropRetiredToken(kv: Kv, env: Record<string, string | undefined> = process.env): boolean {
+  const token = env[TOKEN]
+  if (!token || kv.kvGet<string>(TOKEN_OFF) !== fingerprint(token)) return false
+  delete env[TOKEN]
+  return true
 }

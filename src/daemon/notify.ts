@@ -86,6 +86,10 @@ export type Notice =
   | { type: 'recovered'; job: Job }
   /** You ended a task (Kill, Skip): Claude and everything it started stopped. `by`: which device. */
   | { type: 'killed'; job: Job; by: string | null }
+  /** Claude is signed out on this machine: these tasks wait, and nothing new starts until someone signs in. */
+  | { type: 'signed_out'; jobs: number[] }
+  /** The Claude login ends by itself soon: signing in before then keeps everything going. */
+  | { type: 'sign_in_ending'; endsAt: number }
   /** Something in the setup needs you (shown once a day at most). */
   | { type: 'setup_warning'; message: string }
   /** The Mac is going to sleep (after quitting `quit`); `failed`: it was meant to and couldn't. */
@@ -130,6 +134,8 @@ const IMPORTANT = new Set<Notice['type']>([
   'chat_continue',
   'recovered',
   'setup_warning',
+  'signed_out',
+  'sign_in_ending',
   'empty',
   'sleeping',
 ])
@@ -199,6 +205,17 @@ export function resetOfferNews(n: Extract<Notice, { type: 'reset_offer' }>): New
   const many = n.resets.length > 1 || (n.resets[0]?.left ?? 0) > 1
   const held = heldText(n.resets)
   return n.last ? [`Gone within a day: ${held}`, `. Nobody has used ${many ? 'them' : 'it'} yet.`] : [`You have ${held}`, `. ${many ? 'Each gives' : 'It gives'} you the limit back right away.`]
+}
+
+/** "Claude is signed out on this machine", ". #13 waits, and nothing new starts until you sign in." */
+export function signedOutNews(n: Extract<Notice, { type: 'signed_out' }>): News {
+  const ids = n.jobs.map(id => `#${id}`)
+  const who = ids.length > 1 ? `${ids.slice(0, -1).join(', ')} and ${ids.at(-1)} wait` : ids.length === 1 ? `${ids[0]} waits` : null
+  return ['Claude is signed out on this machine', who ? `. ${who}, and nothing new starts until you sign in.` : '. Nothing starts until you sign in.']
+}
+
+export function signInEndingNews(n: Extract<Notice, { type: 'sign_in_ending' }>, now: number): News {
+  return [`Claude’s sign-in on this machine ends ${formatClock(n.endsAt, now)}`, '. Sign in again before then and no task stops.']
 }
 
 export function permissionDetail(tool: string, input: unknown): string {
@@ -312,6 +329,10 @@ export function formatNotice(n: Notice, aliases: Record<string, string>, now: nu
       return `🛑 #${n.job.id} killed${n.by ? ` by ${n.by}` : ''} · ${projectLabel(n.job.projectDir, aliases)}`
     case 'setup_warning':
       return `⚠️ ${n.message}`
+    case 'signed_out':
+      return `🔑 ${signedOutNews(n).join('')}`
+    case 'sign_in_ending':
+      return `🔑 ${signInEndingNews(n, now).join('')}`
     case 'sleeping':
       if (n.failed) return `😴 It didn't go to sleep: ${n.failed}`
       return (

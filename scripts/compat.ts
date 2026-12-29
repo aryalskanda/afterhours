@@ -6,6 +6,7 @@
 //   1. plan mode: the folder trust prompt and the plan dialog get answered, the work gets done
 //   2. a shell command in accept-edits mode: the permission request is relayed and allowed
 //   3. its own branch: the task runs in a worktree and its work is committed on that branch
+// The chats they start keep the name you gave them, and get one from Claude when you gave none.
 // It uses your Claude sign-in (in CI, an API key via apiKeyHelper) and costs a few cents.
 // Exit code 0 means every check passed. `--keep` keeps the scratch folder afterwards.
 import { Database } from 'bun:sqlite'
@@ -13,6 +14,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { windowName } from '../src/daemon/runner'
+import { readConversation } from '../src/daemon/sessions'
 import { BRAND } from '../src/shared/brand'
 
 const PORT = Number(process.env.COMPAT_PORT ?? 7799)
@@ -92,15 +94,21 @@ async function cq(text: string): Promise<string> {
   return ((await res.json()) as { reply: string }).reply
 }
 
-async function queue(text: string): Promise<number> {
+/** `name`: what to call the chat it starts. Text commands have no word for it, so it's put in while the queue is paused. */
+async function queue(text: string, name?: string): Promise<number> {
+  if (name) await cq('pause')
   const reply = await cq(text)
   const id = /^Queued #(\d+)/.exec(reply)?.[1]
   if (!id) throw new Error(`couldn't queue: ${reply}`)
+  if (name) {
+    openDb().run('UPDATE jobs SET chat_name = ? WHERE id = ?', [name, Number(id)])
+    await cq('go')
+  }
   console.log(`   queued #${id}`)
   return Number(id)
 }
 
-type JobRow = { id: number; status: string; plan_approved: number; last_message: string | null; branch: string | null; work_dir: string | null; hold_reason: string | null; error: string | null }
+type JobRow = { id: number; status: string; plan_approved: number; last_message: string | null; branch: string | null; work_dir: string | null; transcript_path: string | null; hold_reason: string | null; error: string | null }
 
 // Opened once the daemon has created it. Read-write on purpose: a read-only connection to a WAL
 // database can fail while the daemon writes.
@@ -145,6 +153,13 @@ async function diagnose(): Promise<void> {
   await cq('skip')
 }
 
+/** A task's chat as Afterhours lists it, with the title Claude Code left in its transcript. */
+function titleOf(row: JobRow): string {
+  const chat = row.transcript_path ? readConversation(row.transcript_path) : null
+  if (!chat) throw new Error(`#${row.id} has no transcript to read its chat's name from`)
+  return chat.title
+}
+
 const results: { name: string; error: string | null }[] = []
 async function check(name: string, fn: () => Promise<void>): Promise<void> {
   console.log(`\n• ${name}`)
@@ -167,8 +182,9 @@ try {
   console.log(`${BRAND.name} compatibility check against Claude Code ${version || '(version unknown)'}`)
   console.log(`scratch: ${root}`)
 
-  await check('plan mode: trust prompt, plan dialog, then the work', async () => {
-    const id = await queue('q plan: Create a file named hello.txt containing just the word hi. Keep the plan to one line.')
+  await check('plan mode: trust prompt, plan dialog, then the work; Claude names the chat', async () => {
+    const prompt = 'Create a file named hello.txt containing just the word hi. Keep the plan to one line.'
+    const id = await queue(`q plan: ${prompt}`)
     const { row } = await settle(id)
     if (!row.plan_approved) throw new Error('the plan was never approved')
     const file = join(repo, 'hello.txt')
@@ -178,6 +194,9 @@ try {
     if (choice && !/auto mode/i.test(choice)) {
       console.log('   ⚠ the dialog offered no auto mode option; Afterhours fell back to switching modes after approval')
     }
+    const title = titleOf(row)
+    console.log(`   the chat is called “${title}”`)
+    if (/^Afterhours|^[a-z0-9-]+$/.test(title) || title.startsWith(prompt.slice(0, 40))) throw new Error('Claude gave the chat no name of its own')
   })
 
   await check('permission request relayed and allowed', async () => {
@@ -190,8 +209,8 @@ try {
     if (!existsSync(file) || readFileSync(file, 'utf8').trim() !== '42') throw new Error("the allowed command didn't run")
   })
 
-  await check('own branch: worktree, then a commit on the branch', async () => {
-    const id = await queue('q branch new edits: Create a file named branch.txt in the current directory containing just the word ok.')
+  await check('own branch: worktree, then a commit on the branch; the chat keeps the name you gave it', async () => {
+    const id = await queue('q branch new edits: Create a file named branch.txt in the current directory containing just the word ok.', 'Checkout speed')
     const { row } = await settle(id)
     if (!row.branch || !row.work_dir) throw new Error("the job didn't get its own branch")
     if (existsSync(join(repo, 'branch.txt'))) throw new Error('the work landed in the main checkout')
@@ -199,6 +218,7 @@ try {
     if (!subject.startsWith(`${BRAND.name} #${id}`)) throw new Error(`the branch has no task commit (last: ${subject})`)
     if (!git('show', '--name-only', '--format=', row.branch).split('\n').includes('branch.txt')) throw new Error('branch.txt is not on the branch')
     console.log(`   ${row.branch}: ${subject}`)
+    if (titleOf(row) !== 'Checkout speed') throw new Error(`the chat is called “${titleOf(row)}”, not the name it was given`)
   })
 
   const limits = openDb().query<{ value: string }, []>(`SELECT value FROM kv WHERE key = 'limits'`).get()

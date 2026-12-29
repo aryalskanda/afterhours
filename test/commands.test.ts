@@ -2,8 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { Chat } from '../src/daemon/chats'
-import { applyOption, parseQueueText, runCommand, type QueueOptions } from '../src/daemon/commands'
+import type { Chat, ChatSource } from '../src/daemon/chats'
+import { applyOption, parseQueueText, runCommand, type CommandContext, type QueueOptions } from '../src/daemon/commands'
 import { setDetectedModels } from '../src/daemon/models'
 import { PowerControl } from '../src/daemon/power'
 import type { Runner } from '../src/daemon/runner'
@@ -132,7 +132,7 @@ describe('chats', () => {
     running: false,
     ...over,
   })
-  const ctx = (list: Chat[]) => ({
+  const ctx = (list: Chat[]): CommandContext & { chats: ChatSource } => ({
     runner: {} as Runner,
     store: new Store(':memory:'),
     config: () => config,
@@ -140,7 +140,8 @@ describe('chats', () => {
     now: () => now,
     source: 'cli' as const,
     cwd: project,
-    chats: { list: () => list, recent: () => ({ chats: list, more: false }), get: () => null, rename: () => false },
+    chats: { list: () => list, recent: () => ({ chats: list, more: false }), get: id => list.find(c => c.sessionId === id) ?? null, rename: (id, title) => (list.find(c => c.sessionId === id)!.title = title) !== '', next: () => ({ chat: list[0] ?? null, job: null }), settleNames: () => {} },
+    findSessions: start => list.filter(c => c.sessionId.startsWith(start)).map(c => ({ sessionId: c.sessionId, cwd: c.cwd, path: '' })),
   })
 
   test('lists the folder\'s chats with the ids q @<id>: takes', async () => {
@@ -153,9 +154,22 @@ describe('chats', () => {
         'Chats in nacho, newest first:',
         '@4887cfe0 Claude Code prompt queue optimizer · open in VS Code · stopped at a usage limit · 2h 00m ago',
         '@6a53d062 Older · 24h 00m ago',
+        'Without new or @<id>, a task here goes on with @4887cfe0.',
         "Continue one: q @4887cfe0: <prompt> (add take to close it where it's open first)",
       ].join('\n'),
     )
+  })
+
+  test('rename @<id> <name>: by the ids chats lists; an unknown one, or one it may not see, isn’t there', async () => {
+    const c = chat({})
+    const other = chat({ sessionId: '4887aaaa-2479-4990-809e-dea4f6a92cb0' })
+    expect(await runCommand('rename @4887cfe0 Checkout  speed', ctx([c, other]))).toBe('Renamed to “Checkout speed”.')
+    expect([c.title, other.title]).toEqual(['Checkout speed', 'Claude Code prompt queue optimizer'])
+    expect(await runCommand('rename 4887 Both', ctx([c, other]))).toContain('Several chats start with @4887')
+    expect(await runCommand('rename @beef1234 Nope', ctx([c]))).toContain('No chat @beef1234')
+    expect(await runCommand('rename Checkout', ctx([c]))).toContain('Usage: rename @<id> <name>')
+    expect(await runCommand('rename @4887cfe0 Mine', { ...ctx([c]), sees: () => false })).toContain('No chat @4887cfe0')
+    expect(c.title).toBe('Checkout speed')
   })
 
   test('an empty folder, and an unknown one', async () => {

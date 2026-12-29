@@ -168,6 +168,7 @@ const COLUMNS = {
   stackedOn: 'stacked_on',
   workModel: 'work_model',
   workEffort: 'work_effort',
+  name: 'chat_name',
 } as const satisfies Record<keyof Job, string>
 
 const BOOLEAN_FIELDS = new Set<keyof Job>(['plan', 'review', 'fork', 'isolate', 'planApproved', 'onHold'])
@@ -209,6 +210,7 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ['jobs', 'stalled_at', 'INTEGER'],
   ['jobs', 'stall_reason', 'TEXT'],
   ['jobs', 'stacked_on', 'INTEGER'],
+  ['jobs', 'chat_name', 'TEXT'],
 ]
 const JSON_FIELDS = new Set<keyof Job>(['launchSpec', 'usage', 'planVersions', 'attachments', 'waitingFor'])
 
@@ -285,8 +287,8 @@ export class Store {
         `INSERT INTO jobs (position, status, project_dir, prompt, plan, review, exec_mode, model, effort,
                            session_policy, session_id, takeover_at, isolate, source, created_at,
                            not_before, after_job, repeat_daily, max_minutes, attachments, job_group, work_model,
-                           work_effort, work_dir, branch, stacked_on)
-         VALUES (?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+                           work_effort, work_dir, branch, stacked_on, chat_name)
+         VALUES (?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
       .get(
         position,
@@ -316,6 +318,7 @@ export class Store {
         spec.workDir ?? null,
         spec.branch ?? null,
         spec.stackedOn ?? null,
+        spec.name?.trim() || null,
       )
     if (!row) throw new Error('failed to insert job')
     return toJob(row)

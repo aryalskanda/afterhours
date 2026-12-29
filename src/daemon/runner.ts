@@ -5,9 +5,10 @@ import { repoOf, samePath, within } from '../shared/paths'
 import { BRAND } from '../shared/brand'
 import type { Config } from '../shared/config'
 import { inChain, SCOUT, type Approval, type ExecMode, type Job, type JobSpec, type LaunchSpec, type LimitState, type LimitWindow } from '../shared/types'
+import { TOKEN } from './account'
 import { duration, excerpt, modeLabel, oneLine, taskTitle } from './format'
 import type { Worktree } from './system'
-import { claudeArgv, sessionName, sessionSettings, type ScriptPaths } from './launch'
+import { claudeArgv, sessionSettings, type ScriptPaths } from './launch'
 import { currentLimits, EARLY_GRACE_MS, fallbackModel, modelFamily, modelLimited, pickResetTime, resetsOnScreen, windowsFromStatusline, withoutUsed } from './limits'
 import { describeAnswers, permissionDetail, promptOf, type Notice, type Question, type TerminalPrompt } from './notify'
 import { addDirDialog, choosePlanOption, exitSelected, feedbackOption, matchOption, menuDialog, planDialog, themeDialog, trustDialog, type MenuOption, type PromptDialog } from './screens'
@@ -80,7 +81,22 @@ export interface RunnerDeps {
   models?: () => string[]
   /** Whether Claude Code saved a conversation (one that never got its first message wasn't). Unset: assumed yes. */
   conversationExists?: (sessionId: string) => boolean
+  /** Whether Claude is signed in here. Unset: a task that's turned down simply pauses. */
+  signIn?: {
+    readonly out: boolean
+    /** Claude turned this task down: it isn't signed in. */
+    refused(job: number): void
+    /** A task started then has got an answer. */
+    works(since: number): void
+  }
 }
+
+/** Why a task pauses that Claude turned down. Apps offer to sign in where they see it. */
+export const SIGNED_OUT = 'Claude is signed out on this machine'
+
+/** Paused until someone signs in; also in the words of versions before 0.11.0. */
+export const waitsForSignIn = (job: Pick<Job, 'status' | 'holdReason'>): boolean =>
+  job.status === 'held' && (job.holdReason === SIGNED_OUT || (job.holdReason?.startsWith('Claude stopped with "authentication_failed"') ?? false))
 
 /** What a hook sends: the documented common fields plus per-event ones. */
 export interface HookPayload {
@@ -329,6 +345,11 @@ export class Runner {
 
   enqueue(spec: JobSpec): Job {
     return this.d.store.addJob(spec, this.d.now())
+  }
+
+  /** Nobody is signed in to Claude here: nothing starts until someone is. */
+  get signedOut(): boolean {
+    return this.d.signIn?.out ?? false
   }
 
   get paused(): boolean {
@@ -591,7 +612,7 @@ export class Runner {
   }
 
   private async startNext(): Promise<void> {
-    if (this.paused) return
+    if (this.paused || this.d.signIn?.out) return
     const now = this.d.now()
     const blockedUntil = this.limits().blockedUntil
     if (blockedUntil && now < blockedUntil) return
@@ -786,7 +807,7 @@ export class Runner {
       sessionArgs,
       // Attachments are named in the first prompt only; a restart says "continue".
       prompt: promptOverride ?? (job.launches === 0 ? withAttachments(job.prompt, job.attachments) : job.prompt),
-      name: isNew ? sessionName(taskTitle(job)) : undefined,
+      name: isNew ? (job.name ?? undefined) : undefined,
       remoteControl: config.remoteControl,
     })
     const startHead = job.launches === 0 ? await this.d.git.head(cwd) : job.startHead
@@ -822,7 +843,13 @@ export class Runner {
       await this.d.tmux.spawnWindow(
         window,
         cwd,
-        { CQ_JOB_ID: String(job.id), CQ_PORT: String(this.d.port), CQ_HOME: this.d.home },
+        {
+          CQ_JOB_ID: String(job.id),
+          CQ_PORT: String(this.d.port),
+          CQ_HOME: this.d.home,
+          // tmux still has the environment it was first started with: a token that's gone since must not win there.
+          ...(process.env[TOKEN] ? {} : { [TOKEN]: '' }),
+        },
         [...this.d.selfCommand, 'launch', String(job.id)],
       )
     } catch (err) {
@@ -1525,6 +1552,8 @@ export class Runner {
       if (job.stalledAt !== null && event !== 'SessionStart') job = this.unstall(job)
     }
 
+    // A tool call or an end needs an answer from Claude first.
+    if (this.d.signIn?.out && (event === 'PostToolUse' || event === 'Stop')) this.d.signIn.works(rt.launchedAt)
     if (ACTIVITY_EVENTS.has(event) && job.phase === 'limited') {
       this.limitCleared(job, rt)
       job = this.d.store.getJob(job.id)!
@@ -1790,8 +1819,22 @@ export class Runner {
       }
       return {}
     }
+    if (error === 'authentication_failed' && this.d.signIn) {
+      // Every task would end the same way: said once for the machine, not for each of them.
+      this.hold(job, SIGNED_OUT, undefined, 'held', { quiet: true })
+      this.d.signIn.refused(job.id)
+      return {}
+    }
     this.hold(job, `Claude stopped with "${error}"${text ? `: ${excerpt(text, 200)}` : ''}`)
     return {}
+  }
+
+  /** Someone signed in again: the tasks that waited for it go on in their conversations. Returns those. */
+  async signedIn(): Promise<number[]> {
+    const waiting = this.d.store.running().filter(waitsForSignIn)
+    if (waiting.length > 0) this.d.log(`${waiting.map(j => `#${j.id}`).join(', ')}: going on after the sign-in`)
+    for (const job of waiting) await this.relaunch(job, job.transcriptPath ? 'continue' : undefined)
+    return waiting.map(j => j.id)
   }
 
   private onNotification(job: Job, rt: Runtime, payload: HookPayload): HookResponse {
@@ -1934,6 +1977,11 @@ export class Runner {
   private async resumeHeld(job: Job): Promise<string> {
     // You chose to let it go on past its time limit: the limit is lifted.
     if (job.maxMinutes !== null && job.holdReason?.endsWith('its time limit')) job = this.d.store.updateJob(job.id, { maxMinutes: null })
+    if (waitsForSignIn(job)) {
+      // Not typed into its window: Claude there may still hold the login that was turned down.
+      await this.relaunch(job, job.transcriptPath ? 'continue' : undefined)
+      return this.d.signIn?.out ? `Trying #${job.id} again. Claude looks signed out on this machine: if it still is, #${job.id} pauses until you sign in.` : `Restarted #${job.id}.`
+    }
     const rt = this.runtime(job)
     const pane = await this.d.tmux.pane(rt.window)
     const alive = pane !== null && !pane.dead

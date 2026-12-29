@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync, utimesSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { pathKey, samePath, within } from '../shared/paths'
@@ -238,6 +238,11 @@ function oneLineText(text: string): string {
   return text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
+/** What versions before 0.11.0 called every chat they started: "Afterhours: " and the start of its prompt. */
+const OLD_NAME = /^Afterhours: /
+/** What Claude Code calls a chat once its plan is approved: "create-hello-txt-file". It writes that over the title it gave it in words. */
+const SLUG = /^[a-z0-9]+(-[a-z0-9]+)+$/
+
 /** Reads a conversation's title, last prompt and state from the start and end of its transcript. */
 export function readConversation(path: string): Conversation | null {
   let head: Entry[]
@@ -266,12 +271,22 @@ export function readConversation(path: string): Conversation | null {
   let custom: string | null = null
   let agent: string | null = null
   let ai: string | null = null
+  let slug: string | null = null
+  let old: string | null = null
   let last: Entry | null = null
   for (const e of entries) {
     if (!c.cwd && typeof e.cwd === 'string') c.cwd = e.cwd
-    if (e.type === 'custom-title' && e.customTitle) custom = e.customTitle
-    else if (e.type === 'agent-name' && e.agentName) agent = e.agentName
-    else if (e.type === 'ai-title' && e.aiTitle) ai = e.aiTitle
+    if (e.type === 'custom-title' && e.customTitle) {
+      if (OLD_NAME.test(e.customTitle)) old = e.customTitle.replace(OLD_NAME, '')
+      else custom = e.customTitle
+    } else if (e.type === 'agent-name' && e.agentName) {
+      if (OLD_NAME.test(e.agentName)) old = e.agentName.replace(OLD_NAME, '')
+      else if (SLUG.test(e.agentName)) slug = e.agentName
+      else agent = e.agentName
+    } else if (e.type === 'ai-title' && e.aiTitle) {
+      if (SLUG.test(e.aiTitle)) slug = e.aiTitle
+      else ai = e.aiTitle
+    }
     else if (e.type === 'last-prompt' && e.lastPrompt) c.lastPrompt = e.lastPrompt
     // Claude Code notes the end of every turn (how long it took, the stop hooks it ran).
     else if (e.type === 'system' && (e.subtype === 'turn_duration' || e.subtype === 'stop_hook_summary') && !e.isSidechain) c.turnEnded = true
@@ -292,7 +307,7 @@ export function readConversation(path: string): Conversation | null {
     }
   }
   const first = head.map(typedPrompt).find(t => t !== null)
-  c.title = oneLineText(custom ?? agent ?? ai ?? first ?? '') || c.sessionId.slice(0, 8)
+  c.title = oneLineText(custom ?? agent ?? ai ?? (slug && slug[0]!.toUpperCase() + slug.slice(1).replaceAll('-', ' ')) ?? old ?? first ?? '') || c.sessionId.slice(0, 8)
   if (c.lastPrompt) c.lastPrompt = oneLineText(c.lastPrompt)
   if (last?.type === 'assistant' && last.isApiErrorMessage && last.error === 'rate_limit') {
     const at = Date.parse(last.timestamp ?? '')
@@ -377,14 +392,17 @@ export function findConversation(sessionId: string, claudeDir = CLAUDE_DIR): Con
 }
 
 /**
- * Names a conversation the way Claude Code's /rename does: a custom-title line at the end of its
- * transcript, so the name shows in Claude Code too (its /resume list, VS Code). False if there's no
- * such conversation.
+ * Names a conversation the way Claude Code's /rename does: a custom-title and an agent-name line at
+ * the end of its transcript, so the name shows in Claude Code too (its /resume list, VS Code). It
+ * stays where it was among your recent chats. False if there's no such conversation.
  */
 export function renameConversation(sessionId: string, title: string, claudeDir = CLAUDE_DIR): boolean {
   const hit = findSessions(sessionId, claudeDir).find(s => s.sessionId === sessionId)
   if (!hit) return false
-  appendFileSync(hit.path, `${JSON.stringify({ type: 'custom-title', customTitle: title, sessionId })}\n`)
+  const { atime, mtime } = statSync(hit.path)
+  const lines = [{ type: 'custom-title', customTitle: title, sessionId }, { type: 'agent-name', agentName: title, sessionId }]
+  appendFileSync(hit.path, lines.map(l => `${JSON.stringify(l)}\n`).join(''))
+  utimesSync(hit.path, atime, mtime)
   return true
 }
 

@@ -82,7 +82,9 @@ addEventListener('taken', () => {
   const now = `${s.recent[0]?.id} ${job && `${job.id} ${job.status} ${job.phase} ${job.branchNote}`}`
   if (now === last) return
   last = now
-  // A task ended or moved on: its answer and changes are there, and it's in the list of finished ones.
+  // A task ended or moved on: its answer and changes are there, it's in the list of finished ones, and
+  // its conversation is the one to go on with.
+  for (const known of Object.values(chats)) known.at = 0
   if (shown.part === 'task') openTask(shown.id)
   if (shown.part === 'finished' && past.list?.length <= 25) lookBack()
 })
@@ -96,10 +98,9 @@ document.addEventListener('visibilitychange', () => !document.hidden && render()
 setInterval(() => {
   if (document.hidden) return
   if (shown.part === 'task') followTask()
-  if (shown.part === 'settings') {
-    followSwitch()
-    followUpdate()
-  }
+  // A sign-in can be under way from any part.
+  followSwitch()
+  if (shown.part === 'settings') followUpdate()
 }, 2000)
 // "3m", "in 5m": they go on while nothing else changes.
 setInterval(() => !document.hidden && render(), 15_000)

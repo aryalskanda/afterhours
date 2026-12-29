@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { AppClient, newIdentity, parsePairingLink, peerId, type Event, type HostSession, type MacInfo, type MachineConnection, type MachineMessage, type Request, type Role, type Snapshot, type State, type UpdateInfo } from '@afterhours/protocol'
+import { AppClient, newIdentity, parsePairingLink, peerId, type Event, type HostSession, type MacInfo, type MachineConnection, type MachineMessage, type Request, type Role, type SignInInfo, type Snapshot, type State, type UpdateInfo } from '@afterhours/protocol'
 import { testRelay, type TestRelay } from '../relay/test/target'
 import type { Chat, ChatSource } from '../src/daemon/chats'
 import { runCommand } from '../src/daemon/commands'
@@ -70,9 +70,11 @@ const chats: ChatSource = {
     if (c) c.title = title
     return Boolean(c)
   },
+  next: folder => ({ chat: conversations.find(c => c.cwd === folder) ?? null, job: null }),
+  settleNames: () => {},
 }
 
-function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; account?: RouterDeps['account']; digest?: RouterDeps['digest']; playbooks?: boolean; chains?: boolean; updates?: RouterDeps['updates']; usage?: RouterDeps['usage'] } = {}) {
+function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; account?: RouterDeps['account']; signIn?: RouterDeps['signIn']; digest?: RouterDeps['digest']; playbooks?: boolean; chains?: boolean; updates?: RouterDeps['updates']; usage?: RouterDeps['usage'] } = {}) {
   const projects = join(dir, 'projects')
   const project = join(projects, 'shop')
   const outside = join(dir, 'elsewhere')
@@ -116,6 +118,7 @@ function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; accou
   const chains = o.chains ? new Chains({ store, runner, git, config: () => config, notify: n => remote?.notice(n.type, n), now: Date.now, log: () => {} }) : undefined
   remote = new Remote({
     account: o.account,
+    signIn: o.signIn,
     chains,
     digest: o.digest,
     updates: o.updates,
@@ -129,8 +132,8 @@ function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; accou
     config: () => config,
     home: () => homeFolder,
     saveConfig: c => (config = c),
-    command: (text, guard, here) =>
-      runCommand(text, { runner, store, config: () => config, saveConfig: c => (config = c), now: Date.now, source: here ? 'cli' : 'remote', guard, chats, mac }),
+    command: (text, guard, sees, here) =>
+      runCommand(text, { runner, store, config: () => config, saveConfig: c => (config = c), now: Date.now, source: here ? 'cli' : 'remote', guard, sees, chats, mac }),
     version: '0.1.0-test',
     git,
     uploadsDir: join(dir, 'uploads'),
@@ -387,7 +390,7 @@ describe('remote access', () => {
     const m = machine({
       account: {
         current: () => state,
-        status: async () => ({ loggedIn: true, email: 'me@example.com', plan: 'pro', method: 'claude.ai' }),
+        status: async () => ({ loggedIn: true, email: 'me@example.com', plan: 'pro', method: 'claude.ai', endsAt: 5_000 }),
         start: async () => (state = { stage: 'link', url: 'https://claude.com/cai/oauth/authorize?state=x', since: 0 }),
         code: async c => (codes.push(c), (state = { stage: 'checking' })),
         cancel: async () => (state = { stage: 'failed', reason: 'Stopped.' }),
@@ -404,6 +407,34 @@ describe('remote access', () => {
     const audit = (await owner.conn.request({ type: 'audit', limit: 20 })).data as { entries: { action: string; detail: string | null }[] }
     expect(JSON.stringify(audit)).not.toContain('SECRET-CODE')
     expect(audit.entries.filter(e => e.action === 'account').map(e => e.detail)).toEqual(expect.arrayContaining(['switch', 'code']))
+  })
+
+  test('signed out: every app hears it with the state, and the account says it whatever Claude Code thinks', async () => {
+    let info: SignInInfo = { signedIn: true, since: null, endsAt: 5_000 }
+    const m = machine({
+      signIn: () => info,
+      account: { current: () => ({ stage: 'idle' }), status: async () => ({ loggedIn: true, email: null, plan: 'pro', method: 'claude.ai', endsAt: 5_000 }), start: async () => ({ stage: 'idle' }), code: async () => ({ stage: 'idle' }), cancel: async () => ({ stage: 'idle' }), signOut: async () => true },
+    })
+    const { conn, snapshots } = await pairedApp(m)
+    expect(snapshots[0]).toMatchObject({ signIn: info, features: expect.arrayContaining(['account.state', 'chat.name']) })
+    m.remote.tick()
+    const states: State[] = []
+    conn.on('state', s => states.push(s))
+    info = { signedIn: false, since: 7, endsAt: null }
+    m.remote.tick()
+    await until(() => states.some(s => s.signIn?.signedIn === false))
+    expect(await conn.request({ type: 'account' })).toMatchObject({ ok: true, data: { loggedIn: false } })
+  })
+
+  test('a task names the chat it starts, and a folder says which chat is its last', async () => {
+    const m = machine()
+    const { conn } = await pairedApp(m)
+    conversations = [{ sessionId: 'a', cwd: m.project, title: 'Checkout speed', lastPrompt: null, lastReply: null, updatedAt: 1, model: null, permissionMode: null, limit: null, where: null, busy: false, running: false }]
+    expect(await conn.request({ type: 'chats', folder: m.project })).toMatchObject({ ok: true, data: { chats: [{ session: 'a' }], last: { session: 'a', title: 'Checkout speed' }, lastJob: null } })
+    // Across every folder there's no last one.
+    expect(Object.keys((await conn.request({ type: 'chats' })).data as object)).toEqual(['chats', 'more'])
+    const sent = await conn.request({ type: 'queue', folder: m.project, prompt: 'Go', options: { policy: 'new', name: ' Dark mode ' } })
+    expect(sent).toMatchObject({ ok: true, data: { job: { name: 'Dark mode' } } })
   })
 
   test('the digest: anyone sees it; an operator merges its PRs (audited); only an owner sets its time', async () => {
@@ -1371,6 +1402,8 @@ describe('machines, money, safety', () => {
 
     expect((await conn.request({ type: 'chat.rename', session: 'a', title: 'Checkout speed' })).text).toBe('Renamed to “Checkout speed”.')
     expect(conversations[0]!.title).toBe('Checkout speed')
+    // By text as well, and there too only in the shared folders.
+    expect((await conn.request({ type: 'command', text: 'rename @c Mine' })).text).not.toContain('Renamed')
     expect(await conn.request({ type: 'chat.rename', session: 'c', title: 'Mine' })).toMatchObject({ ok: false, code: 'policy' })
   })
 

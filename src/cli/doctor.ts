@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Health } from '../daemon/main'
+import { parseAuthStatus } from '../daemon/account'
 import { updateNews } from '../daemon/updates'
 import { isTrusted } from '../daemon/sessions'
 import { BRAND } from '../shared/brand'
@@ -55,17 +56,9 @@ export async function claudeStatus(config: Config = loadConfig()): Promise<Claud
   if (!path) return { path: null, version: null, loggedIn: false, authMethod: null }
   const [about, auth] = await Promise.all([runAsync([path, '--version']), runAsync([path, 'auth', 'status'])])
   const version = about.out.split('\n')[0] ?? null
-  let loggedIn = false
-  let authMethod: string | null = null
-  try {
-    const status = JSON.parse(auth.out) as { loggedIn?: boolean; authMethod?: string }
-    loggedIn = status.loggedIn === true
-    authMethod = status.authMethod ?? null
-  } catch {
-    // older Claude Code without `auth status`: assume signed in, the first job will tell
-    loggedIn = true
-  }
-  return { path, version, loggedIn, authMethod }
+  const status = parseAuthStatus(auth.out)
+  // No answer (an older Claude Code without `auth status`): assume signed in, the first job will tell.
+  return { path, version, loggedIn: status?.loggedIn ?? true, authMethod: status?.method ?? null }
 }
 
 /** How to call a program found at `path`: by its name where that's enough, else by the path (just installed, say). */

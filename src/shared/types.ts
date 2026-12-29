@@ -113,6 +113,8 @@ export interface Job {
    * Sonnet medium). Null: `effort` for both.
    */
   workEffort: Effort | null
+  /** What you called the chat it starts. Null: Claude names it. */
+  name: string | null
 }
 
 export interface Usage {
@@ -147,6 +149,8 @@ export interface JobSpec {
   workModel?: string | null
   /** The effort that carries out the approved plan, when it isn't `effort`. */
   workEffort?: Effort | null
+  /** What to call the chat, if it starts one. */
+  name?: string | null
   /**
    * Where it runs, its branch and the task it builds on, when that's settled before it starts: a
    * chain reaction builds feature after feature in one worktree.

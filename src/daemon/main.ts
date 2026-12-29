@@ -40,14 +40,15 @@ import { PowerControl, queueDone } from './power'
 import { Notifier } from './notify'
 import { Remote, type RemoteStatus } from './remote'
 import { allowedRoots, isAllowed } from './remote/router'
-import { Runner, type HookPayload, type ToolActivity } from './runner'
+import { Runner, waitsForSignIn, type HookPayload, type ToolActivity } from './runner'
 import { deliverToInbox } from './inbox'
 import { CLAUDE_DIR, CLAUDE_JSON, findConversation, liveConversation, liveSessions, sessionHolders } from './sessions'
 import { pruneUploads } from './uploads'
 import { askUsage, bothWait, Usage } from './usage'
 import { Store } from './store'
-import { accountSwitched, claudeAccount } from './claude-info'
-import { AccountSwitch, authLogout, authStatus } from './account'
+import { accountSwitched, claudeAccount, claudeProfileAt } from './claude-info'
+import { AccountSwitch, authLogout, authStatus, dropRetiredToken, retireToken } from './account'
+import { SignIn } from './signin'
 import { CHECK_EVERY_MS as DISK_CHECK_MS, DiskWatch, freeBytes, isDiskFull } from './disk'
 import { startUpdateChecks, Updates } from './updates'
 import { git } from './system'
@@ -117,9 +118,11 @@ export async function runDaemon(): Promise<void> {
     log(`can't start: ${what} not found (${claudePath ? `cq install gets it, or set tmuxPath in ${paths.config}` : `set claudePath in ${paths.config}`})`)
     process.exit(1)
   }
+  const store = new Store(paths.db)
+  // Before anything takes its environment from here.
+  if (dropRetiredToken(store)) log('the sign-in token this was started with was replaced by a later sign-in here, so it isn’t used')
   const terminals: TmuxDriver = isWindows ? new WinTerm(selfCommand(), cleanEnv()) : new Tmux(tmuxPath, TMUX_SOCKET, paths.tmuxConf, cleanEnv())
 
-  const store = new Store(paths.db)
   store.pruneEvents(Date.now() - 30 * 24 * 3600_000)
   store.pruneLimitSamples(Date.now() - 8 * 86_400_000)
   // Hooks that were waiting on these lost their connection when the daemon stopped.
@@ -162,6 +165,30 @@ export async function runDaemon(): Promise<void> {
     procs: systemProcs,
     models: () => offeredModels(getConfig()),
     conversationExists: sessionId => findConversation(sessionId) !== null,
+    signIn: {
+      get out() {
+        return signIn.out
+      },
+      refused: job => signIn.refused(job),
+      works: since => signIn.works(since),
+    },
+  })
+  // Whether Claude Code is signed in: with nobody signed in, tasks wait instead of failing one by one.
+  const signIn: SignIn = new SignIn({
+    status: () => authStatus(claudePath),
+    profile: () => `${claudeAccount(CLAUDE_JSON)} ${claudeProfileAt(CLAUDE_JSON)}`,
+    // Only an account's own numbers: without any, there's no telling a refusal from being offline.
+    answers: async () => {
+      const r = await askUsage(claudePath)
+      return r !== null && [r.fiveHour, r.sevenDay].some(w => w?.usedPct != null)
+    },
+    store,
+    held: () => store.running().filter(waitsForSignIn).map(j => j.id),
+    goOn: () => void runner.signedIn().catch(err => log(`going on after the sign-in failed: ${err instanceof Error ? err.message : err}`)),
+    switching: () => accounts.switching,
+    notify: notice => notifier.send(notice),
+    now: Date.now,
+    log,
   })
   // Asks Claude Code for its models again (set below, once it's watching).
   let refreshModels = () => {}
@@ -352,6 +379,7 @@ export async function runDaemon(): Promise<void> {
     digest,
     playbooks,
     chains,
+    signIn: () => signIn.state(),
     account: {
       current: () => accounts.current,
       status: () => authStatus(claudePath),
@@ -366,7 +394,7 @@ export async function runDaemon(): Promise<void> {
     folders,
     config: getConfig,
     saveConfig: putConfig,
-    command: (text, guard, here) => runCommand(text, { ...commandContext(here ? 'cli' : 'remote'), guard }),
+    command: (text, guard, sees, here) => runCommand(text, { ...commandContext(here ? 'cli' : 'remote'), guard, sees }),
     version: VERSION,
     git,
     openInVsCode: (sessionId, folder) => openInVsCode(sessionId, folder, log),
@@ -416,6 +444,7 @@ export async function runDaemon(): Promise<void> {
       config: getConfig,
       saveConfig: putConfig,
       commandContext: () => commandContext('cli'),
+      signedOut: () => signIn.out,
       account: {
         current: () => accounts.current,
         status: () => authStatus(claudePath),
@@ -581,16 +610,20 @@ export async function runDaemon(): Promise<void> {
   // Another Claude account signed in (claude /login): its own usage limits, so nothing waits on the old one's.
   // Only a stable id is kept, never the email.
   // Switching the Claude account from a phone: one account at a time, as at the computer.
-  const accounts = new AccountSwitch({
+  const accounts: AccountSwitch = new AccountSwitch({
     term: terminals,
     claudePath,
     cwd: CQ_HOME,
     status: () => authStatus(claudePath),
     logout: () => authLogout(claudePath),
-    running: () => store.running().map(j => j.id),
+    // Signed out, nothing can be working; and a paused task has no use for the account until it goes on.
+    running: () => (signIn.out ? [] : store.running().filter(j => j.status === 'running').map(j => j.id)),
     paused: () => runner.paused,
     setPaused: on => runner.setPaused(on),
-    accountChanged: () => {
+    signedOut: () => signIn.signedOut(),
+    accountChanged: endsAt => {
+      if (retireToken(store)) log('account: the token this was started with (CLAUDE_CODE_OAUTH_TOKEN) isn’t used any more: this sign-in is')
+      signIn.signedIn(endsAt)
       runner.accountChanged()
       usage.accountChanged()
       refreshModels()
@@ -647,6 +680,8 @@ export async function runDaemon(): Promise<void> {
     if (++watchTicks % 15 === 0) {
       watcher.check().catch(err => log(`watching other chats failed: ${err instanceof Error ? err.message : err}`))
       checkAccount()
+      chats.settleNames()
+      signIn.tick().catch(err => log(`sign-in: ${err instanceof Error ? err.message : err}`))
       usage.tick().catch(err => log(`usage: ${err instanceof Error ? err.message : err}`))
     }
     await runner.tick()

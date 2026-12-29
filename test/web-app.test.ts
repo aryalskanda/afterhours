@@ -23,6 +23,7 @@ interface Draft {
   workModel: string
   workEffort: string
   chat: string
+  name: string
   takeover: boolean
   isolate: boolean
   start: string
@@ -37,6 +38,7 @@ interface Logic {
   localTime(ms: number): string
   settled(d: Draft, s: Snapshot, now: number): Draft
   missing(d: Draft, now: number): string | null
+  chatChoices(list: { session: string; title: string; updatedAt: number }[], last: { session: string; title: string; updatedAt: number } | null, now: number): [string, string][]
   optionsOf(d: Draft, now: number, changing?: boolean): QueueOptions
   defaultsOf(d: Draft): string
   modelChoices(models: string[], names: Record<string, string>, chosen: string | null): { model: string; label: string }[]
@@ -63,7 +65,7 @@ interface Logic {
   markdown(text: string): Node[]
   patchLines(patch: string): { kind: string; was?: number; is?: number; text: string }[]
 }
-const names = ['newDraft', 'draftOf', 'localTime', 'settled', 'missing', 'optionsOf', 'defaultsOf', 'modelChoices', 'needsYou', 'goAhead', 'runningActions', 'finishedActions', 'limitRows', 'withoutAnswer', 'heldOf', 'keepChoices', 'setupOf', 'waitsFor', 'phaseOf', 'titleOf', 'endOf', 'whyEnded', 'limitText', 'baseName', 'projectOf', 'placeOf', 'alsoNamed', 'clock', 'markdown', 'patchLines']
+const names = ['newDraft', 'draftOf', 'localTime', 'settled', 'missing', 'optionsOf', 'chatChoices', 'defaultsOf', 'modelChoices', 'needsYou', 'goAhead', 'runningActions', 'finishedActions', 'limitRows', 'withoutAnswer', 'heldOf', 'keepChoices', 'setupOf', 'waitsFor', 'phaseOf', 'titleOf', 'endOf', 'whyEnded', 'limitText', 'baseName', 'projectOf', 'placeOf', 'alsoNamed', 'clock', 'markdown', 'patchLines']
 const page = new Function(`${shared()}\n${logic}\nreturn { ${names.join(', ')} }`)() as Logic
 
 const NOW = new Date(2026, 4, 12, 14, 0).getTime()
@@ -99,6 +101,19 @@ describe('a new task', () => {
     expect(chat).toMatchObject({ policy: 'session', session: 'abc', takeover: true })
     expect(Object.keys(chat)).not.toContain('isolate')
     expect(Object.keys(page.optionsOf(draft({ takeover: true }), NOW))).not.toContain('takeover')
+  })
+
+  test('names the conversation it starts, never one it goes on with', () => {
+    expect(page.optionsOf(draft({ name: ' Checkout speed ' }), NOW)).toMatchObject({ policy: 'new', name: 'Checkout speed' })
+    expect(Object.keys(page.optionsOf(draft({ name: ' ' }), NOW))).not.toContain('name')
+    expect(Object.keys(page.optionsOf(draft({ name: 'Checkout speed', chat: 'abc' }), NOW))).not.toContain('name')
+  })
+
+  test('the conversations to go on with: the last one first, and called that', () => {
+    const c = (session: string, title: string, ago: number) => ({ session, title, updatedAt: NOW - ago })
+    const [a, b] = [c('a', 'Dark mode', 60_000), c('b', 'Checkout speed', HOUR)]
+    expect(page.chatChoices([a, b], b, NOW)).toEqual([['b', 'Last: Checkout speed · 1h 00m ago'], ['a', 'Dark mode · 1m ago']])
+    expect(page.chatChoices([a], null, NOW).map(x => x[0])).toEqual(['a'])
   })
 
   test('starts when you say', () => {
@@ -146,12 +161,13 @@ describe('a new task', () => {
   test('a waiting one opens with its own choices, and saving it untouched changes nothing', () => {
     const waiting: JobInfo = { ...JOB, review: true, mode: 'acceptEdits', workModel: 'sonnet', notBefore: NOW + 5 * HOUR, maxMinutes: 60, isolate: false }
     const options = page.optionsOf(page.draftOf(waiting, NOW), NOW, true)
-    expect(options).toEqual({ plan: true, review: true, mode: 'acceptEdits', model: 'opus', effort: 'high', workModel: 'sonnet', workEffort: 'high', maxMinutes: 60, notBefore: NOW + 5 * HOUR, isolate: false, schedule: true })
+    expect(options).toEqual({ plan: true, review: true, mode: 'acceptEdits', model: 'opus', effort: 'high', workModel: 'sonnet', workEffort: 'high', maxMinutes: 60, notBefore: NOW + 5 * HOUR, isolate: false, name: '', schedule: true })
+    expect(page.optionsOf(page.draftOf({ ...JOB, name: 'Checkout speed' }, NOW), NOW, true).name).toBe('Checkout speed')
     expect(page.optionsOf(page.draftOf({ ...JOB, repeatDaily: 545, notBefore: NOW + HOUR }, NOW), NOW, true).repeatDaily).toBe(545)
     expect(page.optionsOf(page.draftOf({ ...JOB, afterJob: 3 }, NOW), NOW, true).afterJob).toBe(3)
     // Its conversation stays, and so does where it works.
     const follow = page.optionsOf(page.draftOf({ ...JOB, session: 'abc' }, NOW), NOW, true)
-    for (const key of ['isolate', 'policy', 'session']) expect(Object.keys(follow)).not.toContain(key)
+    for (const key of ['isolate', 'policy', 'session', 'name']) expect(Object.keys(follow)).not.toContain(key)
   })
 })
 
@@ -199,6 +215,8 @@ describe('what runs', () => {
     expect(actions({ status: 'held', holdReason: 'stopped by you' })).toEqual(['go', 'kill'])
     expect(actions({ status: 'held', holdReason: 'conflict' })).toEqual(['takeover', 'fork', 'kill'])
     expect(actions({ stalled: { since: 1, reason: 'no events' } })).toEqual(['retry', 'kill'])
+    // Going on doesn't help there: only a sign-in does. Also as versions before 0.11.0 said it.
+    for (const holdReason of ['Claude is signed out on this machine', 'Claude stopped with "authentication_failed": Login expired']) expect(actions({ status: 'held', holdReason })).toEqual(['signin', 'kill'])
     // Paused at a menu in its terminal: "Continue" would do nothing, only an answer does.
     expect(page.runningActions(at({ status: 'held', holdReason: 'waiting for your answer' }), true).map(a => a.do)).toEqual(['kill'])
     expect(page.runningActions(at({})).find(a => a.do === 'kill')!.sure).toBeTruthy()

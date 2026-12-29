@@ -18,7 +18,7 @@ import { parseSteps, type Playbook, type Playbooks } from '../daemon/playbooks'
 import type { ChainFocus, ChainInfo, ChainSettings, Digest, DigestPr, UpdateInfo } from '@afterhours/protocol'
 import type { Chains } from '../daemon/chains'
 import { settleBranch, stackBelow, type BranchGit } from '../daemon/branches'
-import type { AuthStatus, SwitchState } from '../daemon/account'
+import { SIGNED_OUT, type AuthStatus, type SwitchState } from '../daemon/account'
 import type { PowerControl } from '../daemon/power'
 import type { Updates } from '../daemon/updates'
 import type { Usage } from '../daemon/usage'
@@ -34,10 +34,12 @@ import * as ui from './ui'
 
 export interface TelegramOptions {
   api: BotApi
+  /** Nobody is signed in to Claude here. */
+  signedOut?: () => boolean
   /** Switching the Claude account Claude Code uses here. */
   account?: {
     current(): SwitchState
-    status(): Promise<AuthStatus>
+    status(): Promise<AuthStatus | null>
     start(): Promise<SwitchState>
     code(code: string): Promise<SwitchState>
     cancel(): Promise<SwitchState>
@@ -93,6 +95,9 @@ type Pending =
   /** When: a time you type for a card. */
   | { kind: 'later'; draftId: number; daily?: boolean }
   | { kind: 'search'; draftId: number }
+  /** What to call the chat a card starts, or a chat you already have. */
+  | { kind: 'chatname'; draftId: number }
+  | { kind: 'rename'; sessionId: string }
   /** Tasks: words to find among the finished ones. */
   | { kind: 'tasksearch' }
   /** Project folders → Add: a folder you type. */
@@ -212,6 +217,9 @@ function errorText(err: unknown): string {
 function plain(html: string): string {
   return ui.esc(ui.clip(htmlToText(html), 4000))
 }
+
+/** A chat's name as you typed it: one line, and no longer than a list shows. */
+const chatName = (text: string): string | null => text.replace(/\s+/g, ' ').trim().slice(0, 120) || null
 
 /** The line added to a request's message once it was settled somewhere else. */
 function settledLine(a: Approval | null): string {
@@ -651,7 +659,10 @@ export class TelegramBridge {
       models: offeredModels(this.o.config()),
       folderId: path => this.state.folderId(path),
       label: path => relativeToRoots(path, roots),
-      hasConversation: folder => this.o.store.getThread(folder) !== null,
+      lastChat: folder => {
+        const { chat, job } = this.o.chats.next(folder)
+        return chat ? `“${ui.clip(chat.title, 80)}”` : job ? (job.name ? `“${job.name}”` : `the one #${job.id} starts`) : null
+      },
       chat: sessionId => this.o.chats.get(sessionId),
       resetsAt: this.resetsAt(),
       ahead: [...this.o.store.running(), ...this.o.store.queued()].map(j => ({ id: j.id, prompt: j.prompt })),
@@ -946,7 +957,14 @@ export class TelegramBridge {
   private async showAccount(chat: number): Promise<void> {
     const acct = this.o.account
     if (!acct) return void (await this.sendText(chat, 'Switching accounts isn’t available here.'))
-    await this.send(chat, ui.accountView(await acct.status(), acct.current(), this.word))
+    await this.send(chat, await this.accountCard())
+  }
+
+  private async accountCard(): Promise<ui.View> {
+    const acct = this.o.account!
+    const status = (await acct.status()) ?? SIGNED_OUT
+    // A login that was turned down isn't one, whatever Claude Code says of itself.
+    return ui.accountView(this.o.signedOut?.() ? { ...status, loggedIn: false } : status, acct.current(), this.word, this.o.now())
   }
 
   private async onCommand(chat: number, text: string): Promise<void> {
@@ -1104,6 +1122,23 @@ export class TelegramBridge {
         this.setPending({ kind: 'search', draftId: d.id }) // typing again refines the search
         return
       }
+      case 'chatname': {
+        const d = this.state.getDraft(p.draftId)
+        if (!d || d.status !== 'open') return this.newDraft(chat, text)
+        await this.showDraft(chat, this.state.updateDraft(d.id, { name: chatName(text), newChat: true, sessionId: null, followJob: null, takeover: false, view: 'chat' }))
+        if (!d.prompt) this.setPending({ kind: 'prompt', draftId: d.id })
+        return
+      }
+      case 'rename': {
+        const title = chatName(text)
+        if (!title || !this.o.chats.rename(p.sessionId, title)) return void (await this.sendText(chat, 'That chat is gone.'))
+        const f = this.focus()
+        if (f?.sessionId === p.sessionId) this.setFocus({ ...f, title })
+        const c = this.o.chats.get(p.sessionId)
+        await this.sendText(chat, `Renamed to “${title}”.`)
+        if (c) await this.send(chat, ui.chatView(c, this.noticeContext(), f?.sessionId === p.sessionId))
+        return
+      }
       case 'answer': {
         const state = this.questions.get(p.code)
         const approval = this.o.store.getApproval(p.code)
@@ -1151,7 +1186,7 @@ export class TelegramBridge {
 
   private async cardExtras(d: Draft): Promise<ui.CardExtras> {
     const v = ui.parseView(d.view)
-    if (v.tab === 'chat' && d.folder) return { chats: { list: this.o.chats.list(d.folder, 8), hasLast: this.o.store.getThread(d.folder) !== null } }
+    if (v.tab === 'chat' && d.folder) return { chats: { list: this.o.chats.list(d.folder, 8) } }
     if (v.tab !== 'folder') return {}
     if (v.folder.mode === 'browse') {
       const dir = this.browseDir(d)
@@ -1322,6 +1357,13 @@ export class TelegramBridge {
       case 'h':
         await show({ takeover: !d.takeover, view: 'chat' })
         return d.takeover ? 'It takes the chat over when it starts.' : 'It waits until you close the chat there.'
+      case 'n':
+        this.setPending({ kind: 'chatname', draftId: d.id })
+        await this.ask(chat, 'Send a name for the new chat.', 'A name, e.g. Checkout speed')
+        return
+      case 'nx':
+        await show({ name: null, view: 'chat' })
+        return 'Claude names it.'
       case 'i':
         await show({ isolate: !d.isolate, view: 'chat' })
         return d.isolate ? 'It runs on its own git branch.' : 'It runs in your checkout.'
@@ -1417,6 +1459,7 @@ export class TelegramBridge {
       repeatDaily: d.repeatDaily,
       maxMinutes: d.maxMinutes,
       attachments: d.attachments.length > 0 ? d.attachments : null,
+      name: d.sessionId ? null : d.name,
       source: 'telegram',
     }
     const job = this.o.runner.enqueue(base)
@@ -1512,6 +1555,7 @@ export class TelegramBridge {
       paused: this.o.runner.paused,
       chains: this.o.chains?.running(),
       limits: this.o.runner.limits(),
+      signedOut: this.o.signedOut?.(),
     }
   }
 
@@ -2507,6 +2551,10 @@ export class TelegramBridge {
         else await this.send(chat, view)
         return
       }
+      case 'n':
+        this.setPending({ kind: 'rename', sessionId: c.sessionId })
+        await this.ask(chat, `Send a new name for “${ui.clip(c.title, 80)}”.`, 'The new name')
+        return
       case 'w':
         this.setFocus({ sessionId: c.sessionId, title: c.title })
         this.setPending(null)
@@ -2680,24 +2728,27 @@ export class TelegramBridge {
         const acct = this.o.account
         if (!acct) return 'Not here.'
         const sub = parts[1]
-        if (sub === 's') {
+        if (sub === 's' || sub === 'in') {
+          const under = ['link', 'checking'].includes(acct.current().stage)
           const state = await acct.start()
-          if (at) await this.edit(chat, at, ui.accountView(await acct.status(), state, this.word))
-          return state.stage === 'waiting' ? `Waiting for #${state.job}.` : 'Switching.'
+          // From a task or a notice (`in`) that message stays; one already under way says where it is.
+          if (sub === 's' && at) await this.edit(chat, at, await this.accountCard())
+          else if (under) await this.accountSwitch(state)
+          return state.stage === 'waiting' ? `Waiting for #${state.job}.` : 'Signing in.'
         }
         if (sub === 'x') {
           await acct.cancel()
           if (this.pending?.kind === 'logincode') this.setPending(null)
-          if (at) await this.edit(chat, at, ui.accountView(await acct.status(), acct.current(), this.word))
+          if (at) await this.edit(chat, at, await this.accountCard())
           return 'Stopped.'
         }
         if (sub === 'o') {
           if (!(await this.secondTap(chat, message, 'Yes, sign out'))) return 'Tap again to sign Claude Code out. Tasks can’t run until an account signs in again.'
           const ok = await acct.signOut()
-          if (at) await this.edit(chat, at, ui.accountView(await acct.status(), acct.current(), this.word))
+          if (at) await this.edit(chat, at, await this.accountCard())
           return ok ? 'Signed out.' : 'Claude Code didn’t sign out.'
         }
-        await this.send(chat, ui.accountView(await acct.status(), acct.current(), this.word))
+        await this.send(chat, await this.accountCard())
         return
       }
       case 'up': {
