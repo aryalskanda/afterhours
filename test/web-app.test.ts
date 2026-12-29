@@ -51,7 +51,7 @@ interface Logic {
   heldOf(l: LimitsInfo, now: number): string
   keepChoices(keep: number): [number, string][]
   setupOf(j: JobInfo, names?: Record<string, string>): string
-  waitsFor(j: JobInfo, now: number): string
+  waitsFor(j: JobInfo, now: number, out?: boolean): string
   phaseOf(j: JobInfo): string
   titleOf(j: JobInfo): string
   endOf(j: JobInfo): string
@@ -243,6 +243,8 @@ describe('what runs', () => {
     expect(page.waitsFor({ ...JOB, waitsFor: 4 }, NOW)).toBe('after #4, in the same project')
     expect(page.waitsFor({ ...JOB, repeatDaily: 545, notBefore: NOW + HOUR }, NOW)).toBe('every day at 09:05')
     expect(page.waitsFor({ ...JOB, notBefore: NOW - HOUR }, NOW)).toBe('')
+    expect(page.waitsFor(JOB, NOW, true)).toBe('starts once you sign in to Claude')
+    expect(page.waitsFor({ ...JOB, waitsFor: 4 }, NOW, true)).toBe('after #4, in the same project · starts once you sign in to Claude')
     expect(page.phaseOf(at({ status: 'held', holdReason: 'stopped by you' }))).toBe('paused: stopped by you')
     expect(page.titleOf({ ...JOB, source: 'chain', prompt: 'Search\nBuild it like this' })).toBe('Search')
     expect(page.baseName('C:\\Users\\sam\\code\\')).toBe('code')

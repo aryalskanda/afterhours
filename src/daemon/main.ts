@@ -184,7 +184,11 @@ export async function runDaemon(): Promise<void> {
     },
     store,
     held: () => store.running().filter(waitsForSignIn).map(j => j.id),
-    goOn: () => void runner.signedIn().catch(err => log(`going on after the sign-in failed: ${err instanceof Error ? err.message : err}`)),
+    goOn: () => {
+      // Signed out, Claude Code only names the families: now it knows the versions again.
+      refreshModels()
+      void runner.signedIn().catch(err => log(`going on after the sign-in failed: ${err instanceof Error ? err.message : err}`))
+    },
     switching: () => accounts.switching,
     notify: notice => notifier.send(notice),
     now: Date.now,
@@ -623,10 +627,10 @@ export async function runDaemon(): Promise<void> {
     signedOut: () => signIn.signedOut(),
     accountChanged: endsAt => {
       if (retireToken(store)) log('account: the token this was started with (CLAUDE_CODE_OAUTH_TOKEN) isn’t used any more: this sign-in is')
+      // Asks for the models too: another account may offer others.
       signIn.signedIn(endsAt)
       runner.accountChanged()
       usage.accountChanged()
-      refreshModels()
       // Noted as the account now, so the check below doesn't announce it a second time.
       const id = claudeAccount(CLAUDE_JSON)
       if (id) store.kvSet('claude.account', id)
@@ -727,7 +731,13 @@ export async function runDaemon(): Promise<void> {
   process.on('SIGINT', () => shutdown())
 
   // The models Claude Code offers this account: the buttons in the bot and the apps.
-  refreshModels = watchModels({ claudePath, version: () => claudeVersion(claudePath, Date.now()), log }).refresh
+  const models = watchModels({
+    claudePath,
+    version: () => claudeVersion(claudePath, Date.now()),
+    kept: { get: () => store.kvGet('claude.models'), set: found => store.kvSet('claude.models', found) },
+    log,
+  })
+  refreshModels = () => void models.refresh()
 
   const where = isWindows ? 'terminal host (ConPTY)' : `tmux -L ${TMUX_SOCKET}`
   log(`${BRAND.name} ${VERSION} listening on 127.0.0.1:${config.port} · ${osLabel()} · claude ${claudePath} · ${where} · state ${CQ_HOME}`)

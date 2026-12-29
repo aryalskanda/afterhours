@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyOption, type QueueOptions } from '../src/daemon/commands'
 import { fallbackModel, modelFamilies, modelLabel, windowLabel } from '../src/daemon/limits'
-import { detectModels, labelFromId, modelsForApps, modelsFromInitialize, offeredModels, setDetectedModels } from '../src/daemon/models'
+import { detectModels, labelFromId, modelsForApps, modelsFromInitialize, offeredModels, setDetectedModels, watchModels, type DetectedModel } from '../src/daemon/models'
 import { DEFAULT_CONFIG } from '../src/shared/config'
 
 const reply = (models: unknown) => JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'models', response: { commands: [], models } } })
@@ -203,5 +203,89 @@ describe.skipIf(process.platform === 'win32')('asking Claude Code', () => {
     expect(await detectModels(script('sleep 30'), 300)).toBeNull()
     expect(await detectModels(script('exit 1'))).toBeNull()
     expect(await detectModels('/nonexistent/claude')).toBeNull()
+  })
+})
+
+describe('the list, kept', () => {
+  // What Claude Code 2.1.358 answers with nobody signed in.
+  const SIGNED_OUT = [
+    { value: 'opus', name: 'Opus' },
+    { value: 'fable', name: 'Fable' },
+    { value: 'sonnet', name: 'Sonnet' },
+    { value: 'haiku', name: 'Haiku' },
+  ]
+  const config = { models: [], defaults: { ...DEFAULT_CONFIG.defaults, model: 'sonnet' } }
+  const offered = () => modelsForApps(config)
+  const FULL = CURRENT.map(m => m.value)
+
+  /** A watcher whose Claude Code gives `answers` one after another (then the last one again). */
+  function watch(answers: (DetectedModel[] | null)[], kept: { value: unknown } = { value: undefined }) {
+    let asked = 0
+    const w = watchModels({
+      claudePath: 'claude',
+      version: () => '2.1.358',
+      kept: { get: () => kept.value, set: m => void (kept.value = m) },
+      log: () => {},
+      detect: async () => answers[Math.min(asked++, answers.length - 1)] ?? null,
+      tryMs: 5,
+    })
+    return { ...w, kept, asked: () => asked }
+  }
+
+  test('restarted while signed out, it still offers every version', async () => {
+    const first = watch([CURRENT])
+    await Bun.sleep(1)
+    first.stop()
+    setDetectedModels(null)
+
+    const again = watch([SIGNED_OUT], first.kept)
+    // At once, before Claude Code has answered; and after its answer.
+    expect(offered().models).toEqual(FULL)
+    await Bun.sleep(1)
+    again.stop()
+    expect(offered().models).toEqual(FULL)
+    expect(offered().modelNames['opus']).toBe('Opus 5.5')
+    expect(again.kept.value).toEqual(CURRENT)
+  })
+
+  test('signed out from the start, it offers the families, and the versions once someone signs in', async () => {
+    const w = watch([SIGNED_OUT, SIGNED_OUT, CURRENT])
+    await Bun.sleep(1)
+    expect(offered().models).toEqual(['opus', 'fable', 'sonnet', 'haiku'])
+    expect(w.kept.value).toBeUndefined()
+    // Claude Code doesn't know them right after the sign-in: asked again by itself.
+    await w.refresh()
+    for (let i = 0; i < 100 && w.asked() < 3; i++) await Bun.sleep(5)
+    await Bun.sleep(5)
+    w.stop()
+    expect(offered().models).toEqual(FULL)
+    expect(w.kept.value).toEqual(CURRENT)
+    expect(w.asked()).toBe(3)
+  })
+
+  test('a sign-in while it is being asked: asked once more, not taken from before', async () => {
+    const w = watch([SIGNED_OUT, CURRENT])
+    await w.refresh()
+    w.stop()
+    expect(offered().models).toEqual(FULL)
+    expect(w.asked()).toBe(2)
+  })
+
+  test('it stops asking when versions never come', async () => {
+    const w = watch([null])
+    await w.refresh()
+    await Bun.sleep(150)
+    w.stop()
+    expect(w.asked()).toBe(7)
+  })
+
+  test('another account with other models replaces the list; something odd kept is left alone', async () => {
+    const w = watch([OLDER], { value: [...CURRENT] })
+    await Bun.sleep(1)
+    w.stop()
+    expect(offered().models).toEqual([...OLDER.map(m => m.value), 'sonnet'])
+    setDetectedModels(null)
+    watch([null], { value: { odd: 1 } }).stop()
+    expect(offered().models).toEqual(['opus', 'sonnet', 'haiku'])
   })
 })

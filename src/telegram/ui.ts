@@ -217,6 +217,8 @@ export interface UiContext {
   ahead?: { id: number; prompt: string }[]
   /** "Mac", "computer" or "PC". */
   machine?: string
+  /** Nobody is signed in to Claude here: tasks wait for that. */
+  signedOut?: boolean
 }
 
 // --- the task card ----------------------------------------------------------------------------------
@@ -277,7 +279,7 @@ function summaryLines(d: Draft, ctx: UiContext, chat: Chat | null): string[] {
     ...(d.editJob ? [] : [`Chat: ${chatLine(d, ctx, chat)}`]),
     `How: <b>${HOW[how].summary}</b>${how === 'ask' ? '' : ` · ${PERMISSIONS[permissionOf(d)].label}`}`,
     ...(split ? [`Plan: <b>${esc(modelEffort(d.model, d.effort))}</b>`, `Work: <b>${esc(work)}</b>`] : [`Model: <b>${esc(modelEffort(d.model, d.effort))}</b>`]),
-    `Starts: <b>${esc(startText(d, ctx))}</b>`,
+    `Starts: <b>${esc(ctx.signedOut && startText(d, ctx) === 'now' ? 'once you sign in to Claude' : startText(d, ctx))}</b>`,
     ...(extras.length > 0 ? [`Also: ${extras.join(' · ')}`] : []),
     ...(d.editJob ? [] : [attachLine(d.attachments.length)]),
   ]
@@ -1564,8 +1566,9 @@ export function queueView(running: Job[], queued: Job[], ctx: UiContext, paused:
   const sel = shown.find(j => j.id === selected) ?? null
   if (queued.length === 0) lines.push('<i>Nothing waiting. Send a prompt to add a task.</i>')
   else lines.push(sel ? `<i>#${sel.id} is selected: its buttons are under the numbers.</i>` : '<i>Tap a number to move, hold, change or remove that task.</i>')
+  if (ctx.signedOut) lines.push('🔑 <b>Claude is signed out.</b> Nothing starts until you sign in.')
   if (paused) lines.push('<i>Paused: nothing new starts until you resume.</i>')
-  const keyboard: InlineKeyboard = [...numberRows(shown.map(j => ({ data: `g:qs:${j.id === sel?.id ? 0 : j.id}`, chosen: j.id === sel?.id })))]
+  const keyboard: InlineKeyboard = [...(ctx.signedOut ? [[SIGN_IN]] : []), ...numberRows(shown.map(j => ({ data: `g:qs:${j.id === sel?.id ? 0 : j.id}`, chosen: j.id === sel?.id })))]
   if (sel) {
     const id = sel.id
     keyboard.push(

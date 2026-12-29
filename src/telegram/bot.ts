@@ -667,6 +667,7 @@ export class TelegramBridge {
       resetsAt: this.resetsAt(),
       ahead: [...this.o.store.running(), ...this.o.store.queued()].map(j => ({ id: j.id, prompt: j.prompt })),
       machine: this.word,
+      signedOut: this.o.signedOut?.(),
     }
   }
 

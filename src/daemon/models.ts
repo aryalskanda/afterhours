@@ -50,7 +50,7 @@ export function labelFromId(model: string): string {
   return `${family} ${m[2]}${m[3] ? `.${m[3]}` : ''}${m[4] ? ' (1M)' : ''}`
 }
 
-/** Asks Claude Code for its models. Null when it can't say (too old, not signed in, too slow). */
+/** Asks Claude Code for its models. Null when it can't say (too old, too slow). Signed out, it names the families only. */
 export function detectModels(claudePath: string, timeoutMs?: number): Promise<DetectedModel[] | null> {
   return askClaudeCode(claudePath, { subtype: 'initialize' }, modelsFromInitialize, timeoutMs)
 }
@@ -96,35 +96,99 @@ function remember(models: DetectedModel[] | null): void {
 }
 
 /**
- * Asks now, and again every hour and when Claude Code's version changes (`version` is asked every
- * ten minutes); `refresh` asks at once (another account may offer other models). An attempt that
- * fails keeps the last answer.
+ * Whether an answer names any version ("Opus 5.6"). Signed out, Claude Code only knows the
+ * families ("Opus", "Fable", "Sonnet", "Haiku"): that says nothing about what there is to pick.
  */
-export function watchModels(o: { claudePath: string; version: () => string | null; log: (line: string) => void }): { stop: () => void; refresh: () => void } {
+export const hasVersions = (models: DetectedModel[]): boolean => models.some(m => /\d/.test(m.name))
+
+/** What an earlier run kept, if it still reads as a list of models. */
+function keptModels(kept: unknown): DetectedModel[] | null {
+  if (!Array.isArray(kept)) return null
+  const models = (kept as Partial<DetectedModel>[]).filter((m): m is DetectedModel => typeof m?.value === 'string' && typeof m.name === 'string')
+  return models.length > 0 ? models : null
+}
+
+/** After a sign-in, Claude Code can take a moment to know the versions: this many more tries, this far apart. */
+const TRIES = 5
+const TRY_MS = 20_000
+
+export interface ModelWatch {
+  claudePath: string
+  version: () => string | null
+  /** Where the last full list is kept, so a restart while signed out still offers it. */
+  kept: { get(): unknown; set(models: DetectedModel[]): void }
+  log: (line: string) => void
+  /** Tests ask something else, and don't wait as long. */
+  detect?: () => Promise<DetectedModel[] | null>
+  tryMs?: number
+}
+
+/**
+ * Offers the list kept from before, asks now, and again every hour and when Claude Code's version
+ * changes (looked at every ten minutes); an attempt that brought no versions is made again after
+ * ten minutes. `refresh` asks at once (someone signed in, another account may offer other models),
+ * and a few times more until there are versions. An answer without versions, or none at all, never
+ * replaces a list that has them.
+ */
+export function watchModels(o: ModelWatch): { stop: () => void; refresh: () => Promise<void> } {
+  const detect = o.detect ?? (() => detectModels(o.claudePath))
   let askedAt = 0
   let askedVersion: string | null = null
-  let busy = false
-  const refresh = async () => {
-    if (busy) return
-    busy = true
-    try {
-      askedAt = Date.now()
-      askedVersion = o.version()
-      const found = await detectModels(o.claudePath)
-      if (!found) {
-        o.log(detected ? 'models: Claude Code gave no list; keeping the last one' : 'models: Claude Code gave no list; offering the ones in config.json')
-        return
-      }
-      const was = detected ? JSON.stringify(names) : null
-      remember(found)
-      if (JSON.stringify(names) !== was) o.log(`models: Claude Code offers ${found.map(m => `${m.name} (${m.value})`).join(', ')}`)
-    } finally {
-      busy = false
+  /** The last attempt brought a full list. */
+  let full = false
+  let busy: Promise<void> | null = null
+  let tries = 0
+  let next: ReturnType<typeof setTimeout> | null = null
+  let stopped = false
+
+  const once = async () => {
+    askedAt = Date.now()
+    askedVersion = o.version()
+    const found = await detect().catch(() => null)
+    if (stopped) return
+    full = found !== null && hasVersions(found)
+    const has = detected?.map(value => ({ value, name: names[value] ?? value })) ?? null
+    if (!found) {
+      o.log(has ? 'models: Claude Code gave no list; keeping the last one' : 'models: Claude Code gave no list; offering the ones in config.json')
+      return
     }
+    if (!full && has && hasVersions(has)) {
+      o.log('models: Claude Code named no versions (signed out?); keeping the last list')
+      return
+    }
+    const was = has ? JSON.stringify(names) : null
+    remember(found)
+    if (full) o.kept.set(found)
+    if (JSON.stringify(names) !== was) o.log(`models: Claude Code offers ${found.map(m => `${m.name} (${m.value})`).join(', ')}`)
   }
-  void refresh()
+  const ask = () => (busy ??= once().finally(() => (busy = null)))
+
+  const refresh = async () => {
+    if (next) clearTimeout(next)
+    next = null
+    // One under way may have been asked before the sign-in: its answer doesn't count.
+    if (busy) await busy
+    await ask()
+    if (full || stopped || tries <= 0) return
+    tries--
+    next = setTimeout(() => void refresh(), o.tryMs ?? TRY_MS)
+  }
+
+  const before = keptModels(o.kept.get())
+  if (before) remember(before)
+  void ask()
   const timer = setInterval(() => {
-    if (Date.now() - askedAt >= REFRESH_MS || o.version() !== askedVersion) void refresh()
+    if (!full || Date.now() - askedAt >= REFRESH_MS || o.version() !== askedVersion) void ask()
   }, 600_000)
-  return { stop: () => clearInterval(timer), refresh: () => void refresh() }
+  return {
+    stop: () => {
+      stopped = true
+      clearInterval(timer)
+      if (next) clearTimeout(next)
+    },
+    refresh: () => {
+      tries = TRIES
+      return refresh()
+    },
+  }
 }
