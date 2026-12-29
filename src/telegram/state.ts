@@ -58,6 +58,8 @@ export interface Draft extends Choices {
   newChat: boolean
   /** Follow-up: continue exactly this conversation. */
   sessionId: string | null
+  /** What to call the chat it starts (null: Claude names it). */
+  name: string | null
   /** That conversation is open in another Claude window: close it there when the job starts. */
   takeover: boolean
   followJob: number | null
@@ -104,6 +106,7 @@ const COLUMNS: Record<keyof Draft, string> = {
   isolate: 'isolate',
   newChat: 'new_chat',
   sessionId: 'session_id',
+  name: 'chat_name',
   takeover: 'takeover',
   followJob: 'follow_job',
   notBefore: 'not_before',
@@ -150,7 +153,7 @@ export class TelegramState {
     if (!have.has('work_model')) db.exec('ALTER TABLE tg_drafts ADD COLUMN work_model TEXT')
     for (const column of ['not_before', 'edit_job', 'repeat_daily', 'after_job', 'max_minutes']) if (!have.has(column)) db.exec(`ALTER TABLE tg_drafts ADD COLUMN ${column} INTEGER`)
     for (const column of ['at_reset', 'front']) if (!have.has(column)) db.exec(`ALTER TABLE tg_drafts ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`)
-    for (const column of ['work_effort', 'attachments', 'view']) if (!have.has(column)) db.exec(`ALTER TABLE tg_drafts ADD COLUMN ${column} TEXT`)
+    for (const column of ['work_effort', 'attachments', 'view', 'chat_name']) if (!have.has(column)) db.exec(`ALTER TABLE tg_drafts ADD COLUMN ${column} TEXT`)
   }
 
   addDraft(

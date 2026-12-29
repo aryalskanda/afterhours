@@ -56,11 +56,15 @@ function dropDraft(key) {
 
 /** Looks up a folder's conversations, for "Conversation"; again when a minute has passed. */
 function chatsIn(folder) {
-  const known = (chats[folder] ??= { at: 0, list: [] })
+  const known = (chats[folder] ??= { at: 0, list: [], last: null })
   if (Date.now() - known.at > 60_000) {
     known.at = Date.now()
     ask('chats', { folder, limit: 15 }).then(r => {
-      if (r.ok) known.list = r.data.chats
+      if (r.ok) {
+        known.last = r.data.last ?? null
+        // The last one can be older than the ones listed.
+        known.list = known.last && !r.data.chats.some(c => c.session === known.last.session) ? [known.last, ...r.data.chats] : r.data.chats
+      }
       render()
     })
   }
@@ -112,13 +116,36 @@ function startRows(d, set, key) {
   ]
 }
 
+/** What to call the conversation it starts. */
+function nameRow(d, set) {
+  return h('label.pick', { 'data-key': 'name' }, h('span', 'Name'), h('input.field', { type: 'text', maxlength: 120, autocomplete: 'off', placeholder: 'Claude picks one', value: d.name, oninput: e => set({ name: e.target.value }) }))
+}
+
+/** Gives a conversation another name. */
+function renameSheet(chat, folder) {
+  typed.rename = chat.title
+  const save = async () => {
+    const title = typed.rename.trim()
+    if (!title) return
+    const result = await tell('chat.rename', { session: chat.session, title }, { said: 'Renamed.' })
+    if (!result.ok) return
+    chat.title = title
+    // Looked up again the next time it's shown.
+    if (chats[folder]) chats[folder].at = 0
+    closeSheet(true)
+  }
+  openSheet({ title: 'Rename the conversation', inside: () => h('div.group.rows', h('div.side.line', field('rename', 'Its name', { first: true, send: save }), button('Save', 'rename-save', save, { kind: 'main' }))) })
+}
+
 function chatRows(d, set) {
   const known = d.folder ? chatsIn(d.folder) : []
   const chat = known.find(c => c.session === d.chat)
   const now = Date.now()
   const branches = d.how !== 'ask' && !d.chat && repo[d.folder] !== false
   return [
-    d.fixed ? null : pick('Conversation', d.chat, [['', 'New'], ...known.map(c => [c.session, `${c.title.slice(0, 60)} · ${duration(now - c.updatedAt)} ago`]), ...(d.chat && !chat ? [[d.chat, 'The one you chose']] : [])], v => set({ chat: v, takeover: Boolean(known.find(c => c.session === v)?.where) })),
+    d.fixed ? null : pick('Conversation', d.chat, [['', 'New'], ...chatChoices(known, chats[d.folder]?.last, now), ...(d.chat && !chat ? [[d.chat, 'The one you chose']] : [])], v => set({ chat: v, takeover: Boolean(known.find(c => c.session === v)?.where) })),
+    !d.chat && nameRow(d, set),
+    chat && leads('Rename it', d.fixed ? chat.title : '', () => renameSheet(chat, d.folder)),
     chat?.where && toggle('Take it over', d.takeover, async on => set({ takeover: on }), { hint: `It’s open in ${chat.where}. ${d.takeover ? 'It’s closed there when this starts.' : 'This waits until you close it there.'}` }),
     branches && toggle('On its own branch', d.isolate, async on => set({ isolate: on }), { hint: d.isolate ? null : 'It works in the folder itself, on the branch you have there.' }),
   ]
@@ -186,7 +213,8 @@ function compose(key, o) {
   const where = d.chat && chatsIn(d.folder).find(c => c.session === d.chat)?.where
   const summary = [
     setupOf({ ...optionsOf(d, 0), prompt: '' }, state.snapshot.modelNames),
-    d.fixed || !d.chat ? '' : 'Goes on in a conversation',
+    d.fixed || !d.chat ? '' : `Goes on with “${(chatsIn(d.folder).find(c => c.session === d.chat)?.title ?? 'a conversation').slice(0, 60)}”`,
+    !d.chat && d.name.trim() ? `Called “${d.name.trim().slice(0, 60)}”` : '',
     where ? (d.takeover ? `Takes it over from ${where}` : `Waits until it’s closed in ${where}`) : '',
     { now: '', next: 'Next', at: d.at && clock(new Date(d.at).getTime(), Date.now()), daily: `Every day at ${d.daily}`, after: `After #${d.after}`, reset: 'At the limit reset' }[d.start] ?? clock(START[d.start](Date.now()), Date.now()),
     d.limit ? `Up to ${limitText(d.limit)}` : '',
@@ -207,7 +235,7 @@ function compose(key, o) {
     !d.fixed && leads('Folder', d.folder ? folderName(d.folder) : 'Pick one', () => folderSheet(folder => set({ folder, chat: '', takeover: false }))),
     h('div.choices', { 'data-key': 'choices' },
       h('button.whole', { type: 'button', 'aria-expanded': String(open), onclick: () => (open ? spread.delete(key) : spread.add(key), render()) }, h('span', summary), h('span.chevron', { 'aria-hidden': 'true' }, '›')),
-      open && h('div.rows', { 'data-key': 'rows' }, setupRows(d, set), !changing && chatRows(d, set), startRows(d, set, key))),
+      open && h('div.rows', { 'data-key': 'rows' }, setupRows(d, set), changing ? !d.chat && nameRow(d, set) : chatRows(d, set), startRows(d, set, key))),
     h('div.foot', { 'data-key': 'foot' },
       !changing && [
         h('input', { type: 'file', multiple: true, hidden: true, 'data-key': 'file', onchange: e => (addFiles(key, [...e.target.files], o.job), (e.target.value = '')) }),

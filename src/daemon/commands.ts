@@ -9,7 +9,7 @@ import type { ChainFocus, ChainKind } from '@afterhours/protocol'
 import type { Chains } from './chains'
 import type { Usage } from './usage'
 import { chainStatus } from './chain-text'
-import { chatState, type ChatSource } from './chats'
+import { chatState, type Chat, type ChatSource } from './chats'
 import { duration, excerpt, jobLine, oneLine, projectLabel, taskTitle } from './format'
 import { formatClock, heldText, RESET_URL } from './limits'
 import { offeredModels } from './models'
@@ -27,10 +27,14 @@ export interface CommandContext {
   /** Working directory of a `cq` CLI call; jobs queued from the CLI default to it. */
   cwd?: string
   source: 'cli' | 'remote'
-  /** Your conversations, for `chats`. */
+  /** Your conversations, for `chats` and `rename`. */
   chats?: ChatSource
+  /** Finds one by the start of its id; missing: among Claude Code's own. */
+  findSessions?: typeof findSessions
   /** Checks a job before it's queued (remote access applies the machine's rules); a string refuses it. */
   guard?: (spec: JobSpec) => string | null
+  /** Whether what asks may see a folder; missing: every one. */
+  sees?: (folder: string) => boolean
   /** Quitting apps and sleeping the Mac; null or missing on other systems. */
   mac?: PowerControl | null
   /** Features found, picked and built one after another. */
@@ -245,7 +249,8 @@ q myapp plan opus max: <prompt> · options before the colon
   new = fresh conversation · now = run next · @<id> = that conversation
   take = close that conversation where it's open (VS Code, a terminal) and continue it here
   branch = on its own git branch · here = in your checkout
-ls · st · peek [#] [lines] · plan [#] · chats [project]
+ls · st · peek [#] [lines] · plan [#]
+chats [project] · rename @<id> <name>
 pause · go · stop · skip · kill [#] (ends it now, and what it started) · rm <#> · top <#>
   with several running, name the task: stop #14 · say #14 <text> · peek #14
 chain myapp: <what to look for> (finds features, asks which to build, builds them one after another) · chain forever myapp ui: … (goes on until you stop it)
@@ -264,6 +269,7 @@ export function startsWhen(job: Job, runner: Runner, store: Store, now: number):
   const wait = runner.waits().get(job.id)
   if (wait) return `after #${wait.job}${wait.why === 'after' ? '' : `, in the same ${wait.why}`}`
   if (runner.paused) return 'queue is paused, reply go to start'
+  if (runner.signedOut) return 'starts once Claude is signed in here'
   if (job.notBefore && job.notBefore > now) return `starts at ${formatClock(job.notBefore, now)}`
   const until = runner.limits().blockedUntil
   if (until && until > now) return `starts after the limit resets at ${formatClock(until, now)}`
@@ -345,7 +351,23 @@ function chats(rest: string, ctx: CommandContext): string {
     return `@${c.sessionId.slice(0, 8)} ${oneLine(c.title, 60)}${state ? ` · ${state}` : ''} · ${duration(now - c.updatedAt)} ago`
   })
   const first = list[0]!.sessionId.slice(0, 8)
-  return [`Chats in ${label}, newest first:`, ...lines, `Continue one: q @${first}: <prompt> (add take to close it where it's open first)`].join('\n')
+  const { chat, job } = ctx.chats.next(dir)
+  const last = chat ? `Without new or @<id>, a task here goes on with @${chat.sessionId.slice(0, 8)}.` : job ? `Without new or @<id>, a task here goes on with the chat #${job.id} starts.` : ''
+  return [`Chats in ${label}, newest first:`, ...lines, ...(last ? [last] : []), `Continue one: q @${first}: <prompt> (add take to close it where it's open first)`].join('\n')
+}
+
+/** rename @<id> <name>: an id as `chats` lists it. */
+function rename(rest: string, ctx: CommandContext): string {
+  if (!ctx.chats) return 'Chats are not available here.'
+  const m = /^@?([0-9a-f][0-9a-f-]{3,35})\s+([\s\S]+)$/i.exec(rest.trim())
+  if (!m) return 'Usage: rename @<id> <name>. chats lists the ids.'
+  const found = (ctx.findSessions ?? findSessions)(m[1]!)
+  const chat: Chat | null = found.length === 1 ? ctx.chats.get(found[0]!.sessionId) : null
+  if (found.length > 1) return `Several chats start with @${m[1]}: give a few more letters of its id.`
+  // From an app, one outside the folders it may use isn't there.
+  if (!chat || (ctx.sees && !(chat.cwd && ctx.sees(chat.cwd)))) return `No chat @${m[1]}. chats lists them.`
+  const name = oneLine(m[2]!, 120)
+  return ctx.chats.rename(chat.sessionId, name) ? `Renamed to “${name}”.` : `No chat @${m[1]}. chats lists them.`
 }
 
 function phaseText(phase: string | null, held: boolean, reason: string | null): string {
@@ -415,6 +437,7 @@ async function status(ctx: CommandContext): Promise<string> {
   const config = ctx.config()
   const now = ctx.now()
   const lines: string[] = []
+  if (ctx.runner.signedOut) lines.push(`Claude is signed out here: nothing runs until someone signs in (${ctx.source === 'cli' ? 'claude auth login, or ' : ''}Settings in the app).`)
   const running = ctx.store.running()
   for (const active of running) {
     const since = active.startedAt ? ` ${duration(now - active.startedAt)}` : ''
@@ -672,6 +695,8 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
     case 'chats':
     case 'sessions':
       return chats(rest, ctx)
+    case 'rename':
+      return rename(rest, ctx)
     case 'y':
     case 'yes':
     case 'n':

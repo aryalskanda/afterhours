@@ -16,7 +16,7 @@ import { againPrompt, featurePrompt, MAX_IDEAS, notePrompt, parseIdeas, sameTitl
 import { named, plural, type ChainNews } from './chain-text'
 import { excerpt, oneLine } from './format'
 import type { Notice } from './notify'
-import { STOPPED, UNTRUSTED, type Runner } from './runner'
+import { STOPPED, UNTRUSTED, waitsForSignIn, type Runner } from './runner'
 import type { Store } from './store'
 import type { git as gitModule } from './system'
 import { withAttachments } from './uploads'
@@ -439,10 +439,10 @@ export class Chains implements ChainBranches {
   /**
    * A task paused on something nobody settles is given up after a while, so the chain goes on. One
    * you paused waits for you, and so does one whose folder you haven't trusted yet: the next task
-   * would only ask the same.
+   * would only ask the same. Nor is one given up while Claude is signed out: it goes on by itself after.
    */
   private async watch(c: Chain, job: Job): Promise<void> {
-    if (job.status !== 'held' || job.holdReason === STOPPED || job.holdReason === UNTRUSTED) {
+    if (job.status !== 'held' || job.holdReason === STOPPED || job.holdReason === UNTRUSTED || waitsForSignIn(job)) {
       if (c.held) {
         c.held = null
         this.save(c)

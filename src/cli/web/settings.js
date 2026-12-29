@@ -33,7 +33,10 @@ async function followSwitch() {
   if (!result.ok) return
   settings.account = result.data
   // Said once: it goes on being the last thing that happened to the account.
-  if (result.data.switch.stage === 'done') toast('Switched. Its usage limits start afresh.')
+  if (result.data.switch.stage === 'done') {
+    toast('Signed in. What waited for it goes on.')
+    if (sheet?.account) closeSheet(true)
+  }
   render()
 }
 
@@ -136,7 +139,23 @@ function powerPart(now) {
     h('div.foot', { 'data-key': 'foot' }, button('Sleep now', 'sleep', () => act('mac', { action: 'sleep' }), { sure: running(state.snapshot).length > 0 ? 'Tasks pause until it wakes. Sleep?' : 'Put it to sleep?' }))))
 }
 
+/** Signing in, over whatever shows: from a task that waits for it, and from the notice on Tasks. */
+async function signInSheet() {
+  const mine = { title: 'Sign in to Claude', account: true, inside: () => accountRows() ?? h('p.note.soft', 'One moment…') }
+  openSheet(mine)
+  const now = await ask('account')
+  const result = now.ok && !SWITCHING.includes(now.data.switch.stage) && !now.data.loggedIn ? await ask('account', { action: 'switch' }) : now
+  if (result.ok) settings.account = result.data
+  else toast(result.error, { bad: true })
+  render()
+}
+
 function accountPart() {
+  const rows = accountRows()
+  return rows && part('account', 'Claude account', null, rows)
+}
+
+function accountRows() {
   const a = settings.account
   if (!a) return null
   const s = a.switch
@@ -152,14 +171,15 @@ function accountPart() {
     typed.code = ''
     await act('code', { code })()
   }
-  const step = { waiting: `Switches once #${s.job} is done. Nothing new starts meanwhile.`, starting: 'Asking Claude Code for its sign-in page…', checking: 'Signing in with that code…', failed: s.reason }[s.stage]
-  return part('account', 'Claude account', null, h('div.group.rows', h('div.line', { 'data-key': 'who' },
-    h('div.side', h('div', h('p', a.loggedIn ? (a.email ?? 'Signed in') : 'Not signed in'), a.plan && h('p.soft', sentence(a.plan))),
+  const now = Date.now()
+  const step = { waiting: `Signs in once #${s.job} is done. Nothing new starts meanwhile.`, starting: 'Asking Claude Code for its sign-in page…', checking: 'Signing in with that code…', failed: s.reason }[s.stage]
+  return h('div.group.rows', h('div.line', { 'data-key': 'who' },
+    h('div.side', h('div', h('p', a.loggedIn ? (a.email ?? 'Signed in') : 'Not signed in'), a.loggedIn && (a.plan || a.endsAt) && h('p.soft', [a.plan && sentence(a.plan), a.endsAt && `signed in until ${clock(a.endsAt, now)}`].filter(Boolean).join(' · '))),
       h('div.buttons', SWITCHING.includes(s.stage)
-        ? button('Stop switching', 'account-stop', act('cancel'))
+        ? button('Stop', 'account-stop', act('cancel'))
         : [button(a.loggedIn ? 'Switch' : 'Sign in', 'account-switch', act('switch')), a.loggedIn && button('Sign out', 'account-out', act('signout'), { sure: 'Tasks can’t run then. Sign out?' })])),
     step && h('p', { class: `soft${s.stage === 'failed' ? ' fail' : ''}`, role: 'status', 'data-key': 'step' }, step)),
-    s.stage === 'link' && h('div.line', { 'data-key': 'link' }, h('p', h('a', { href: s.url, target: '_blank', rel: 'noreferrer' }, 'Open the sign-in page'), ' and sign in with the account you want. It then shows a code:'), h('div.side', field('code', 'The code', { plain: true, send: enter }), button('Sign in', 'account-code', enter, { kind: 'main' })))))
+    s.stage === 'link' && h('div.line', { 'data-key': 'link' }, s.reason && h('p.fail', { role: 'status', 'data-key': 'again' }, s.reason), h('p', h('a', { href: s.url, target: '_blank', rel: 'noreferrer' }, 'Open the sign-in page'), ' and sign in with the account you want. It then shows a code:'), h('div.side', field('code', 'The code', { plain: true, send: enter }), button('Sign in', 'account-code', enter, { kind: 'main' }))))
 }
 
 /** What you hear from Afterhours elsewhere: only where there's a bot, or an app. */

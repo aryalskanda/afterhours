@@ -137,6 +137,8 @@ export const JobInfo = z.object({
   workModel: z.string().nullable().optional(),
   /** Plan with `effort`, work with this one: it carries out the approved plan. Null: `effort` for both. */
   workEffort: Effort.nullable().optional(),
+  /** What the chat it starts will be called; null when Claude names it (or it goes on with a chat). */
+  name: z.string().nullable().optional(),
 })
 export type JobInfo = z.infer<typeof JobInfo>
 
@@ -156,6 +158,19 @@ export const ChatInfo = z.object({
   limited: z.boolean(),
 })
 export type ChatInfo = z.infer<typeof ChatInfo>
+
+/**
+ * The answer to a `chats` request. `last`, for a folder: the chat a task there goes on with unless
+ * it's told otherwise (feature `chat.name`). `lastJob`: a task still waiting there starts a new one
+ * first, so it goes on with that. Both null: it starts a new one.
+ */
+export const ChatList = z.object({
+  chats: z.array(ChatInfo),
+  more: z.boolean(),
+  last: ChatInfo.nullable().optional(),
+  lastJob: z.object({ id: z.number().int(), name: z.string().nullable() }).nullable().optional(),
+})
+export type ChatList = z.infer<typeof ChatList>
 
 /** A folder and what happened in it lately: tasks (the last 30 days) and recent conversations. */
 export const ProjectInfo = z.object({
@@ -527,6 +542,10 @@ export const Notice = z.discriminatedUnion('type', [
   /** A task you ended (Kill): Claude and everything it started stopped. `by`: the device. */
   z.object({ type: z.literal('killed'), job: JobInfo, by: z.string().nullable() }),
   z.object({ type: z.literal('setup_warning'), message: z.string() }),
+  /** Claude is signed out on the machine: these tasks wait, and nothing new starts until someone signs in. */
+  z.object({ type: z.literal('signed_out'), jobs: z.array(z.number().int()) }),
+  /** The Claude login on the machine ends by itself soon. */
+  z.object({ type: z.literal('sign_in_ending'), endsAt: z.number() }),
   z.object({ type: z.literal('empty') }),
   /**
    * A task stopped moving: it didn't start, or nothing happened for a while. `lines`: the last
@@ -577,6 +596,8 @@ export const QueueOptions = z.object({
   /** `continue` the folder's last conversation, start a `new` one, or continue `session`. */
   policy: z.enum(['continue', 'new', 'session']).optional(),
   session: z.string().max(64).optional(),
+  /** What to call the chat it starts (feature `chat.name`). Without one Claude names it; a chat it goes on with keeps its own. */
+  name: z.string().trim().max(120).optional(),
   /** Run on its own git branch. */
   isolate: z.boolean().optional(),
   takeover: z.boolean().optional(),
@@ -901,6 +922,13 @@ export const Event = z.object({
 })
 export type Event = z.infer<typeof Event>
 
+/**
+ * Whether Claude is signed in on the machine (feature `account.state`). `signedIn`: null until it has
+ * looked; false: tasks wait since then, until someone signs in. `endsAt`: when the login ends by itself.
+ */
+export const SignInInfo = z.object({ signedIn: z.boolean().nullable(), since: z.number().nullable(), endsAt: z.number().nullable() })
+export type SignInInfo = z.infer<typeof SignInInfo>
+
 /** The queue changed (not stored; a snapshot covers what an app missed). */
 export const State = z.object({
   type: z.literal('state'),
@@ -920,6 +948,7 @@ export const State = z.object({
   /** The chain reactions under way, and what every one goes by. Missing: the machine has none to offer. */
   chains: z.array(ChainInfo).optional(),
   chainSettings: ChainSettings.optional(),
+  signIn: SignInInfo.optional(),
 })
 export type State = z.infer<typeof State>
 
@@ -929,10 +958,13 @@ export const AccountInfo = z.object({
   loggedIn: z.boolean(),
   email: z.string().nullable(),
   plan: z.string().nullable(),
+  /** When the login ends by itself; null where Claude Code doesn't say. */
+  endsAt: z.number().nullable().optional(),
   switch: z.object({
     stage: z.enum(['idle', 'waiting', 'starting', 'link', 'checking', 'done', 'failed']),
     job: z.number().optional(),
     url: z.string().optional(),
+    /** Why it failed; at `link`, why the last code didn't work. */
     reason: z.string().optional(),
   }),
 })
@@ -1006,6 +1038,7 @@ export const Snapshot = z.object({
   /** The chain reactions under way, and what every one goes by. Missing: the machine has none to offer. */
   chains: z.array(ChainInfo).optional(),
   chainSettings: ChainSettings.optional(),
+  signIn: SignInInfo.optional(),
   /** What this machine can do beyond the first version: `transcript`, `diff`… Apps hide the rest. */
   features: z.array(z.string()).optional(),
   /** The relay address this machine gives apps now (wss://…): apps keep it, so a move doesn't need pairing again. */

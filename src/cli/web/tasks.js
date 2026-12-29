@@ -149,9 +149,11 @@ function trustCard({ approval: a }) {
 
 function heldCard({ job }) {
   const conflict = job.holdReason === 'conflict'
+  const signIn = waitsForSignIn(job)
   return [
     conflict ? 'Its conversation is open somewhere else' : `Paused: ${job.holdReason ?? 'it needs you'}`,
     conflict && h('p.soft', { 'data-key': 'what' }, 'It starts by itself once you close it there. “Take over” closes it there and goes on here.'),
+    signIn && h('p.soft', { 'data-key': 'what' }, 'It goes on by itself once you sign in.'),
     jobButtons(job, true),
   ]
 }
@@ -202,7 +204,7 @@ function steering(c) {
 /** A running task's buttons. In "Needs you", the usual one stands out. */
 function jobButtons(job, needs = false) {
   const asked = job.status === 'held' && state.snapshot.approvals.some(a => a.job === job.id && a.prompt)
-  return h('div.buttons', { 'data-key': 'buttons' }, runningActions(job, asked).map((a, i) => button(a.label, `${a.do}-${job.id}`, () => tell('control', { action: a.do, job: job.id }, { said: a.said }), { sure: a.sure, kind: needs && i === 0 ? 'main' : undefined, name: `${a.label} #${job.id}` })))
+  return h('div.buttons', { 'data-key': 'buttons' }, runningActions(job, asked).map((a, i) => button(a.label, `${a.do}-${job.id}`, () => (a.do === 'signin' ? signInSheet() : tell('control', { action: a.do, job: job.id }, { said: a.said })), { sure: a.sure, kind: needs && i === 0 ? 'main' : undefined, name: `${a.label} #${job.id}` })))
 }
 
 /** What it's doing, live: its last step, or why it's still open. */
@@ -331,10 +333,13 @@ function tasksView() {
   const chains = (s.chains ?? []).filter(c => c.stage !== 'ended' && !c.ask)
   // What you took out of the queue yourself didn't finish.
   const lately = s.recent.filter(j => j.startedAt || j.error).slice(0, 5)
-  const problem = state.checks?.level === 'bad'
+  const signedOut = s.signIn?.signedIn === false
+  // Signed out, a check says the same.
+  const problem = !signedOut && state.checks?.level === 'bad'
   const held = heldOf(s.limits, now)
   return [
     h('div.top', { 'data-key': 'top' }, h('h1', { tabindex: '-1' }, 'Tasks'), s.paused ? null : button('Pause', 'pause', () => tell('control', { action: 'pause' }, { said: 'Paused: nothing new starts. What runs goes on.' }), { title: 'Nothing new starts until you resume' })),
+    signedOut && h('ul.group.gap', { 'data-key': 'signedout' }, h('li.line', h('div.side', icon('bad'), h('div', h('p', 'Claude is signed out'), h('p.soft', 'Tasks wait, and go on by themselves once you sign in.')), button('Sign in', 'signin', signInSheet, { kind: 'main' })))),
     problem && h('ul.group.gap', { 'data-key': 'problem' }, h('li.line', h('div.side', icon('bad'), h('p', state.checks.title), h('a', { href: '#commands' }, 'See what')))),
     held && h('ul.group.gap', { 'data-key': 'held' }, h('li.line', h('div.side', h('div', h('p', `You have ${held}`), h('p.soft', 'It gives you the limit back right away, and what waits for it goes on by itself.')), h('a', { href: RESET_URL, target: '_blank', rel: 'noreferrer' }, 'Use it on claude.ai')))),
     s.paused && h('ul.group.gap', { 'data-key': 'paused' }, h('li.line', h('div.side', h('p', 'Paused: nothing new starts.'), button('Resume', 'resume', () => tell('control', { action: 'go' }), { kind: 'main' })))),

@@ -13,8 +13,9 @@ import { clockLabel, countsLine, limitsLine } from '../daemon/digest'
 import type { ChainFocus, ChainIdea, ChainInfo, ChainKind, ChainSettings, Digest, UpdateInfo } from '@afterhours/protocol'
 import type { Playbook } from '../daemon/playbooks'
 import type { PowerStatus } from '../daemon/power'
+import { waitsForSignIn } from '../daemon/runner'
 import { machineWord } from '../platform/power'
-import { limitResetNews, promptOf, resetOfferNews, resumedBy, type Notice, type Question, type QuestionAnswer, type TerminalPrompt } from '../daemon/notify'
+import { limitResetNews, promptOf, resetOfferNews, resumedBy, signedOutNews, signInEndingNews, type Notice, type Question, type QuestionAnswer, type TerminalPrompt } from '../daemon/notify'
 import type { InlineButton, InlineKeyboard, ReplyKeyboard } from './api'
 import { htmlToText, inlineMarkdown, markdownParts, markdownToPlain } from './markdown'
 import type { Draft } from './state'
@@ -206,8 +207,8 @@ export interface UiContext {
   folderId: (path: string) => number
   /** "nachonacho/web" for a folder under your roots. */
   label: (path: string) => string
-  /** Whether the folder already has a conversation that "continue" would pick up. */
-  hasConversation: (folder: string) => boolean
+  /** The chat that "continue" would go on with in a folder, in words (“Checkout speed”, or the one a waiting task starts); null: none yet. */
+  lastChat: (folder: string) => string | null
   /** A conversation by session id, with where it's open right now. */
   chat: (sessionId: string) => Chat | null
   /** When the 5-hour limit resets, while that's still ahead. */
@@ -222,7 +223,7 @@ export interface UiContext {
 
 /** A new conversation starts here (rather than continuing one), so branch isolation applies. */
 function startsNewChat(d: Draft, ctx: UiContext): boolean {
-  return !d.sessionId && (d.newChat || !d.folder || !ctx.hasConversation(d.folder))
+  return !d.sessionId && (d.newChat || !d.folder || ctx.lastChat(d.folder) === null)
 }
 
 /** Whether the draft starts later than "as soon as it's its turn". */
@@ -248,8 +249,8 @@ function startText(d: Draft, ctx: UiContext): string {
 /** Which conversation, in a few words. */
 function chatLine(d: Draft, ctx: UiContext, chat: Chat | null): string {
   if (!d.sessionId) {
-    if (!startsNewChat(d, ctx)) return '<b>continues the last chat</b> in this folder'
-    return `<b>new</b>, ${d.isolate ? 'on its own branch' : 'in your checkout'}`
+    if (!startsNewChat(d, ctx)) return `<b>continues the last chat</b>, ${esc(ctx.lastChat(d.folder!)!)}`
+    return `<b>new</b>${d.name ? `, called <b>“${esc(d.name)}”</b>` : ''}, ${d.isolate ? 'on its own branch' : 'in your checkout'}`
   }
   const head = d.followJob ? `<b>follows up #${d.followJob}</b>` : `<b>continues “${esc(clip(chat?.title ?? d.sessionId.slice(0, 8), 120))}”</b>`
   if (!chat?.where) return head
@@ -320,7 +321,7 @@ export interface CardExtras {
   recent?: string[]
   browse?: FolderPage
   hits?: SearchHit[]
-  chats?: { list: Chat[]; hasLast: boolean }
+  chats?: { list: Chat[] }
 }
 
 interface Section {
@@ -392,7 +393,8 @@ function folderSection(d: Draft, ctx: UiContext, x: CardExtras, v: CardView): Se
 function chatSection(d: Draft, ctx: UiContext, x: CardExtras): Section {
   const id = d.id
   if (!d.folder) return { html: '<i>Pick a folder first: a chat belongs to its folder.</i>', rows: [] }
-  const { list, hasLast } = x.chats ?? { list: [], hasLast: false }
+  const { list } = x.chats ?? { list: [] }
+  const last = ctx.lastChat(d.folder)
   const now = ctx.now ?? Date.now()
   const fresh = startsNewChat(d, ctx)
   const chat = d.sessionId ? ctx.chat(d.sessionId) : null
@@ -403,8 +405,8 @@ function chatSection(d: Draft, ctx: UiContext, x: CardExtras): Section {
   })
   const html = [
     `<b>Chats in ${esc(ctx.label(d.folder))}</b>`,
-    `<b>New chat</b>: a fresh conversation${fresh ? `, ${d.isolate ? 'on its own branch (your checkout stays as it is)' : 'in your checkout'}` : ''}.`,
-    hasLast ? `<b>Last chat</b>: the last ${BRAND.name} chat in this folder.` : '',
+    `<b>New chat</b>: a fresh conversation${fresh ? `, ${d.isolate ? 'on its own branch (your checkout stays as it is)' : 'in your checkout'}` : ''}.${fresh ? (d.name ? ` It’s called <b>“${esc(d.name)}”</b>.` : ' Claude gives it a name, or you do.') : ''}`,
+    last !== null ? `<b>Last chat</b>: ${esc(last)}.` : '',
     lines.length > 0 ? `${lines.join('\n')}\n<i>Tap a number to continue that chat, VS Code ones included.</i>` : '<i>No Claude Code chats here yet.</i>',
     chat?.where
       ? `<i>It's open in ${esc(chat.where)}. Take over on: it's closed there when the task starts. Off: the task waits until you close it there.</i>`
@@ -415,9 +417,10 @@ function chatSection(d: Draft, ctx: UiContext, x: CardExtras): Section {
   return {
     html,
     rows: [
-      [btn(chosen(fresh, 'New chat'), `d:${id}:t:new`), ...(hasLast ? [btn(chosen(!d.sessionId && !fresh, 'Last chat'), `d:${id}:t:last`)] : [])],
+      [btn(chosen(fresh, 'New chat'), `d:${id}:t:new`), ...(last !== null ? [btn(chosen(!d.sessionId && !fresh, 'Last chat'), `d:${id}:t:last`)] : [])],
       ...numberRows(list.map(c => ({ data: `d:${id}:t:${c.sessionId}`, chosen: d.sessionId === c.sessionId }))),
-      ...(fresh ? [[btn(`Own branch: ${onOff(d.isolate)}`, `d:${id}:i`)]] : []),
+      ...(fresh ? [[btn(d.name ? 'Change its name' : 'Name it', `d:${id}:n`), ...(d.name ? [btn('Remove the name', `d:${id}:nx`)] : [])], [btn(`Own branch: ${onOff(d.isolate)}`, `d:${id}:i`)]] : []),
+      ...(chat ? [[btn('Rename this chat', `c:n:${chat.sessionId}`)]] : []),
       ...(chat?.where ? [[btn(`Take over: ${onOff(d.takeover)}`, `d:${id}:h`)]] : []),
     ],
   }
@@ -637,7 +640,7 @@ export function chatView(c: Chat, ctx: NoticeContext, inside: boolean): View {
     .join('\n')
   return {
     html,
-    keyboard: [[inside ? btn('Leave chat', 'c:x') : btn('Write here', `c:w:${c.sessionId}`), btn('Full reply', `c:r:${c.sessionId}`)], [btn('All chats', 'c:l:0')]],
+    keyboard: [[inside ? btn('Leave chat', 'c:x') : btn('Write here', `c:w:${c.sessionId}`), btn('Full reply', `c:r:${c.sessionId}`)], [btn('Rename', `c:n:${c.sessionId}`), btn('All chats', 'c:l:0')]],
   }
 }
 
@@ -737,15 +740,20 @@ export function waitingLine(job: Job, now: number): string | null {
 }
 
 /** A running task's buttons: its screen, Stop (or Continue, or Finish now), and Kill. */
+/** Starts a sign-in: the link comes as a message, and then the code goes back as one. */
+const SIGN_IN = btn('Sign in', 'g:acct:in')
+
 function taskButtons(job: Job): InlineButton[] {
   const middle =
-    job.status === 'held'
-      ? btn('Continue', `j:${job.id}:go`)
-      : job.phase === 'limited'
-        ? btn('Continue now', `j:${job.id}:now`)
-        : job.waitingSince !== null
-          ? btn('Finish now', `j:${job.id}:fin`)
-          : btn('Stop', `j:${job.id}:stop`)
+    waitsForSignIn(job)
+      ? SIGN_IN
+      : job.status === 'held'
+        ? btn('Continue', `j:${job.id}:go`)
+        : job.phase === 'limited'
+          ? btn('Continue now', `j:${job.id}:now`)
+          : job.waitingSince !== null
+            ? btn('Finish now', `j:${job.id}:fin`)
+            : btn('Stop', `j:${job.id}:stop`)
   return [btn('Screen', `j:${job.id}:peek`), middle, btn('Kill', `j:${job.id}:kill`)]
 }
 
@@ -951,6 +959,10 @@ export function noticeView(n: Notice, ctx: NoticeContext): View {
         html: `<b>#${n.job.id} paused</b>: ${esc(n.reason)}${n.screen ? `\n<pre>${esc(clip(n.screen, 1500))}</pre>` : ''}`,
         keyboard: [[btn('Screen', `j:${n.job.id}:peek`), btn('Continue', `j:${n.job.id}:go`), btn('Kill', `j:${n.job.id}:kill`)]],
       }
+    case 'signed_out':
+      return { html: `🔑 ${newsHtml(signedOutNews(n))}`, keyboard: [[SIGN_IN]] }
+    case 'sign_in_ending':
+      return { html: `🔑 ${newsHtml(signInEndingNews(n, ctx.now))}`, keyboard: [[SIGN_IN]] }
     case 'failed':
       return {
         html: `<b>#${n.job.id} failed</b>: ${esc(n.reason)}${n.screen ? `\n<pre>${esc(clip(n.screen, 1500))}</pre>` : ''}`,
@@ -1443,6 +1455,8 @@ export interface StatusInfo {
   queued: Job[]
   paused: boolean
   limits: LimitState
+  /** Nobody is signed in to Claude here: nothing can run. */
+  signedOut?: boolean
 }
 
 function phaseText(job: Job): string {
@@ -1479,6 +1493,7 @@ const WAITING: Record<Approval['kind'], string> = {
 /** Status: what's running, what's waiting on you (with its buttons), what's next, the limits. */
 export function statusView(s: StatusInfo, ctx: NoticeContext): View {
   const lines = ['<b>Status</b>', '']
+  if (s.signedOut) lines.push('🔑 <b>Claude is signed out.</b> Nothing runs until you sign in.', '')
   if (s.running.length === 0) lines.push(s.paused ? 'Nothing running; the queue is paused.' : 'Nothing running.')
   else lines.push('<b>Running</b>')
   for (const { job: a, lastTool } of s.running) {
@@ -1513,7 +1528,7 @@ export function statusView(s: StatusInfo, ctx: NoticeContext): View {
   if (s.paused && s.running.length > 0) lines.push('', '<i>Paused: nothing new starts until you resume.</i>')
   if (s.running.length > 0) lines.push('', '<i>Stop pauses a task (Continue picks it up). Kill ends it, with everything it started.</i>')
 
-  const keyboard: InlineKeyboard = []
+  const keyboard: InlineKeyboard = s.signedOut ? [[SIGN_IN]] : []
   for (const ap of s.approvals.slice(0, 3)) {
     if (ap.kind === 'permission' || ap.kind === 'trust') {
       keyboard.push([btn(ap.kind === 'trust' ? `Trust #${ap.jobId}'s folder` : `Allow #${ap.jobId}`, `a:${ap.code}:y`), btn(ap.kind === 'trust' ? `Cancel #${ap.jobId}` : `Deny #${ap.jobId}`, `a:${ap.code}:n`)])
@@ -1669,19 +1684,19 @@ function versionLine(u: UpdateInfo): string {
 // --- the Claude account ------------------------------------------------------------------------
 
 /** The account Claude Code uses on this machine, and switching it (one account at a time). */
-export function accountView(a: AuthStatus, state: SwitchState, word: string): View {
+export function accountView(a: AuthStatus, state: SwitchState, word: string, now = Date.now()): View {
   const who = a.loggedIn ? `<b>${esc(a.email ?? 'Signed in')}</b>${a.plan ? ` · ${esc(a.plan)}` : ''}` : '<b>Not signed in</b>'
   const busy = state.stage === 'waiting' || state.stage === 'starting' || state.stage === 'link' || state.stage === 'checking'
   return {
     html: [
       '<b>Claude account</b>',
-      `Claude Code on this ${esc(word)}: ${who}.`,
-      '<i>One account at a time. Switch account signs in to another one (it replaces this one once you’re signed in); your chats stay on this computer either way.</i>',
+      `Claude Code on this ${esc(word)}: ${who}.${a.loggedIn && a.endsAt ? ` This sign-in ends ${esc(formatClock(a.endsAt, now))}.` : ''}`,
+      a.loggedIn ? '<i>One account at a time. Switch account signs in to another one (it replaces this one once you’re signed in); your chats stay on this computer either way.</i>' : '<i>Nothing can run until someone signs in.</i>',
       busy ? `\n${switchText(state)}` : '',
     ]
       .filter(Boolean)
       .join('\n'),
-    keyboard: busy ? [[btn('Stop switching', 'g:acct:x')], [btn('Back', 'g:set')]] : [[btn('Switch account', 'g:acct:s'), btn('Sign out', 'g:acct:o')], [btn('Back', 'g:set')]],
+    keyboard: busy ? [[btn('Stop', 'g:acct:x')], [btn('Back', 'g:set')]] : [a.loggedIn ? [btn('Switch account', 'g:acct:s'), btn('Sign out', 'g:acct:o')] : [btn('Sign in', 'g:acct:s')], [btn('Back', 'g:set')]],
   }
 }
 
@@ -1689,15 +1704,15 @@ export function accountView(a: AuthStatus, state: SwitchState, word: string): Vi
 export function switchText(s: SwitchState): string {
   switch (s.stage) {
     case 'waiting':
-      return `Switching once #${s.job} is done. The queue is paused meanwhile.`
+      return `Signing in once #${s.job} is done. The queue is paused meanwhile.`
     case 'starting':
       return 'Getting the sign-in link from Claude Code…'
     case 'link':
-      return 'Open the sign-in page and sign in with the account you want. The page then shows a <b>code</b>: copy it and send it here.'
+      return `${s.reason ? `<b>${esc(s.reason)}</b>\n` : ''}Open the sign-in page and sign in with the account you want. The page then shows a <b>code</b>: copy it and send it here.`
     case 'checking':
       return 'Signing in with that code…'
     case 'done':
-      return `<b>Switched.</b> Claude Code now uses ${esc(s.account.email ?? 'the new account')}${s.account.plan ? ` (${esc(s.account.plan)})` : ''}. Its usage limits start fresh, and the queue goes on.`
+      return `<b>Signed in.</b> Claude Code now uses ${esc(s.account.email ?? 'the new account')}${s.account.plan ? ` (${esc(s.account.plan)})` : ''}. Its usage limits start fresh, and the queue goes on.`
     case 'failed':
       return esc(s.reason)
     case 'idle':
@@ -1707,7 +1722,7 @@ export function switchText(s: SwitchState): string {
 
 /** A message for each step of a switch, with the link as a button when there is one. */
 export function switchView(s: SwitchState): View {
-  if (s.stage === 'link') return { html: switchText(s), keyboard: [[{ text: 'Open the sign-in page', url: s.url }], [btn('Stop switching', 'g:acct:x')]] }
+  if (s.stage === 'link') return { html: switchText(s), keyboard: [[{ text: 'Open the sign-in page', url: s.url }], [btn('Stop', 'g:acct:x')]] }
   return { html: switchText(s), silent: s.stage === 'starting' || s.stage === 'checking' }
 }
 

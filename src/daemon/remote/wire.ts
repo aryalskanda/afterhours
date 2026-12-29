@@ -53,6 +53,7 @@ export function jobInfo(job: Job, o: { brief?: boolean; waits?: Map<number, Wait
     stackedOn: job.stackedOn,
     workModel: job.workModel,
     workEffort: job.workEffort,
+    name: job.name,
   }
 }
 
@@ -152,6 +153,8 @@ export function wireNotice(n: Notice, o: { screens?: boolean } = {}): WireNotice
       return { type: n.type, from: n.from, to: n.to, notes: n.notes, error: n.error }
     case 'limit_reset':
     case 'reset_offer':
+    case 'signed_out':
+    case 'sign_in_ending':
       return { ...n }
     case 'chain': {
       // Every event is kept for apps that were away: what to build is in the live state, not in each one.

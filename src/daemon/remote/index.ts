@@ -46,7 +46,7 @@ export interface RemoteDeps {
   saveConfig: (config: Config) => void
   home?: () => string | undefined
   /** Runs a text command; `here`: typed on the page on this computer, not in an app. */
-  command: (text: string, guard: (spec: JobSpec) => string | null, here?: boolean) => Promise<string | null>
+  command: (text: string, guard: (spec: JobSpec) => string | null, sees: (folder: string) => boolean, here?: boolean) => Promise<string | null>
   version: string
   log: (line: string) => void
   now: () => number
@@ -85,6 +85,7 @@ export interface RemoteDeps {
   digest?: RouterDeps['digest']
   playbooks?: RouterDeps['playbooks']
   chains?: RouterDeps['chains']
+  signIn?: RouterDeps['signIn']
 }
 
 const RELAY_MOVE_MS = 3000
@@ -136,13 +137,14 @@ export class Remote {
   constructor(private readonly d: RemoteDeps) {
     this.db = new RemoteDb(d.store.db)
     this.pusher = new PushSender({ ...d.push, gone: token => this.db.dropPushToken(token), log: d.log, now: d.now })
-    this.feed = new Feed({ db: this.db, store: d.store, runner: d.runner, broadcast: m => this.broadcast(m), resolvedBy: this.resolvedBy, now: d.now, config: d.config, chains: d.chains })
+    this.feed = new Feed({ db: this.db, store: d.store, runner: d.runner, broadcast: m => this.broadcast(m), resolvedBy: this.resolvedBy, now: d.now, config: d.config, chains: d.chains, signIn: d.signIn })
     const deps: RouterDeps = {
       mac: d.mac ?? null,
       account: d.account,
       digest: d.digest,
       playbooks: d.playbooks,
       chains: d.chains,
+      signIn: d.signIn,
       runner: d.runner,
       store: d.store,
       chats: d.chats,
@@ -176,7 +178,7 @@ export class Remote {
       log: d.log,
     }
     this.router = new Router(deps)
-    this.hereRouter = new Router({ ...deps, here: true, command: (text, guard) => d.command(text, guard, true) })
+    this.hereRouter = new Router({ ...deps, here: true, command: (text, guard, sees) => d.command(text, guard, sees, true) })
   }
 
   // --- the page on this computer --------------------------------------------------------------

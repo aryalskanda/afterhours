@@ -130,7 +130,7 @@ function newDraft(defaults, folder = null) {
   return {
     prompt: '', files: [], folder, how: howOf(d), perm: permissionOf(d),
     model: d.model, effort: d.effort, workModel: d.workModel ?? '', workEffort: d.workEffort ?? '',
-    chat: '', takeover: false, isolate: d.isolate,
+    chat: '', name: '', takeover: false, isolate: d.isolate,
     start: 'now', at: '', daily: '09:00', after: 0, limit: 0,
   }
 }
@@ -140,7 +140,7 @@ function draftOf(job, now) {
   const start = typeof job.repeatDaily === 'number' ? 'daily' : job.afterJob ? 'after' : job.notBefore && job.notBefore > now ? 'at' : 'now'
   return {
     ...newDraft(job, job.folder),
-    prompt: job.prompt, chat: job.session ?? '', start,
+    prompt: job.prompt, chat: job.session ?? '', name: job.name ?? '', start,
     at: start === 'at' ? localTime(job.notBefore) : '',
     daily: start === 'daily' ? timeOfDay(job.repeatDaily) : '09:00',
     after: job.afterJob ?? 0, limit: job.maxMinutes ?? 0,
@@ -198,6 +198,7 @@ function optionsOf(draft, now, changing = false) {
   else if (draft.start === 'after') o.afterJob = draft.after
   else if (draft.start === 'daily') o.repeatDaily = Number(draft.daily.slice(0, 2)) * 60 + Number(draft.daily.slice(3))
   if (!draft.chat && draft.how !== 'ask') o.isolate = draft.isolate
+  if (!draft.chat && (draft.name.trim() || changing)) o.name = draft.name.trim()
   if (changing) return { ...o, schedule: true }
   if (draft.start === 'next') o.front = true
   if (draft.files.length > 0) o.attachments = draft.files.map(f => f.path)
@@ -228,6 +229,17 @@ function defaultsOf(draft) {
 
 // --- what runs, and what waits for you --------------------------------------------------------------
 
+/** It paused because Claude is signed out here: signing in is all that helps, and then it goes on by itself. */
+function waitsForSignIn(job) {
+  return job.status === 'held' && /^Claude (is signed out on this machine$|stopped with "authentication_failed")/.test(job.holdReason ?? '')
+}
+
+/** The conversations a task in a folder can go on with, as [id, words]: the last one first, which says it is. */
+function chatChoices(list, last, now) {
+  const words = c => `${c.title.slice(0, 60)} · ${duration(now - c.updatedAt)} ago`
+  return [...(last ? [[last.session, `Last: ${words(last)}`]] : []), ...list.filter(c => c.session !== last?.session).map(c => [c.session, words(c)])]
+}
+
 function running(snapshot) {
   return snapshot.running ?? (snapshot.active ? [snapshot.active] : [])
 }
@@ -251,6 +263,7 @@ function runningActions(job, asked = false) {
   const kill = { do: 'kill', label: 'Kill', sure: 'Kill it?' }
   if (asked) return [kill]
   if (job.status === 'held' && job.holdReason === 'conflict') return [{ do: 'takeover', label: 'Take over' }, { do: 'fork', label: 'Use a copy' }, kill]
+  if (waitsForSignIn(job)) return [{ do: 'signin', label: 'Sign in' }, kill]
   if (job.status === 'held') return [{ do: 'go', label: 'Continue' }, kill]
   if (job.stalled) return [{ do: 'retry', label: 'Retry' }, kill]
   if (job.phase === 'limited') return [{ do: 'continue', label: 'Continue now' }, kill]

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import type { Effort, ExecMode, JobSpec } from '../shared/types'
+import { inChain, type Effort, type ExecMode, type Job, type JobSpec } from '../shared/types'
 import { findConversation, listConversations, listRecentConversations, renameConversation, whereLabel, type Conversation, type LiveSession } from './sessions'
 import type { Store } from './store'
 
@@ -31,9 +31,19 @@ export interface ChatSource {
   /** Your recent chats across every project, a page at a time. */
   recent(page: number, perPage: number): { chats: Chat[]; more: boolean }
   get(sessionId: string): Chat | null
-  /** Names it (Claude Code's custom title); false if it's gone. */
+  /** Names it (Claude Code's custom title), open or not; false if it's gone. */
   rename(sessionId: string, title: string): boolean
+  /**
+   * The chat a task queued now in a folder goes on with, unless it's told otherwise. `job`: a task
+   * still waiting there starts a new one first, so it's that one's. Both null: it starts a new one.
+   */
+  next(folder: string): { chat: Chat | null; job: Job | null }
+  /** Call every half minute: names given to chats while they were open are written once more when they close. */
+  settleNames(): void
 }
+
+/** Names given to chats while they were open: Claude Code writes the one it knows again as it goes. */
+const NAMES = 'chat.names'
 
 /** A window can say "busy" long after Claude finished (a stuck VS Code): a turn that ended, and quiet since, isn't work. */
 const SETTLED_MS = 30_000
@@ -45,9 +55,14 @@ function settled(c: Conversation, now = Date.now()): boolean {
 export function chatSource(o: { store: Store; liveSessions: () => LiveSession[]; claudeDir?: string }): ChatSource {
   /** The conversations the queue is running right now (one for each task running). */
   const sessionsRunning = () => new Set(o.store.running().flatMap(j => (j.sessionId ? [j.sessionId] : [])))
+  const names = () => o.store.kvGet<Record<string, string>>(NAMES) ?? {}
+  const get = (sessionId: string): Chat | null => {
+    const c = findConversation(sessionId, o.claudeDir)
+    return c ? withState(c, o.liveSessions(), sessionsRunning()) : null
+  }
   const withState = (c: Conversation, live: LiveSession[], running: Set<string>): Chat => {
     const holder = running.has(c.sessionId) ? undefined : live.find(s => s.sessionId === c.sessionId)
-    return { ...c, where: holder ? whereLabel(holder) : null, busy: holder?.status === 'busy' && !settled(c), running: running.has(c.sessionId) }
+    return { ...c, title: names()[c.sessionId] ?? c.title, where: holder ? whereLabel(holder) : null, busy: holder?.status === 'busy' && !settled(c), running: running.has(c.sessionId) }
   }
   return {
     list(folder, limit) {
@@ -62,12 +77,37 @@ export function chatSource(o: { store: Store; liveSessions: () => LiveSession[];
       const running = sessionsRunning()
       return { chats: chats.map(c => withState(c, live, running)), more }
     },
-    get(sessionId) {
-      const c = findConversation(sessionId, o.claudeDir)
-      return c ? withState(c, o.liveSessions(), sessionsRunning()) : null
-    },
+    get,
     rename(sessionId, title) {
-      return renameConversation(sessionId, title, o.claudeDir)
+      if (!renameConversation(sessionId, title, o.claudeDir)) return false
+      const { [sessionId]: _, ...others } = names()
+      const open = sessionsRunning().has(sessionId) || o.liveSessions().some(s => s.sessionId === sessionId)
+      o.store.kvSet(NAMES, open ? { ...others, [sessionId]: title } : others)
+      return true
+    },
+    next(folder) {
+      const thread = o.store.getThread(folder)
+      let chat = thread && (!thread.workDir || existsSync(thread.workDir)) ? get(thread.sessionId) : null
+      let job: Job | null = null
+      // What waits in the folder runs first, and leaves its own chat as the last one.
+      for (const j of o.store.queued()) {
+        if (j.projectDir !== folder || inChain(j)) continue
+        if (j.sessionId) [chat, job] = [get(j.sessionId), null]
+        else if (j.sessionPolicy === 'new' || (!chat && !job)) [chat, job] = [null, j]
+      }
+      return { chat, job }
+    },
+    settleNames() {
+      const kept = names()
+      const ids = Object.keys(kept)
+      if (ids.length === 0) return
+      const open = new Set([...sessionsRunning(), ...o.liveSessions().map(s => s.sessionId)])
+      const closed = ids.filter(id => !open.has(id))
+      for (const id of closed) {
+        const c = findConversation(id, o.claudeDir)
+        if (c && c.title !== kept[id]) renameConversation(id, kept[id]!, o.claudeDir)
+      }
+      if (closed.length > 0) o.store.kvSet(NAMES, Object.fromEntries(Object.entries(kept).filter(([id]) => open.has(id))))
     },
   }
 }

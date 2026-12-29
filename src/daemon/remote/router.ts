@@ -11,6 +11,7 @@ import type {
   Digest,
   AccountInfo,
   AuditEntryInfo,
+  ChatList,
   ClaudeInfo,
   HealthInfo,
   QueueOptions,
@@ -30,6 +31,7 @@ import type {
   RequestType,
   Result,
   Role,
+  SignInInfo,
   Snapshot,
   TranscriptPage,
   UpdateInfo,
@@ -60,7 +62,7 @@ import { transcriptPage } from '../transcript'
 import type { Updates } from '../updates'
 import type { Usage } from '../usage'
 import { setupLine } from '../../telegram/ui'
-import type { AuthStatus, SwitchState } from '../account'
+import { SIGNED_OUT, type AuthStatus, type SwitchState } from '../account'
 import type { DeviceRow, RemoteDb } from './db'
 import type { Feed } from './feed'
 import { approvalInfo, chainInfo, chatInfo, jobInfo, limitsInfo } from './wire'
@@ -111,6 +113,10 @@ export const FEATURES = [
   'update',
   // A chain reaction takes notes, files and longer words, and can leave some of the weekly limit.
   'chains.steer',
+  // Whether Claude is signed in comes with the state, and a sign-in is never held up by a paused task.
+  'account.state',
+  // A task can name the chat it starts, and `chats` says which one a folder goes on with.
+  'chat.name',
 ]
 
 type Outcome = Omit<Result, 'type' | 'id'>
@@ -230,7 +236,7 @@ export interface RouterDeps {
   /** Saves the settings (the project folders an owner changes from an app). */
   saveConfig: (config: Config) => void
   /** Runs a text command; `guard` checks any job it would queue. */
-  command: (text: string, guard: (spec: JobSpec) => string | null) => Promise<string | null>
+  command: (text: string, guard: (spec: JobSpec) => string | null, sees: (folder: string) => boolean) => Promise<string | null>
   db: RemoteDb
   feed: Feed
   machine: () => MachineInfo
@@ -274,12 +280,14 @@ export interface RouterDeps {
   }
   account?: {
     current(): SwitchState
-    status(): Promise<AuthStatus>
+    status(): Promise<AuthStatus | null>
     start(): Promise<SwitchState>
     code(code: string): Promise<SwitchState>
     cancel(): Promise<SwitchState>
     signOut(): Promise<boolean>
   }
+  /** Whether Claude is signed in here. */
+  signIn?: () => SignInInfo
   now: () => number
   log: (line: string) => void
   /** This one answers the page on this computer (`cq web`), not the apps: see `roots`. */
@@ -506,6 +514,7 @@ export class Router {
       digestAt: config.digest.at,
       ...(config.telegram.enabled ? { notify: config.notify } : {}),
       ...(this.d.chains ? { chains: this.d.chains.running().map(chainInfo), chainSettings: config.chain } : {}),
+      ...(this.d.signIn ? { signIn: this.d.signIn() } : {}),
       features: this.d.mac ? [...FEATURES, 'mac'] : FEATURES,
       ...(config.remote.relay ? { relay: config.remote.relay } : {}),
     }
@@ -671,11 +680,20 @@ export class Router {
             found.push(...batch.chats.filter(c => c.cwd !== null && isAllowed(c.cwd, roots) && matches(c)))
             if (!batch.more) break
           }
-          return { ok: true, data: { chats: found.slice(0, limit).map(chatInfo), more: false } }
+          return { ok: true, data: { chats: found.slice(0, limit).map(chatInfo), more: false } satisfies ChatList }
         }
         const list = r.folder ? { chats: this.d.chats.list(resolve(expandHome(r.folder)), limit), more: false } : this.d.chats.recent(r.page ?? 0, limit)
         const visible = list.chats.filter(c => c.cwd !== null && isAllowed(c.cwd, roots))
-        return { ok: true, data: { chats: visible.map(chatInfo), more: list.more } }
+        const next = r.folder ? this.d.chats.next(resolve(expandHome(r.folder))) : null
+        const last = next?.chat?.cwd && isAllowed(next.chat.cwd, roots) ? next.chat : null
+        return {
+          ok: true,
+          data: {
+            chats: visible.map(chatInfo),
+            more: list.more,
+            ...(next ? { last: last && chatInfo(last), lastJob: next.job && { id: next.job.id, name: next.job.name } } : {}),
+          } satisfies ChatList,
+        }
       }
       case 'chat.write':
         return this.writeToChat(r.session, r.text, name, config, session.role)
@@ -784,15 +802,22 @@ export class Router {
           await acct.code(r.code)
         } else if (action === 'cancel') await acct.cancel()
         else if (action === 'signout' && !(await acct.signOut())) return { ok: false, code: 'failed', error: 'Claude Code didn’t sign out.' }
-        const a = await acct.status()
+        const a = (await acct.status()) ?? SIGNED_OUT
         const s = acct.current()
         return {
           ok: true,
           data: {
-            loggedIn: a.loggedIn,
+            // A login that was turned down isn't one, whatever Claude Code says of itself.
+            loggedIn: a.loggedIn && this.d.signIn?.().signedIn !== false,
             email: a.email,
             plan: a.plan,
-            switch: { stage: s.stage, ...(s.stage === 'waiting' ? { job: s.job } : {}), ...(s.stage === 'link' ? { url: s.url } : {}), ...(s.stage === 'failed' ? { reason: s.reason } : {}) },
+            endsAt: a.endsAt,
+            switch: {
+              stage: s.stage,
+              ...(s.stage === 'waiting' ? { job: s.job } : {}),
+              ...(s.stage === 'link' ? { url: s.url } : {}),
+              ...((s.stage === 'failed' || s.stage === 'link') && s.reason ? { reason: s.reason } : {}),
+            },
           } satisfies AccountInfo,
         }
       }
@@ -824,7 +849,7 @@ export class Router {
         if ((word === 'default' || word === 'defaults') && /\b(yolo|bypass)\b/i.test(r.text) && !policy.allowBypass) {
           return { ok: false, code: 'policy', error: "This machine doesn't let apps make skipping permission prompts the default (cq remote bypass on)." }
         }
-        const text = await this.d.command(r.text, spec => this.guard(spec, session.role))
+        const text = await this.d.command(r.text, spec => this.guard(spec, session.role), folder => isAllowed(folder, roots))
         return text === null ? { ok: false, code: 'invalid', error: `Unknown command "${word}". Try help.` } : { ok: true, text }
       }
       case 'mac': {
@@ -1005,6 +1030,7 @@ export class Router {
       patch.workEffort = (o.plan ?? job.plan) && work && work !== effort ? work : null
     }
     if (o.isolate !== undefined && !job.sessionId) patch.isolate = o.isolate
+    if (o.name !== undefined && !job.sessionId) patch.name = o.name || null
     const when = o.schedule === true || o.notBefore !== undefined || o.atReset !== undefined || o.afterJob !== undefined || o.repeatDaily !== undefined || o.maxMinutes !== undefined
     if (when) {
       const s = this.schedule(o, job)
@@ -1344,6 +1370,7 @@ export class Router {
       ...when,
       attachments: attachments.length ? attachments : null,
       group: o.group ?? null,
+      name: o.name || null,
     }
     const refusal = this.guard(spec, role)
     if (refusal) return { ok: false, code: 'policy', error: refusal }
