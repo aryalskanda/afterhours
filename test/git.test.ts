@@ -1,9 +1,12 @@
-import { describe, expect, spyOn, test } from 'bun:test'
+import { describe, expect, spyOn, test, setDefaultTimeout } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { searchFiles } from '../src/daemon/files'
 import { git, parseDiffLists } from '../src/daemon/system'
+
+// Every step starts git, and on Windows' runners that alone can take most of the usual 5 seconds.
+setDefaultTimeout(20_000)
 
 function sh(cwd: string, ...args: string[]): string {
   const r = Bun.spawnSync(['git', '-C', cwd, ...args], { stdout: 'pipe', stderr: 'pipe' })

@@ -1,6 +1,6 @@
 // Chain reactions end to end on real git repos: the real queue and the real git, with a pretend
 // terminal and Claude's hooks played by the test.
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test, setDefaultTimeout } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,9 @@ import { git } from '../src/daemon/system'
 import { DEFAULT_CONFIG, type Config } from '../src/shared/config'
 import type { Job } from '../src/shared/types'
 import { FakeTmux } from './fakes'
+
+// Every step starts git, and on Windows' runners that alone can take most of the usual 5 seconds.
+setDefaultTimeout(20_000)
 
 const made: string[] = []
 afterAll(() => made.forEach(d => rmSync(d, { recursive: true, force: true })))
