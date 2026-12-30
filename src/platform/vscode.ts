@@ -102,7 +102,7 @@ function vsCode(): string[] | null {
     const inApp = ['/Applications', join(homedir(), 'Applications')].map(d => join(d, 'Visual Studio Code.app/Contents/Resources/app/bin/code')).find(p => existsSync(p))
     return inApp ? [inApp] : ['open', '-a', 'Visual Studio Code']
   }
-  const code = Bun.which('code') ?? (isWindows ? null : linuxCode())
+  const code = (isWindows ? null : linuxCode()) ?? Bun.which('code')
   if (!code) return null
   // On Windows `code` is a batch file, which reads some characters of a path as its own.
   const exe = isWindows ? join(dirname(code), '..', 'Code.exe') : code
@@ -115,7 +115,7 @@ function vsCode(): string[] | null {
  */
 export function linuxCode(there: (path: string) => boolean = existsSync, home = homedir()): string | null {
   const flatpak = 'flatpak/exports/bin/com.visualstudio.code'
-  return ['/snap/bin/code', '/usr/bin/code', '/usr/share/code/bin/code', join('/var/lib', flatpak), join(home, '.local/share', flatpak)].find(there) ?? null
+  return ['/snap/bin/code', '/usr/bin/code', '/usr/share/code/bin/code', `/var/lib/${flatpak}`, `${home}/.local/share/${flatpak}`].find(there) ?? null
 }
 
 /**
@@ -144,7 +144,8 @@ const desktop: Desktop = {
     const proc = Bun.spawn([...opener, folder], { env: process.env, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' })
     // It answers once VS Code has taken it over; where it stays with the window instead, that's enough.
     const code = await Promise.race([proc.exited, Bun.sleep(10_000).then(() => 0)])
-    return code === 0 ? 'opened' : 'failed'
+    // `open -a` is for a Mac where the app isn't in its usual place: it fails when there is none.
+    return code === 0 ? 'opened' : opener[0] === 'open' ? 'missing' : 'failed'
   },
   openLink: (url, quiet) => {
     const opener = linkOpener(url, quiet)

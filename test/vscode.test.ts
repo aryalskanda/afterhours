@@ -107,13 +107,27 @@ describe('on Linux', () => {
     const env: Record<string, string | undefined> = { HOME: '/home/ana', SYSTEMD_EXEC_PID: String(process.pid), DISPLAY: ':0', XAUTHORITY: '/run/old' }
     borrowDisplay(env, () => 'DISPLAY=:1\nWAYLAND_DISPLAY=wayland-0\nXAUTHORITY=/run/new\n', true)
     expect(env).toMatchObject({ HOME: '/home/ana', DISPLAY: ':1', WAYLAND_DISPLAY: 'wayland-0', XAUTHORITY: '/run/new' })
-    // Logged out.
-    borrowDisplay(env, () => 'HOME=/home/ana\n', true)
+    // Logged out, and the screen it started with is gone too.
+    borrowDisplay(env, () => 'HOME=/home/ana\n', true, () => false)
     expect(env.DISPLAY ?? env.WAYLAND_DISPLAY ?? env.XAUTHORITY).toBeUndefined()
     // systemd doesn't answer: what it knew stays.
     const kept = { SYSTEMD_EXEC_PID: String(process.pid), DISPLAY: ':0' }
     borrowDisplay(kept, () => null, true)
     expect(kept.DISPLAY).toBe(':0')
+  })
+
+  test('a screen you gave the service yourself is used where the desktop tells systemd nothing', () => {
+    const env: Record<string, string | undefined> = { SYSTEMD_EXEC_PID: String(process.pid), DISPLAY: ':0', XAUTHORITY: '/home/ana/.Xauthority' }
+    const x0 = (path: string) => path === '/tmp/.X11-unix/X0'
+    for (let i = 0; i < 2; i++) {
+      borrowDisplay(env, () => 'HOME=/home/ana\n', true, x0)
+      expect(env).toMatchObject({ DISPLAY: ':0', XAUTHORITY: '/home/ana/.Xauthority' })
+    }
+    const wayland: Record<string, string | undefined> = { SYSTEMD_EXEC_PID: String(process.pid), WAYLAND_DISPLAY: 'wayland-1', XDG_RUNTIME_DIR: '/run/user/1000' }
+    borrowDisplay(wayland, () => '', true, path => path === '/run/user/1000/wayland-1')
+    expect(wayland.WAYLAND_DISPLAY).toBe('wayland-1')
+    borrowDisplay(wayland, () => '', true, () => false)
+    expect(wayland.WAYLAND_DISPLAY).toBeUndefined()
   })
 
   test('started in a terminal, it keeps that one’s screen; without one, it asks each time', () => {

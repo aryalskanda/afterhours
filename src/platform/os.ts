@@ -2,6 +2,7 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { release } from 'node:os'
+import { posix } from 'node:path'
 
 export const isMac = process.platform === 'darwin'
 export const isLinux = process.platform === 'linux'
@@ -38,8 +39,17 @@ export function hasDisplay(): boolean {
 }
 
 const DISPLAY_KEYS = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE']
-/** The environments that had no desktop of their own. */
-const borrowers = new WeakSet<object>()
+/** The environments that take systemd's desktop, each with the one it started with. */
+const borrowers = new WeakMap<object, Record<string, string>>()
+
+const onScreen = (env: Record<string, string | undefined>) => Boolean(env.DISPLAY || env.WAYLAND_DISPLAY)
+
+/** Whether the screen in `env` is still there, by its socket. One on another computer (ssh -X) can't be seen from here. */
+function screenThere(env: Record<string, string | undefined>, there: (path: string) => boolean): boolean {
+  const x = /^(?:unix)?:(\d+)/.exec(env.DISPLAY ?? '')
+  if (x ? there(`/tmp/.X11-unix/X${x[1]}`) : env.DISPLAY) return true
+  return Boolean(env.WAYLAND_DISPLAY) && there(posix.resolve(env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.()}`, env.WAYLAND_DISPLAY!))
+}
 
 /** What `systemctl --user show-environment` says of the desktop. A value it had to quote ($'…') isn't one of ours. */
 export function displayIn(environment: string): Record<string, string> {
@@ -60,18 +70,21 @@ function askSystemd(): string | null {
 /**
  * Linux: the desktop of whoever is logged in now. A service that started at boot, before anyone logged
  * in, doesn't know it, and one that started later knows the one from then: each login can have another
- * screen, and has another key to it. The desktop tells systemd, so it's asked each time.
+ * screen, and has another key to it. The desktop tells systemd, so it's asked each time. Where it
+ * doesn't (startx, some window managers), a screen you gave the service yourself is used while it's there.
  */
-export function borrowDisplay(env: Record<string, string | undefined> = process.env, ask = askSystemd, linux = isLinux && !isWsl()): void {
+export function borrowDisplay(env: Record<string, string | undefined> = process.env, ask = askSystemd, linux = isLinux && !isWsl(), there: (path: string) => boolean = existsSync): void {
   if (!linux) return
   // systemd says so to the program it started itself, and to nothing that one starts.
   const service = env.SYSTEMD_EXEC_PID === String(process.pid)
-  if (!service && !borrowers.has(env) && (env.DISPLAY || env.WAYLAND_DISPLAY)) return
+  if (!service && !borrowers.has(env) && onScreen(env)) return
   const said = ask()
   if (said === null) return
-  borrowers.add(env)
+  const own = borrowers.get(env) ?? Object.fromEntries(DISPLAY_KEYS.flatMap(key => (env[key] ? [[key, env[key]]] : [])))
+  borrowers.set(env, own)
   for (const key of DISPLAY_KEYS) delete env[key]
-  Object.assign(env, displayIn(said))
+  const now = displayIn(said)
+  Object.assign(env, onScreen(now) || !screenThere({ ...own, XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR }, there) ? now : own)
 }
 
 /** "macOS 26.1", "Windows 11 (build 26100)", "Ubuntu 24.04.1 LTS (WSL)", "Debian GNU/Linux 12 (bookworm)". */
