@@ -428,11 +428,13 @@ export async function update(): Promise<void> {
     console.log(`Updated to ${release.tag}. ${byHand ? `Start ${BRAND.name} again to use it.` : `${BRAND.name} restarts itself with it in a moment.`}`)
   } catch (err) {
     console.log(`Not updated, you still have ${VERSION}: ${err instanceof Error ? err.message : err}`)
+    console.log(`If that goes on, this updates it too, and keeps your queue and settings:\n  ${installerLine()}`)
     process.exitCode = 1
   }
 }
 
 /** What you paste to install it again: it gets whatever is missing, and leaves your queue and settings as they are. */
-export function installerLine(windows = isWindows): string {
-  return windows ? `irm ${LATEST}/install.ps1 | iex` : `curl -fsSL ${LATEST}/install.sh | sh`
+export function installerLine(windows = isWindows, home = customHome): string {
+  if (windows) return `${home ? `$env:CQ_HOME = ${shellQuote(home, true)}; ` : ''}irm ${LATEST}/install.ps1 | iex`
+  return `curl -fsSL ${LATEST}/install.sh | ${home ? `CQ_HOME=${shellQuote(home, false)} ` : ''}sh`
 }

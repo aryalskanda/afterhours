@@ -6,7 +6,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { ensureDevTools, ensureTmux, hasDevTools, updateByHand } from '../src/cli/install'
+import { ensureDevTools, ensureTmux, hasDevTools, installerLine, updateByHand } from '../src/cli/install'
 import { releaseAsset } from '../src/daemon/release'
 import { readAdded } from '../src/shared/added'
 import { release } from './fakes'
@@ -600,4 +600,13 @@ describe('updating itself', () => {
     // Installed inside a container, it's updated like anywhere else that nothing starts it.
     expect(updateByHand({ kind: 'release' }, at(true, false, true))?.run).toMatch(/ update$/)
   })
+})
+
+test('the command that installs it again goes to the state folder in use', () => {
+  const at = 'https://github.com/aryalskanda/afterhours/releases/latest/download'
+  expect(installerLine(false, null)).toBe(`curl -fsSL ${at}/install.sh | sh`)
+  // Before sh, not curl: that's what reads it.
+  expect(installerLine(false, '/data/my ah')).toBe(`curl -fsSL ${at}/install.sh | CQ_HOME='/data/my ah' sh`)
+  expect(installerLine(true, null)).toBe(`irm ${at}/install.ps1 | iex`)
+  expect(installerLine(true, 'D:\\ah')).toStartWith('$env:CQ_HOME = ')
 })

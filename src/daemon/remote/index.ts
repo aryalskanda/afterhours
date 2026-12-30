@@ -27,6 +27,7 @@ import { startRelay, type Relay } from '../../../relay/src/server'
 import { isOwnRelay, machineName, paths, writeFileAtomic, type Config } from '../../shared/config'
 import type { JobSpec } from '../../shared/types'
 import type { ChatSource } from '../chats'
+import type { Opened } from '../../platform/vscode'
 import type { FolderMap } from '../folders'
 import type { Notice } from '../notify'
 import type { Runner, ToolActivity } from '../runner'
@@ -53,7 +54,7 @@ export interface RemoteDeps {
   /** Reading tasks' changes: git trees, diffs and files. */
   git: RouterDeps['git']
   /** Opens a conversation in VS Code on this machine's screen. */
-  openInVsCode?: (sessionId: string, folder: string) => boolean
+  openInVsCode?: (sessionId: string, folder: string) => Promise<Opened>
   uploadsDir: string
   claudeDir: string
   claudeJson: string

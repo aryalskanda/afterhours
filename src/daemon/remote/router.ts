@@ -6,6 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync, renameSync, statSy
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { permissionRisk } from '@afterhours/protocol'
+import type { Opened } from '../../platform/vscode'
 import { within } from '../../shared/paths'
 import type {
   Digest,
@@ -251,8 +252,8 @@ export interface RouterDeps {
   /** Filled in when an app answers an approval, so other apps hear who did. */
   resolvedBy: Map<string, string>
   git: Pick<typeof gitModule, 'snapshot' | 'changes' | 'patch' | 'show' | 'treeOf' | 'top' | 'mergeBranch' | 'discardBranch' | 'pullRequest'>
-  /** Opens a conversation in VS Code on this machine's screen; false when it has none. */
-  openInVsCode?: (sessionId: string, folder: string) => boolean
+  /** Opens a conversation in VS Code on this machine's screen, or says why not. */
+  openInVsCode?: (sessionId: string, folder: string) => Promise<Opened>
   /** Where apps' attachments are kept. */
   uploadsDir: string
   /** Claude Code's folder (~/.claude): your own slash commands and skills. */
@@ -979,8 +980,17 @@ export class Router {
         const folder = findSessions(sessionId).find(s => s.sessionId === sessionId)?.cwd ?? job?.workDir ?? job?.projectDir ?? null
         if (!folder || !isAllowed(folder, roots)) return { ok: false, code: 'policy', error: 'That conversation is outside the folders this machine shares with apps.' }
         if (!isDir(folder)) return { ok: false, code: 'not-found', error: `Its folder, ${basename(folder)}, is gone (a task’s own copy goes once it’s merged). Continue the chat from here instead.` }
-        const opened = this.d.openInVsCode?.(sessionId, folder) ?? false
-        return opened ? { ok: true, text: `Opened in VS Code on ${this.d.machine().name}.` } : { ok: false, code: 'failed', error: `${this.d.machine().name} has no screen to open it on.` }
+        const { name } = this.d.machine()
+        switch (await this.d.openInVsCode?.(sessionId, folder)) {
+          case 'opened':
+            return { ok: true, text: `Opened in VS Code on ${name}.` }
+          case 'missing':
+            return { ok: false, code: 'failed', error: `VS Code isn’t on ${name}, or Afterhours can’t find it: its code command isn’t there.` }
+          case 'failed':
+            return { ok: false, code: 'failed', error: `VS Code didn’t start on ${name}. Try opening it there once.` }
+          default:
+            return { ok: false, code: 'failed', error: `Nobody is logged in at ${name}’s screen, so there’s nowhere to open it.` }
+        }
       }
     }
   }

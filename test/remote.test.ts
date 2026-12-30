@@ -77,7 +77,7 @@ const chats: ChatSource = {
   settleNames: () => {},
 }
 
-function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; account?: RouterDeps['account']; signIn?: RouterDeps['signIn']; digest?: RouterDeps['digest']; playbooks?: boolean; chains?: boolean; updates?: RouterDeps['updates']; usage?: RouterDeps['usage'] } = {}) {
+function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; account?: RouterDeps['account']; signIn?: RouterDeps['signIn']; digest?: RouterDeps['digest']; playbooks?: boolean; chains?: boolean; updates?: RouterDeps['updates']; usage?: RouterDeps['usage']; openInVsCode?: RouterDeps['openInVsCode'] } = {}) {
   const projects = join(dir, 'projects')
   const project = join(projects, 'shop')
   const outside = join(dir, 'elsewhere')
@@ -126,6 +126,7 @@ function machine(o: { remote?: Partial<Config['remote']>; mac?: FakePower; accou
     digest: o.digest,
     updates: o.updates,
     usage: o.usage,
+    openInVsCode: o.openInVsCode,
     playbooks: o.playbooks ? new Playbooks({ store, runner, now: Date.now, log: () => {}, isolate: () => false }) : undefined,
     mac,
     store,
@@ -1298,13 +1299,26 @@ describe('steering', () => {
     expect(two.jobs.map(j => m.store.getJob(j.id)!.branchNote)).toEqual([`Merged with #${two.jobs[1]!.id}`, expect.stringContaining('Merged')])
   })
 
+  test('opening a conversation on the computer: says what came of it', async () => {
+    let answer: 'opened' | 'missing' | 'failed' = 'opened'
+    const m = machine({ openInVsCode: async () => answer })
+    const { conn } = await pairedApp(m, { role: 'operator' })
+    const job = m.store.addJob({ ...base, projectDir: m.project, prompt: 'x' }, Date.now())
+    m.store.updateJob(job.id, { sessionId: '3f0c2a9e-0000-4000-8000-000000000008' })
+    expect(await conn.request({ type: 'open', job: job.id })).toMatchObject({ ok: true, text: 'Opened in VS Code on build-box.' })
+    answer = 'missing'
+    expect(await conn.request({ type: 'open', job: job.id })).toMatchObject({ ok: false, error: expect.stringContaining('VS Code isn’t on build-box') })
+    answer = 'failed'
+    expect(await conn.request({ type: 'open', job: job.id })).toMatchObject({ ok: false, error: expect.stringContaining('didn’t start on build-box') })
+  })
+
   test('opening a conversation on the computer needs a screen there', async () => {
     const m = machine()
     const { conn } = await pairedApp(m, { role: 'operator' })
     const job = m.store.addJob({ ...base, projectDir: m.project, prompt: 'x' }, Date.now())
     expect(await conn.request({ type: 'open', job: job.id })).toMatchObject({ ok: false, code: 'invalid' })
     m.store.updateJob(job.id, { sessionId: '3f0c2a9e-0000-4000-8000-000000000009' })
-    expect(await conn.request({ type: 'open', job: job.id })).toMatchObject({ ok: false, code: 'failed', error: 'build-box has no screen to open it on.' })
+    expect(await conn.request({ type: 'open', job: job.id })).toMatchObject({ ok: false, code: 'failed', error: 'Nobody is logged in at build-box’s screen, so there’s nowhere to open it.' })
     // A task's own copy goes once it's merged, and the conversation is only found from there.
     m.store.updateJob(job.id, { workDir: join(m.project, 'gone', 'copy-1') })
     const gone = await conn.request({ type: 'open', job: job.id })
