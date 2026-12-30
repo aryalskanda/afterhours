@@ -5,11 +5,16 @@ import { join } from 'node:path'
 import { formatNotice, Notifier } from '../src/daemon/notify'
 import { asText, fromGitHub, installRelease, releaseAsset, replaceBinary, whatsNew } from '../src/daemon/release'
 import { Store } from '../src/daemon/store'
-import { checkForUpdate, isNewer, latestRelease, pendingUpdate, updateNotice, Updates, type LatestRelease, type Outcome, type UpdateCheck, type UpdatesDeps } from '../src/daemon/updates'
+import { checkForUpdate, isNewer, latestRelease, pendingUpdate, releaseNotes, updateNotice, Updates, type LatestRelease, type Outcome, type UpdateCheck, type UpdatesDeps } from '../src/daemon/updates'
 import { updateView } from '../src/telegram/ui'
 import { release as localRelease } from './fakes'
 
-const release = (tag: string): typeof fetch => (async () => Response.json({ tag_name: tag, body: '* Faster', assets: [{ name: 'cq-linux-x64', browser_download_url: 'https://example.test/cq' }] })) as unknown as typeof fetch
+const REPO = 'https://github.com/aryalskanda/afterhours/releases'
+const sentTo = (location: string) => new Response(null, { status: 302, headers: { location } })
+/** GitHub with this as the newest release. Its API has turned this network away: finding a release mustn't need it. */
+const release = (tag: string): typeof fetch =>
+  (async (url: string) => (url === `${REPO}/latest` ? sentTo(`${REPO}/tag/${tag}`) : new Response('rate limit exceeded', { status: 403 }))) as unknown as typeof fetch
+const always = (answer: () => Response) => (async () => answer()) as unknown as typeof fetch
 
 function check(over: Partial<UpdateCheck> = {}) {
   const file = join(mkdtempSync(join(tmpdir(), 'cq-upd-')), 'update.json')
@@ -37,10 +42,29 @@ test('versions compare as numbers', () => {
   expect(isNewer('nightly', '0.6.0')).toBe(false)
 })
 
-test('the latest release comes from GitHub, and errors are errors', async () => {
-  expect(await latestRelease(release('v0.7.0'))).toMatchObject({ version: '0.7.0', tag: 'v0.7.0', notes: '* Faster' })
-  await expect(latestRelease((async () => new Response('no', { status: 403 })) as unknown as typeof fetch)).rejects.toThrow('403')
-  await expect(latestRelease(release('nightly'))).rejects.toThrow('without a version')
+test('the latest release is where GitHub’s page for it leads, and errors are errors', async () => {
+  expect(await latestRelease(release('v0.7.0'))).toEqual({ version: '0.7.0', tag: 'v0.7.0', files: `${REPO}/download/v0.7.0` })
+  await expect(latestRelease(always(() => new Response('no', { status: 503 })))).rejects.toThrow('GitHub answered 503')
+  await expect(latestRelease(always(() => new Response('no', { status: 403 })))).rejects.toThrow('turned this network away for now (403); try again in an hour')
+  await expect(latestRelease(release('nightly'))).rejects.toThrow('no release with a version')
+  // Nothing released yet: the list of releases.
+  await expect(latestRelease(always(() => sentTo(REPO)))).rejects.toThrow('no release with a version')
+})
+
+test('a renamed repository leads on; anywhere else than GitHub isn’t followed', async () => {
+  const moved = 'https://github.com/sam/later/releases'
+  const renamed = (async (url: string) => sentTo(url === `${REPO}/latest` ? `${moved}/latest` : `${moved}/tag/v0.7.0`)) as unknown as typeof fetch
+  expect(await latestRelease(renamed)).toMatchObject({ version: '0.7.0', files: `${moved}/download/v0.7.0` })
+  await expect(latestRelease(always(() => sentTo(`${REPO}/latest`)))).rejects.toThrow('the connection to GitHub failed')
+  await expect(latestRelease(always(() => sentTo('https://wifi.example/sign-in/releases/tag/v9.9.9')))).rejects.toThrow('the connection to GitHub failed')
+})
+
+test('what’s new comes from the API, which can turn it down', async () => {
+  const asked: string[] = []
+  const api = (async (url: string) => (asked.push(url), Response.json({ body: '* Faster' }))) as unknown as typeof fetch
+  expect(await releaseNotes('v0.7.0', api)).toBe('* Faster')
+  expect(asked).toEqual(['https://api.github.com/repos/aryalskanda/afterhours/releases/tags/v0.7.0'])
+  await expect(releaseNotes('v0.7.0', release('v0.7.0'))).rejects.toThrow('403')
 })
 
 test('a newer release is saved and announced once per version', async () => {
@@ -114,7 +138,7 @@ function computer(cq: string | null, o: { sum?: string } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'cq-swap-'))
   const binary = join(folder, 'cq')
   writeFileSync(binary, 'the old one')
-  const latest: LatestRelease = { version: '0.8.0', tag: 'v0.8.0', notes: '', assets: [name, 'SHA256SUMS'].map(n => ({ name: n, browser_download_url: `${from.url}/${n}` })) }
+  const latest: LatestRelease = { version: '0.8.0', tag: 'v0.8.0', files: from.url }
   return { from, folder, binary, latest, now: () => ({ is: readFileSync(binary, 'utf8'), files: readdirSync(folder) }) }
 }
 
@@ -152,13 +176,11 @@ describe.skipIf(process.platform === 'win32')('putting a release in', () => {
     }
   })
 
-  test('a release without a build for this computer, or without checksums, is not downloaded', async () => {
-    const c = computer(saying('0.8.0'))
+  test('a release without a build for this computer changes nothing', async () => {
+    const c = computer(null)
     try {
-      const only = (name: string) => ({ ...c.latest, assets: c.latest.assets.filter(a => a.name === name) })
-      await expect(installRelease(only('SHA256SUMS'), { binary: c.binary })).rejects.toThrow('has no build for')
-      await expect(installRelease(only(releaseAsset()), { binary: c.binary })).rejects.toThrow('has no SHA256SUMS')
-      expect(c.from.asked).toEqual([])
+      await expect(installRelease(c.latest, { binary: c.binary })).rejects.toThrow(`GitHub answered 404 for ${releaseAsset()}`)
+      expect(c.now()).toEqual({ is: 'the old one', files: ['cq'] })
     } finally {
       c.from.stop()
     }
@@ -261,7 +283,7 @@ function afterhours(o: Partial<UpdatesDeps> = {}) {
   const file = join(mkdtempSync(join(tmpdir(), 'cq-upd-')), 'update.json')
   writeFileSync(file, JSON.stringify({ latest: '0.8.0', checkedAt: 1 }))
   const t = { now: Date.UTC(2026, 9, 14, 9, 0), auto: false, busy: false, restarts: 0, installs: 0, told: [] as Outcome[], logs: [] as string[] }
-  const published: LatestRelease = { version: '0.8.0', tag: 'v0.8.0', notes: '* Faster', assets: [] }
+  const published: LatestRelease = { version: '0.8.0', tag: 'v0.8.0', files: `${REPO}/download/v0.8.0` }
   const version = (current: string) =>
     new Updates({
       current,
@@ -276,6 +298,7 @@ function afterhours(o: Partial<UpdatesDeps> = {}) {
       log: line => t.logs.push(line),
       file,
       latest: async () => published,
+      notes: async () => '* Faster',
       install: async (_, { still } = {}) => (t.installs++, still!()),
       later: run => run(),
       ...o,
@@ -307,6 +330,14 @@ describe('Update now', () => {
     expect(next.info()).toMatchObject({ version: '0.8.0', latest: null, stage: 'idle' })
   })
 
+  test('it goes in without its notes when GitHub keeps those back, with a link to them', async () => {
+    const a = afterhours({ notes: async () => { throw new Error('GitHub answered 403') } })
+    await a.updates.install()
+    await Bun.sleep(0)
+    a.version('0.8.0').started()
+    expect(a.t).toMatchObject({ installs: 1, restarts: 1, told: [{ to: '0.8.0', notes: `[Everything that's new](${REPO}/tag/v0.8.0)`, error: null }] })
+  })
+
   test('goes ahead while tasks run', async () => {
     const a = afterhours()
     a.t.busy = true
@@ -316,7 +347,7 @@ describe('Update now', () => {
   })
 
   test('nothing newer, or no answer from GitHub: says so, and changes nothing', async () => {
-    const same = afterhours({ latest: async () => ({ version: '0.7.0', tag: 'v0.7.0', notes: '', assets: [] }) })
+    const same = afterhours({ latest: async () => ({ version: '0.7.0', tag: 'v0.7.0', files: '' }) })
     expect(await same.updates.install()).toEqual({ ok: true, text: 'Already on the latest version (0.7.0).' })
     // A release that was taken back is no longer the one that's out.
     expect(same.updates.info()).toMatchObject({ latest: null, stage: 'idle' })

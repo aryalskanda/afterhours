@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { UpdateInfo } from '@afterhours/protocol'
 import { BRAND } from '../shared/brand'
 import { paths, writeFileAtomic } from '../shared/config'
-import { asText, fromGitHub, installRelease, whatsNew } from './release'
+import { asText, everythingNew, fromGitHub, gitHubSaid, installRelease, whatsNew } from './release'
 import type { Store } from './store'
 
 /** How often the daemon looks for a newer release. */
@@ -42,23 +42,52 @@ export interface LatestRelease {
   /** The version, without the leading v. */
   version: string
   tag: string
-  /** Its notes, as GitHub has them (Markdown). */
-  notes: string
-  assets: { name: string; browser_download_url: string }[]
+  /** Where its files are: `<files>/SHA256SUMS`. */
+  files: string
 }
 
 /** Someone who tapped Update now waits for this. */
 const LOOK_MS = 10_000
 
-/** The newest GitHub release. Throws when GitHub can't be reached or answers with an error. */
+/** A repository that was renamed sends you on once more. */
+const HOPS = 5
+
+/**
+ * The newest GitHub release: the one its "latest" page sends you to. GitHub's API would say it too, but it
+ * answers only 60 questions an hour from one internet address, and a whole office or campus can share one.
+ * Throws when GitHub can't be reached or answers with an error.
+ */
 export async function latestRelease(fetchImpl: typeof fetch = fetch): Promise<LatestRelease> {
-  const release = await fromGitHub(
-    `https://api.github.com/repos/${BRAND.repo}/releases/latest`,
-    bytes => JSON.parse(asText(bytes)) as { tag_name?: string; body?: string | null; assets?: LatestRelease['assets'] },
+  let url = `https://github.com/${BRAND.repo}/releases/latest`
+  for (let hop = 0; hop < HOPS; hop++) {
+    let res: Response
+    const signal = AbortSignal.timeout(LOOK_MS)
+    try {
+      res = await fetchImpl(url, { method: 'HEAD', redirect: 'manual', signal })
+    } catch {
+      throw new Error(signal.aborted ? 'GitHub stopped answering' : 'the connection to GitHub failed')
+    }
+    if (res.status >= 400) throw new Error(gitHubSaid(res.status))
+    const to = URL.parse(res.headers.get('location') ?? '', url)
+    // Not sent on, or not to GitHub: something else answered (a Wi-Fi's sign-in page, say).
+    if (to?.origin !== 'https://github.com') throw new Error('the connection to GitHub failed')
+    const m = /^(\/[^/]+\/[^/]+\/releases)(?:\/tag\/([^/]+))?/.exec(to.pathname)
+    const tag = m?.[2]
+    if (tag && parseVersion(tag)) return { version: tag.replace(/^v/, ''), tag, files: `${to.origin}${m[1]}/download/${tag}` }
+    // Without a release yet, "latest" leads to the list of them.
+    if (!to.pathname.endsWith('/releases/latest')) throw new Error('GitHub has no release with a version')
+    url = to.href
+  }
+  throw new Error('the connection to GitHub failed')
+}
+
+/** A release's notes, as GitHub has them (Markdown). Only its API has those, so this can be refused. */
+export function releaseNotes(tag: string, fetchImpl: typeof fetch = fetch): Promise<string> {
+  return fromGitHub(
+    `https://api.github.com/repos/${BRAND.repo}/releases/tags/${tag}`,
+    bytes => (JSON.parse(asText(bytes)) as { body?: string | null }).body ?? '',
     { silent: LOOK_MS, headers: { accept: 'application/vnd.github+json' }, fetch: fetchImpl },
   )
-  if (!release.tag_name || !parseVersion(release.tag_name)) throw new Error('GitHub sent a release without a version')
-  return { version: release.tag_name.replace(/^v/, ''), tag: release.tag_name, notes: release.body ?? '', assets: release.assets ?? [] }
 }
 
 interface Saved {
@@ -162,6 +191,7 @@ export interface UpdatesDeps {
   log(line: string): void
   file?: string
   latest?: () => Promise<LatestRelease>
+  notes?: (tag: string) => Promise<string>
   install?: typeof installRelease
   /** Runs something a moment later (tests run it at once). */
   later?: (run: () => void, ms: number) => void
@@ -245,8 +275,13 @@ export class Updates {
   }
 
   private async put(release: LatestRelease): Promise<void> {
-    const { current, busy, store, tell, restart, now, log, install = installRelease, later = setTimeout } = this.d
+    const { current, busy, store, tell, restart, now, log, notes = releaseNotes, install = installRelease, later = setTimeout } = this.d
     const to = release.version
+    // Not worth an update that doesn't go in: without them, there's a link.
+    const news = await notes(release.tag).then(
+      text => whatsNew({ tag: release.tag, notes: text }),
+      () => everythingNew(release.tag),
+    )
     try {
       // A task that came while it was downloading goes first, unless someone asked for the update now.
       if (!(await install(release, { still: () => this.asked || !busy() }))) {
@@ -264,7 +299,7 @@ export class Updates {
       if (n >= TRIES) tell({ from: current, to, notes: null, error })
       return
     }
-    store.kvSet(DONE_KEY, { from: current, to, notes: whatsNew(release), error: null } satisfies Outcome)
+    store.kvSet(DONE_KEY, { from: current, to, notes: news, error: null } satisfies Outcome)
     this.stage = 'restarting'
     log(`update: ${to} is in place; restarting into it`)
     // Whoever asked hears first that it's on its way.

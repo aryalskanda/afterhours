@@ -63,7 +63,14 @@ export async function fromGitHub<T>(
   } finally {
     clearTimeout(timer)
   }
-  throw new Error(`GitHub answered ${status}${o.name ? ` for ${o.name}` : ''}`)
+  throw new Error(gitHubSaid(status, o.name))
+}
+
+/** What an error from GitHub means, for people. */
+export function gitHubSaid(status: number, name?: string): string {
+  const what = name ? ` for ${name}` : ''
+  // It counts by internet address, and an office or a campus often has one for everybody.
+  return status === 403 || status === 429 ? `GitHub turned this network away for now (${status}${what}); try again in an hour` : `GitHub answered ${status}${what}`
 }
 
 export const asText = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
@@ -102,12 +109,7 @@ export function replaceBinary(next: string, binary = paths.binary, windows = isW
  */
 export async function installRelease(release: LatestRelease, o: { binary?: string; still?: () => boolean } = {}): Promise<boolean> {
   const { binary = paths.binary, still = () => true } = o
-  const link = (name: string) => release.assets.find(a => a.name === name)?.browser_download_url
-  const build = link(releaseAsset())
-  if (!build) throw new Error(`release ${release.tag} has no build for ${process.platform} ${process.arch}`)
-  const sums = link('SHA256SUMS')
-  if (!sums) throw new Error(`release ${release.tag} has no SHA256SUMS to check the download against`)
-  const bytes = await verifiedDownload(build, sums)
+  const bytes = await verifiedDownload(`${release.files}/${releaseAsset()}`, `${release.files}/SHA256SUMS`)
   // Next to the binary, so the final rename stays on one volume and is atomic. Windows only runs an .exe.
   const next = `${binary}.${process.pid}.download${isWindows ? '.exe' : ''}`
   try {
@@ -134,7 +136,7 @@ export async function installRelease(release: LatestRelease, o: { binary?: strin
  * https://…"), who contributed for the first time, and a link that compares. Only the changes stay. Null when
  * there are none.
  */
-export function whatsNew(release: Pick<LatestRelease, 'tag' | 'notes'>): string | null {
+export function whatsNew(release: { tag: string; notes: string }): string | null {
   const lines: string[] = []
   let people = false
   for (const line of release.notes.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)) {
@@ -146,5 +148,8 @@ export function whatsNew(release: Pick<LatestRelease, 'tag' | 'notes'>): string 
   const news = lines.join('\n').trim()
   if (news.length <= NEWS_MAX) return news || null
   const end = news.lastIndexOf('\n', NEWS_MAX)
-  return `${end > 0 ? news.slice(0, end).trimEnd() : `${news.slice(0, NEWS_MAX)}…`}\n\n[Everything that's new](https://github.com/${BRAND.repo}/releases/tag/${release.tag})`
+  return `${end > 0 ? news.slice(0, end).trimEnd() : `${news.slice(0, NEWS_MAX)}…`}\n\n${everythingNew(release.tag)}`
 }
+
+/** A link to all of a release's notes. */
+export const everythingNew = (tag: string) => `[Everything that's new](https://github.com/${BRAND.repo}/releases/tag/${tag})`

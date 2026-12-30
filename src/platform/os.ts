@@ -38,7 +38,8 @@ export function hasDisplay(): boolean {
 }
 
 const DISPLAY_KEYS = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE']
-let borrowed: string[] | null = null
+/** The environments that had no desktop of their own. */
+const borrowers = new WeakSet<object>()
 
 /** What `systemctl --user show-environment` says of the desktop. A value it had to quote ($'…') isn't one of ours. */
 export function displayIn(environment: string): Record<string, string> {
@@ -46,22 +47,31 @@ export function displayIn(environment: string): Record<string, string> {
   return Object.fromEntries(pairs.filter(([key, value]) => DISPLAY_KEYS.includes(key) && value && !value.startsWith('$')))
 }
 
+/** What systemd knows of the desktop now; null without systemd. */
+function askSystemd(): string | null {
+  try {
+    const r = Bun.spawnSync(['systemctl', '--user', 'show-environment'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: 3000 })
+    return r.success ? r.stdout.toString() : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Linux: the desktop of whoever is logged in now. A service that started at boot, before anyone logged
- * in, doesn't know it, and opens nothing on it. The desktop tells systemd, so it's asked each time.
+ * in, doesn't know it, and one that started later knows the one from then: each login can have another
+ * screen, and has another key to it. The desktop tells systemd, so it's asked each time.
  */
-export function borrowDisplay(): void {
-  if (!isLinux || isWsl() || (hasDisplay() && !borrowed)) return
-  let environment = ''
-  try {
-    environment = Bun.spawnSync(['systemctl', '--user', 'show-environment'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: 3000 }).stdout.toString()
-  } catch {
-    return // no systemd
-  }
-  for (const key of borrowed ?? []) delete process.env[key]
-  const found = displayIn(environment)
-  Object.assign(process.env, found)
-  borrowed = Object.keys(found)
+export function borrowDisplay(env: Record<string, string | undefined> = process.env, ask = askSystemd, linux = isLinux && !isWsl()): void {
+  if (!linux) return
+  // systemd says so to the program it started itself, and to nothing that one starts.
+  const service = env.SYSTEMD_EXEC_PID === String(process.pid)
+  if (!service && !borrowers.has(env) && (env.DISPLAY || env.WAYLAND_DISPLAY)) return
+  const said = ask()
+  if (said === null) return
+  borrowers.add(env)
+  for (const key of DISPLAY_KEYS) delete env[key]
+  Object.assign(env, displayIn(said))
 }
 
 /** "macOS 26.1", "Windows 11 (build 26100)", "Ubuntu 24.04.1 LTS (WSL)", "Debian GNU/Linux 12 (bookworm)". */
