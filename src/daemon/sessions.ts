@@ -172,7 +172,7 @@ export interface Conversation {
   /** Permission mode of the last prompt: plan, auto, acceptEdits, bypassPermissions, default… */
   permissionMode: string | null
   /** Set while the conversation's last message is a usage-limit error: its text and when it happened (ms). */
-  limit: { text: string; at: number } | null
+  limit: { text: string; at: number; /** No error: Claude was told to wrap up, and stopped partway. */ wrapUp?: boolean } | null
   /** Claude's last turn ended (it answered, and nothing was asked since): it isn't working, whatever a window says. */
   turnEnded?: boolean
   /** The title is a name: you gave it, or Claude did. Otherwise it's how the first prompt begins. */
@@ -190,6 +190,7 @@ interface Entry {
   isMeta?: boolean
   isSidechain?: boolean
   isApiErrorMessage?: boolean
+  usageLimitNote?: string
   error?: string
   permissionMode?: string
   customTitle?: string
@@ -278,7 +279,9 @@ export function readConversation(path: string): Conversation | null {
   let slug: string | null = null
   let old: string | null = null
   let last: Entry | null = null
+  let wrapUpAt: number | null = null
   for (const e of entries) {
+    if (e.usageLimitNote && !e.isSidechain) wrapUpAt = e.usageLimitNote === 'wrap_up' ? Date.parse(e.timestamp ?? '') || updatedAt : null
     if (!c.cwd && typeof e.cwd === 'string') c.cwd = e.cwd
     if (e.type === 'custom-title' && e.customTitle) {
       c.oldName = OLD_NAME.test(e.customTitle)
@@ -308,7 +311,10 @@ export function readConversation(path: string): Conversation | null {
         if (said && !e.isApiErrorMessage) c.lastReply = said
       }
       const typed = typedPrompt(e)
-      if (typed) c.lastPrompt = typed
+      if (typed) {
+        c.lastPrompt = typed
+        wrapUpAt = null
+      }
     }
   }
   const first = head.map(typedPrompt).find(t => t !== null)
@@ -318,6 +324,8 @@ export function readConversation(path: string): Conversation | null {
   if (last?.type === 'assistant' && last.isApiErrorMessage && last.error === 'rate_limit') {
     const at = Date.parse(last.timestamp ?? '')
     c.limit = { text: textOf(last.message?.content), at: Number.isFinite(at) ? at : updatedAt }
+  } else if (wrapUpAt !== null && c.turnEnded) {
+    c.limit = { text: 'Usage limit reached', at: wrapUpAt, wrapUp: true }
   }
   return c
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { currentLimits, expiryAt, fallbackModel, formatClock, heldText, modelFamily, modelLimit, modelLimited, parseResetText, pickResetTime, resetsOnScreen, toMs, wallToUtc, windowLabel, windowsFromStatusline, withoutUsed } from '../src/daemon/limits'
+import { currentLimits, expiryAt, fallbackModel, formatClock, heldText, modelFamily, modelLimit, modelLimited, parseResetText, pickResetTime, pickWrapUpReset, resetsOnScreen, toMs, wallToUtc, windowLabel, windowsFromStatusline, withoutUsed } from '../src/daemon/limits'
 
 const NY = 'America/New_York'
 // 2026-10-14 10:00 in New York (EDT, UTC-4)
@@ -60,6 +60,23 @@ describe('status line windows', () => {
       fiveHour: { usedPct: 20, resetsAt: 1791967800_000 },
       sevenDay: { usedPct: 4, resetsAt: 1792094400_000 },
     })
+  })
+})
+
+describe('pickWrapUpReset', () => {
+  const now = Date.UTC(2026, 11, 30, 8, 41)
+  const five = now + 19 * 60_000
+  const week = now + 3 * 86_400_000
+  test('the window that is nearly full, though its reading trails', () => {
+    expect(pickWrapUpReset({ fiveHour: { usedPct: 99, resetsAt: five }, sevenDay: { usedPct: 57, resetsAt: week } }, now, now)).toEqual({ at: five, source: 'status line', window: 'five_hour' })
+    expect(pickWrapUpReset({ fiveHour: { usedPct: 91, resetsAt: five }, sevenDay: { usedPct: 100, resetsAt: week } }, now, now).window).toBe('seven_day')
+    expect(pickWrapUpReset({ fiveHour: { usedPct: 100, resetsAt: five }, sevenDay: { usedPct: 100, resetsAt: week } }, now, now).at).toBe(week)
+  })
+  test('now when its reset has passed since, or nothing is near a limit any more; unknown without readings', () => {
+    const later = five + 60_000
+    expect(pickWrapUpReset({ fiveHour: { usedPct: 99, resetsAt: five } }, now, later).at).toBe(later)
+    expect(pickWrapUpReset({ fiveHour: { usedPct: 1, resetsAt: five + 5 * 3_600_000 } }, now, later).at).toBe(later)
+    expect(pickWrapUpReset({}, now, now)).toEqual({ at: null, source: 'unknown' })
   })
 })
 

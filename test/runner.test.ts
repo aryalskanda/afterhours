@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 
@@ -14,10 +14,11 @@ import { Store } from '../src/daemon/store'
 import { DEFAULT_CONFIG, type Config } from '../src/shared/config'
 import type { JobSpec } from '../src/shared/types'
 import type { Procs } from '../src/daemon/procs'
+import type { LookAtCommands } from '../src/daemon/background'
 import { FakeTmux, type FakeWindow } from './fakes'
 import { ADD_DIR_SCREEN, CHROME_SCREEN, CONTINUE_SCREEN, NUMBERED_SCREEN, PLAN_SCREEN, THEME_SCREEN, TRUST_REPO_SCREEN, TRUST_REPO_SCREEN_YES, TRUST_SCREEN, TRUST_SCREEN_YES } from './fixtures'
 
-function setup(timeouts: Partial<Config['timeouts']> = {}, opts: { gitRepo?: boolean; procs?: Procs; slowSnapshot?: Promise<void>; saved?: (sessionId: string) => boolean; resuming?: (sessionId: string) => void; signIn?: RunnerDeps['signIn'] } = {}) {
+function setup(timeouts: Partial<Config['timeouts']> = {}, opts: { gitRepo?: boolean; procs?: Procs; commands?: LookAtCommands; slowSnapshot?: Promise<void>; saved?: (sessionId: string) => boolean; resuming?: (sessionId: string) => void; signIn?: RunnerDeps['signIn'] } = {}) {
   let now = Date.UTC(2026, 9, 14, 14, 0)
   const project = mkdtempSync(join(tmpdir(), 'cq-run-'))
   const gitCalls: string[] = []
@@ -89,6 +90,7 @@ function setup(timeouts: Partial<Config['timeouts']> = {}, opts: { gitRepo?: boo
     activity: a => activity.push(a),
     uploadsDir: '/tmp/cqhome/uploads',
     procs: opts.procs,
+    commands: opts.commands ?? (async () => null),
     ...(opts.signIn ? { signIn: opts.signIn } : {}),
     ...(opts.saved ? { conversationExists: opts.saved } : {}),
     ...(opts.resuming ? { resuming: opts.resuming } : {}),
@@ -525,6 +527,176 @@ describe('plan → execute → next job', () => {
     await h.runner.tick() // wait over: start finishing
     h.advance(2000)
     await h.runner.tick()
+    expect(j.window.input).toEqual(['text:/exit', 'Enter'])
+  })
+})
+
+/** A transcript file for the task, as Claude Code writes it. */
+async function transcriptOf(h: Harness, j: { id: number; sid: string }) {
+  const path = join(h.project, `transcript-${j.id}.jsonl`)
+  const add = (...lines: Record<string, unknown>[]) =>
+    appendFileSync(path, lines.map(l => `${JSON.stringify({ timestamp: new Date(h.now()).toISOString(), ...l })}\n`).join(''))
+  add({ type: 'assistant', message: { id: 'm0', content: [{ type: 'text', text: 'On it.' }] } })
+  await h.runner.onHook('SessionStart', j.id, { session_id: j.sid, transcript_path: path })
+  return {
+    path,
+    note: (usageLimitNote: 'wrap_up' | 'release') => add({ type: 'user', isMeta: true, usageLimitNote, message: { role: 'user', content: '[Usage limit…]' } }),
+    command: (id: string) =>
+      add(
+        { type: 'assistant', message: { id: `m${id}`, content: [{ type: 'tool_use', id: `t${id}`, name: 'Bash', input: { command: 'run it' } }] } },
+        { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `t${id}`, content: `Command running in background with ID: ${id}. Output is being written to: /tmp/tasks/${id}.output. You will be notified` }] } },
+      ),
+  }
+}
+
+/** Lets time pass as the daemon does: a look every 15 s. */
+async function pass(h: Harness, ms: number) {
+  for (let t = 0; t < ms; t += 15_000) {
+    h.advance(15_000)
+    await h.runner.tick()
+  }
+}
+
+describe('a turn cut short by a usage limit, without an error', () => {
+  const full = (h: Harness, id: number, reset: number) => h.runner.onStatusline(id, { rate_limits: { five_hour: { used_percentage: 99, resets_at: reset / 1000 }, seven_day: { used_percentage: 57, resets_at: (reset + 86_400_000) / 1000 } } })
+  const server = [{ id: 'bsrv1', type: 'shell', status: 'running', description: 'the preset server' }]
+
+  test('tasks #35 and #40: the task goes on after the reset, and the next one starts only once it is done', async () => {
+    const h = setup()
+    const j = await startJob(h, { plan: false })
+    const next = h.runner.enqueue(h.spec({ plan: false, prompt: 'The roadmap' }))
+    const t = await transcriptOf(h, j)
+    const reset = h.now() + 20 * 60_000
+    full(h, j.id, reset)
+    t.command('bsrv1')
+    t.note('wrap_up')
+    await h.runner.onHook('Stop', j.id, { permission_mode: 'auto', last_assistant_message: 'Your usage limit was reached, so I stopped partway.', background_tasks: server })
+    expect(h.store.getJob(j.id)).toMatchObject({ status: 'running', phase: 'limited', waitingSince: null })
+    expect(lastNotice(h, 'limit')).toMatchObject({ at: reset, window: 'five_hour' })
+
+    await pass(h, 20 * 60_000)
+    expect(j.window.input).toEqual([]) // not ended
+    expect(h.store.getJob(next.id)!.status).toBe('queued')
+
+    // Claude Code goes on by itself. It says the limit is over, and finishes the work.
+    await h.runner.onHook('Notification', j.id, { notification_type: 'quota_auto_resume_fired' })
+    await h.runner.onHook('UserPromptSubmit', j.id, { permission_mode: 'auto' })
+    t.note('release')
+    expect(h.store.getJob(j.id)!.phase).toBe('working')
+    await h.runner.tick()
+    expect(h.store.getJob(next.id)!.status).toBe('queued')
+    await h.runner.onHook('Stop', j.id, { permission_mode: 'auto', last_assistant_message: 'All done.', background_tasks: [] })
+    expect(h.store.getJob(j.id)!.phase).toBe('finishing')
+  })
+
+  test('typed continue when Claude Code doesn’t go on; the old note doesn’t stop it a second time', async () => {
+    const h = setup()
+    const j = await startJob(h, { plan: false })
+    const t = await transcriptOf(h, j)
+    full(h, j.id, h.now() + 20 * 60_000)
+    t.note('wrap_up')
+    await h.runner.onHook('Stop', j.id, { permission_mode: 'auto' })
+    await pass(h, 24 * 60_000)
+    expect(j.window.input).toEqual(['Escape', 'text:continue', 'Enter'])
+    await h.runner.onHook('UserPromptSubmit', j.id, { permission_mode: 'auto' })
+    await h.runner.onHook('Stop', j.id, { permission_mode: 'auto' })
+    expect(h.store.getJob(j.id)!.phase).toBe('finishing')
+  })
+
+  test('while planning it waits too, rather than being told to finish the plan', async () => {
+    const h = setup()
+    const j = await startJob(h)
+    const t = await transcriptOf(h, j)
+    t.note('wrap_up')
+    expect(await h.runner.onHook('Stop', j.id, { permission_mode: 'plan' })).toEqual({})
+    expect(h.store.getJob(j.id)).toMatchObject({ phase: 'limited', nudges: 0 })
+  })
+
+  test('a note from before the task, or one that’s over, doesn’t count', async () => {
+    for (const when of ['before', 'over'] as const) {
+      const h = setup()
+      const j = await startJob(h, { plan: false })
+      const t = await transcriptOf(h, j)
+      if (when === 'before') h.advance(-3_600_000)
+      t.note('wrap_up')
+      if (when === 'before') h.advance(3_600_000)
+      else t.note('release')
+      await h.runner.onHook('Stop', j.id, { permission_mode: 'auto' })
+      expect(h.store.getJob(j.id)!.phase).toBe('finishing')
+    }
+  })
+})
+
+describe('what background commands are doing', () => {
+  const task = [{ id: 'bcmd1', type: 'shell', status: 'running', description: 'the command' }]
+  async function waiting(look: LookAtCommands) {
+    const h = setup({ backgroundSec: 600 }, { commands: look })
+    const j = await startJob(h, { plan: false })
+    const t = await transcriptOf(h, j)
+    t.command('bcmd1')
+    await h.runner.onHook('Stop', j.id, { permission_mode: 'auto', background_tasks: task })
+    return { h, j, t }
+  }
+
+  test('an idle server is waited on for 2 minutes, not 10', async () => {
+    const seen: string[][] = []
+    const { h, j } = await waiting(async files => (seen.push(files), [{ listening: true, printed: 40, cpu: 1 }]))
+    await pass(h, 105_000)
+    expect(j.window.input).toEqual([])
+    await pass(h, 60_000)
+    expect(j.window.input).toEqual(['text:/exit', 'Enter'])
+    expect(seen[0]).toEqual(['/tmp/tasks/bcmd1.output'])
+  })
+
+  test('tests that run a server of their own aren’t taken for an idle one', async () => {
+    let cpu = 0
+    const { h, j } = await waiting(async () => [{ listening: true, printed: 0, cpu: (cpu += 10) }])
+    await pass(h, 9 * 60_000)
+    expect(j.window.input).toEqual([])
+    await pass(h, 2 * 60_000)
+    expect(j.window.input).toEqual(['text:/exit', 'Enter'])
+  })
+
+  test('a build still at work after 10 minutes gets up to 30', async () => {
+    let printed = 0
+    const { h, j } = await waiting(async () => [{ listening: false, printed: (printed += 100), cpu: 0 }])
+    const since = h.now()
+    await pass(h, 25 * 60_000)
+    expect(j.window.input).toEqual([])
+    expect(h.store.getJob(j.id)!.waitingUntil).toBe(since + 30 * 60_000)
+    await pass(h, 6 * 60_000)
+    expect(j.window.input).toEqual(['text:/exit', 'Enter'])
+  })
+
+  test('a quiet command that isn’t a server, or one that can’t be looked at, gets 10 minutes as before', async () => {
+    for (const look of [async () => [{ listening: false, printed: 0, cpu: 0 }], async () => null]) {
+      const { h, j } = await waiting(look)
+      await pass(h, 9 * 60_000)
+      expect(j.window.input).toEqual([])
+      await pass(h, 2 * 60_000)
+      expect(j.window.input).toEqual(['text:/exit', 'Enter'])
+    }
+  })
+
+  test('the wait never ends a task whose Claude is at work again, and a new command gets a whole wait', async () => {
+    const { h, j, t } = await waiting(async () => null)
+    await pass(h, 9 * 60_000)
+    await h.runner.onHook('UserPromptSubmit', j.id, { permission_mode: 'auto' })
+    await pass(h, 5 * 60_000)
+    expect(j.window.input).toEqual([])
+    t.command('bcmd2')
+    await h.runner.onHook('Stop', j.id, { permission_mode: 'auto', background_tasks: [{ id: 'bcmd2', type: 'shell', status: 'running' }] })
+    expect(h.store.getJob(j.id)!.waitingUntil).toBe(h.now() + 600_000)
+    await pass(h, 9 * 60_000)
+    expect(j.window.input).toEqual([])
+  })
+
+  test('a restart of the engine keeps the wait', async () => {
+    const { h, j } = await waiting(async () => null)
+    ;(h.runner as unknown as { runtimes: Map<number, unknown> }).runtimes.clear()
+    await pass(h, 9 * 60_000)
+    expect(j.window.input).toEqual([])
+    await pass(h, 2 * 60_000)
     expect(j.window.input).toEqual(['text:/exit', 'Enter'])
   })
 })

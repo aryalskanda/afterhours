@@ -83,6 +83,18 @@ describe('reading a conversation', () => {
     expect(c).toMatchObject({ sessionId: 's2', cwd, lastPrompt: 'Now do it', model: 'claude-opus-5-5', permissionMode: 'auto', limit: null })
   })
 
+  test('so does one that was told to wrap up at a limit, once its turn has ended', () => {
+    const dir = claudeDir()
+    const cwd = '/tmp/w'
+    const note = (usageLimitNote: string, min: number) => ({ type: 'user', isMeta: true, usageLimitNote, timestamp: new Date(T0 + min * 60_000).toISOString(), message: { role: 'user', content: '[Usage limit…]' } })
+    const end = (min: number) => ({ ...reply('I stopped partway', min), message: { model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: 'I stopped partway' }] } })
+    const working = [user(cwd, 'Build it', 0), note('wrap_up', 1)]
+    expect(readConversation(write(dir, cwd, 'w1', [...working, reply('Working', 2)]))!.limit).toBeNull()
+    expect(readConversation(write(dir, cwd, 'w2', [...working, end(2)]))!.limit).toEqual({ text: 'Usage limit reached', at: T0 + 60_000, wrapUp: true })
+    expect(readConversation(write(dir, cwd, 'w3', [...working, end(2), note('release', 9), end(10)]))!.limit).toBeNull()
+    expect(readConversation(write(dir, cwd, 'w4', [...working, end(2), user(cwd, 'continue', 9), end(10)]))!.limit).toBeNull()
+  })
+
   test('a conversation that stopped on a usage limit says so until the next prompt', () => {
     const dir = claudeDir()
     const cwd = '/Users/me/app'

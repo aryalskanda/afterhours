@@ -233,6 +233,29 @@ export function pickResetTime(state: LimitState, failureText: string, now: numbe
   return { at: null, source: 'unknown' }
 }
 
+/** A window this full is the one a grace allowance was given for: its reading trails a little. */
+const NEARLY_FULL = 90
+
+/**
+ * When a task that was told to wrap up at a limit (at `toldAt`) can go on. There's no error text to
+ * read then, and the status line may still say 99%: it's the fullest window's reset. When that has
+ * passed, or nothing is near its limit any more, it's now.
+ */
+export function pickWrapUpReset(state: LimitState, toldAt: number, now: number): ResetPick {
+  const windows = (
+    [
+      ['five_hour', state.fiveHour],
+      ['seven_day', state.sevenDay],
+    ] as const
+  ).flatMap(([window, w]) => (w?.usedPct != null && w.resetsAt !== null && w.resetsAt > toldAt ? [{ window, used: w.usedPct, at: w.resetsAt }] : []))
+  if (windows.length === 0) return { at: null, source: 'unknown' }
+  const full = windows.filter(w => w.used >= NEARLY_FULL)
+  if (full.length === 0) return { at: now, source: 'status line' }
+  // Both at 100%: it's over when the later one is. Else the fuller one is the one that was reached.
+  const hit = full.reduce((a, b) => (Math.min(b.used, 100) > Math.min(a.used, 100) || (b.used >= 100 && a.used >= 100 && b.at > a.at) ? b : a))
+  return { at: Math.max(hit.at, now), source: 'status line', window: hit.window }
+}
+
 /** A limit that was reset early: Claude Code gets this long to go on by itself before it's told to. */
 export const EARLY_GRACE_MS = 30_000
 
