@@ -26,6 +26,8 @@ interface Parsed {
   /** The message id of the last item Claude said, to join its text blocks. */
   lastClaudeMessage: string | null
   cwd: string | null
+  /** When Claude Code last told Claude to wrap up at a usage limit; null once that's over. */
+  wrapUpAt: number | null
   updatedAt: number
 }
 
@@ -57,6 +59,8 @@ interface Entry {
   isSidechain?: boolean
   isApiErrorMessage?: boolean
   isCompactSummary?: boolean
+  /** On Claude Code's own notes to Claude about a usage limit: 'wrap_up' as it's reached, 'release' when it's over. */
+  usageLimitNote?: string
   content?: unknown
   message?: { id?: string; content?: unknown; usage?: Record<string, unknown> }
 }
@@ -130,12 +134,15 @@ function read(p: Parsed, e: Entry): void {
     return
   }
   if (e.type === 'user') {
+    if (e.usageLimitNote) p.wrapUpAt = e.usageLimitNote === 'wrap_up' ? when : null
     if (e.isMeta) return
     if (e.isCompactSummary) return
     const content = e.message?.content
     if (typeof content === 'string') {
       const t = typed(content)
       if (t) add(p, { kind: t.kind, at: when, text: t.text })
+      // A new prompt is a new turn: what the last one was told about the limit is over.
+      if (t?.kind === 'you') p.wrapUpAt = null
       p.lastClaudeMessage = null
       return
     }
@@ -161,6 +168,7 @@ function read(p: Parsed, e: Entry): void {
     if (texts.length > 0) {
       const t = typed(texts.join('\n'))
       if (t) add(p, { kind: t.kind, at: when, text: t.text })
+      if (t?.kind === 'you') p.wrapUpAt = null
       p.lastClaudeMessage = null
     }
     return
@@ -212,7 +220,7 @@ function read(p: Parsed, e: Entry): void {
 }
 
 function fresh(path: string): Parsed {
-  return { path, offset: 0, items: [], open: new Map(), perMessage: new Map(), costRuns: new Map(), lastClaudeMessage: null, cwd: null, updatedAt: 0 }
+  return { path, offset: 0, items: [], open: new Map(), perMessage: new Map(), costRuns: new Map(), lastClaudeMessage: null, cwd: null, wrapUpAt: null, updatedAt: 0 }
 }
 
 /** Reads what was added to the transcript since last time. Throws if it can't be read. */
@@ -263,6 +271,34 @@ export function mentionedSince(path: string, since: number, ids: string[]): Set<
     return new Set(ids.filter(id => text.includes(id)))
   } catch {
     return new Set(ids)
+  }
+}
+
+/**
+ * When Claude was told to wrap up because a usage limit was reached, if the conversation's turn since
+ * `since` ended on that; null otherwise. Such a turn ends like a finished one, with no error: Claude
+ * Code gives it a short grace allowance, and Claude stops partway and says so.
+ */
+export function wrappedUpAt(path: string, since: number): number | null {
+  try {
+    const at = readTranscript(path).wrapUpAt
+    return at !== null && at >= since ? at : null
+  } catch {
+    return null
+  }
+}
+
+/** The files the background commands `ids` print to, as Claude Code named them when they started; null unless all are known. */
+export function outputFiles(path: string, ids: string[]): string[] | null {
+  try {
+    const results = readTranscript(path).items.flatMap(i => ('result' in i && i.result ? [i.result] : []))
+    const files = ids.map(id => {
+      const said = results.findLast(r => r.includes(`${id}.output`))
+      return said ? (/(?:^|\s)(\/\S+)$/.exec(said.slice(0, said.indexOf(`${id}.output`) + id.length + '.output'.length))?.[1] ?? null) : null
+    })
+    return files.every(f => f !== null) ? files : null
+  } catch {
+    return null
   }
 }
 

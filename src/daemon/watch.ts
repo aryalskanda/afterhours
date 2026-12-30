@@ -1,7 +1,7 @@
 import type { Job, LimitState } from '../shared/types'
 import { CONTINUE_INBOX } from './chats'
 import type { Delivery } from './inbox'
-import { EARLY_GRACE_MS, pickResetTime } from './limits'
+import { EARLY_GRACE_MS, pickResetTime, pickWrapUpReset } from './limits'
 import type { Notice } from './notify'
 import { whereLabel, type Conversation, type LiveSession } from './sessions'
 import type { Store, Watch } from './store'
@@ -83,7 +83,7 @@ export class SessionWatcher {
       const key = `${s.sessionId}@${limit.at}`
       if (seen.includes(key) || fresh.includes(key)) continue
       fresh.push(key)
-      const pick = pickResetTime(this.d.limits(), limit.text, now)
+      const pick = limit.wrapUp ? pickWrapUpReset(this.d.limits(), limit.at, now) : pickResetTime(this.d.limits(), limit.text, now)
       let autoAt: number | null = null
       if (this.d.autoContinue() && chat.cwd) {
         autoAt = (pick.at ?? limit.at + 15 * 60_000) + this.d.graceMs()

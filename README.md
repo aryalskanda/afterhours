@@ -194,7 +194,7 @@ The keys under the text box:
 ```
 
 - **New task**: the card opens on Folder; then send the prompt.
-- **Status**: what's running and what it last did, anything waiting on you (with **Allow** / **Deny** right there), what's next, your 5-hour and weekly usage as bars, a [limit reset](#limit-resets) you haven't used, and **Pause** / **Resume**. Each running task has **Screen**, **Stop** (or **Continue**) and **Kill**. A task that has answered but stays open for background commands it started (a dev server, a watcher) says so, with what they are and when it ends by itself at the latest (10 minutes; 30 for subagents). **Finish now** (or `/finish`) ends it as done, with its answer, instead of killing it.
+- **Status**: what's running and what it last did, anything waiting on you (with **Allow** / **Deny** right there), what's next, your 5-hour and weekly usage as bars, a [limit reset](#limit-resets) you haven't used, and **Pause** / **Resume**. Each running task has **Screen**, **Stop** (or **Continue**) and **Kill**. A task that has answered but stays open for background commands it started (a dev server, a watcher) says so, with what they are and when it ends by itself at the latest (10 minutes; 30 for subagents and for a build that's still at work). When only idle servers are left, it ends after 2 minutes. **Finish now** (or `/finish`) ends it as done, with its answer, instead of killing it.
 - **Queue**: the waiting tasks by number. Tap a number and that task's buttons show under the numbers: **Move up**, **Move down**, **Run next**, **Hold** / **Release**, **Change** (anything about it: prompt, how, models, efforts, when it starts, time limit, then **Save**; the task doesn't start while you change it, until you tap **Save** or **Cancel**, or 15 minutes without a tap) and **Remove**. They stay with the task as it moves. **Clear** empties the queue.
 - **Tasks**: finished tasks, with **Search**. A number opens one: follow up, new task in its folder, merge, pull request, discard.
 - **Chats**: your recent chats from every project, newest first. Open one to see your last prompt and Claude's last reply, then **Write here**: everything you type goes into that chat until you tap **Leave chat** (the first key, while you're in a chat). Photos, screenshots and files go in too, with their caption as the message; an album goes in as one message. **Rename** gives a chat another name, in Claude Code too.
@@ -412,7 +412,7 @@ Nothing extra to install: Afterhours uses what each system already has.
 2. **Plan.** For `plan` tasks, Afterhours approves the plan when Claude presents it and sends you a copy.
 3. **Permissions and questions** reach you as 🔐 and ❓. No answer means "denied, find another way" or "use your best judgment and list your assumptions".
 4. **Usage limits.** Claude Code's own auto-continue resumes at the reset. If it doesn't, Afterhours types `continue` a few minutes later. If that doesn't take either, it restarts the session. When the limit is back early, Afterhours sees that within minutes and does the same.
-5. **End of turn.** The task is done when Claude finishes with no background work still running. Afterhours waits for subagents, and up to 10 minutes for background commands (a dev server never finishes). It then:
+5. **End of turn.** The task is done when Claude finishes with no background work still running. Afterhours waits for subagents, and up to 10 minutes for background commands (30 for one that's still at work, 2 when only idle servers are left: a dev server never finishes). A turn that Claude cut short because the usage limit was reached doesn't count as done: the task goes on after the reset, and the next one waits for it. It then:
    - commits the work on the task's branch;
    - sends ✅ with a `git diff` summary;
    - starts the next task.
@@ -538,7 +538,7 @@ The words before the first colon count as options only if every one of them is a
 | `timeouts.stallSec` | 600 | Silence before a working task is marked stalled and you're told (it keeps going) |
 | `timeouts.stuckSec` | 1200 | Silence before a task counts as stuck and is paused |
 | `timeouts.limitGraceSec` | 180 | Wait after a reset before Afterhours types `continue` itself |
-| `timeouts.backgroundSec` | 600 | How long to wait for background commands after a turn |
+| `timeouts.backgroundSec` | 600 | How long to wait for background commands after a turn (three times that for subagents and for commands still at work) |
 | `keepAwake` | `true` | Keep the computer from idle-sleeping while tasks are pending (closing the lid still sleeps it unless the next row is on) |
 | `keepAwakeLidClosed` | `false` | And with the lid closed too. On a Mac, sleep is turned off while tasks are pending and back on when they're done or the battery is below 20%; set it up with `cq awake lid on` (asks for your password once; until then `cq doctor` says so, and Afterhours tells you on Telegram once a day). On Linux it's a lock on the lid switch, and on KDE, Xfce, Cinnamon and MATE their own setting for the lid too. On Windows it sets the power plan's lid action to "do nothing" while tasks are pending |
 | `alwaysReachable` | `false` | Stay awake whenever it's plugged in, tasks or not and lid closed or not (`cq awake always on`) |

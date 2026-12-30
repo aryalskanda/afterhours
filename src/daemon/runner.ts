@@ -11,7 +11,7 @@ import { TOKEN } from './account'
 import { duration, excerpt, modeLabel, oneLine, taskTitle } from './format'
 import type { Worktree } from './system'
 import { claudeArgv, sessionSettings, type ScriptPaths } from './launch'
-import { currentLimits, EARLY_GRACE_MS, fallbackModel, modelFamily, modelLimited, pickResetTime, resetsOnScreen, windowsFromStatusline, withoutUsed } from './limits'
+import { currentLimits, EARLY_GRACE_MS, fallbackModel, modelFamily, modelLimited, pickResetTime, pickWrapUpReset, type ResetPick, resetsOnScreen, windowsFromStatusline, withoutUsed } from './limits'
 import { describeAnswers, permissionDetail, promptOf, type Notice, type Question, type TerminalPrompt } from './notify'
 import { addDirDialog, choosePlanOption, exitSelected, feedbackOption, matchOption, menuDialog, planDialog, themeDialog, trustDialog, type MenuOption, type PromptDialog } from './screens'
 import { findSessions, type LiveSession, whereLabel } from './sessions'
@@ -23,7 +23,8 @@ import { withAttachments } from './uploads'
 import type { LimitWait } from './usage'
 import { isDiskFull } from './disk'
 import { endProcesses, systemProcs, type Procs } from './procs'
-import { costOf, mentionedSince, readTranscript, usageOf } from './transcript'
+import { lookAtCommands, worked, type CommandState, type LookAtCommands } from './background'
+import { costOf, mentionedSince, outputFiles, readTranscript, usageOf, wrappedUpAt } from './transcript'
 
 /** A tool call starting or ending in the running task, for apps watching it live. */
 export interface ToolActivity {
@@ -79,6 +80,8 @@ export interface RunnerDeps {
   uploadsDir?: string
   /** Finding and ending a task's processes (tests use a fake). */
   procs?: Procs
+  /** What a task's background commands are doing (tests use a fake). */
+  commands?: LookAtCommands
   /** The models Claude Code offers now, in its order: where a task goes when its model is at its limit. */
   models?: () => string[]
   /** Whether Claude Code saved a conversation (one that never got its first message wasn't). Unset: assumed yes. */
@@ -132,6 +135,21 @@ interface Resolution {
   here?: boolean
 }
 
+interface Background {
+  since: number
+  /** When it's given up on. */
+  until: number
+  /** The commands' ids, as far as they have any. */
+  ids: string[]
+  /** Where the commands print, when that's known for all of them: then they can be looked at. */
+  outputs?: string[]
+  lookedAt?: number
+  /** How they were when they last did something, and when that was. */
+  last?: { at: number; state: CommandState[] }
+  /** Its wait has been made longer already: that's done once. */
+  extended?: boolean
+}
+
 /** In-memory state for the job being supervised. Rebuilt from the database after a restart. */
 interface Runtime {
   window: string
@@ -156,7 +174,9 @@ interface Runtime {
   limit?: { at: number | null; window?: string; since: number; stage: 0 | 1 | 2; sentAt?: number; force?: boolean; /** Its model hit its own limit: start it again on the model it was moved to. */ switched?: boolean; /** Reset before its time, at `at`. */ early?: boolean; /** When its screen was last read for limit resets the account has. */ lookedAt?: number }
   retry?: { at: number; count: number }
   /** The turn ended with background commands still running; Claude wakes again when they finish. */
-  background?: { since: number; bounded: boolean }
+  background?: Background
+  /** Told to wrap up at a limit, and until when it waited for it: that note doesn't count again after. */
+  wrapUp?: { toldAt: number; until: number }
   finishing?: { since: number; exitSentAt?: number }
   promptSeenAt?: number
   /** An MCP server asked for input (what it said): the reason to pause if its screen can't be answered from here. */
@@ -273,6 +293,9 @@ const USED_RESET_MS = 10 * 60_000
 const sameReading = (a: LimitWindow | undefined, b: LimitWindow | undefined): boolean =>
   a?.usedPct != null && b?.usedPct != null && Math.abs(a.usedPct - b.usedPct) < 1.5 && Math.abs((a.resetsAt ?? 0) - (b.resetsAt ?? 0)) < 5 * 60_000
 
+/** When a limit ends isn't known: it's tried again after this long. */
+const UNKNOWN_RESET_MS = 15 * 60_000
+
 /** Events that prove a turn ran again after a usage-limit stop. */
 const ACTIVITY_EVENTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest', 'Stop'])
 
@@ -280,6 +303,11 @@ const ACTIVITY_EVENTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PostToolUse'
 const FINITE_TASKS = new Set(['subagent', 'workflow'])
 /** Background work that always ends (subagents, workflows) is waited on this many times longer than commands. */
 const UNBOUNDED_WAIT = 3
+
+/** How often background commands are looked at. */
+const COMMANDS_LOOK_MS = 15_000
+/** Servers that did nothing for this long aren't waited on; a command that did something since is still at work. */
+const COMMANDS_QUIET_MS = 2 * 60_000
 
 /** What a background task is, in a few words: its description, else its kind. */
 function backgroundLabel(t: { type?: string; description?: string }): string {
@@ -696,6 +724,10 @@ export class Runner {
         lastActivity: job.lastEventAt ?? now,
       }
       if (job.phase === 'finishing') rt.finishing = { since: now }
+      // Waiting on background commands: until when it was, whatever they are.
+      if (job.waitingSince !== null && job.waitingUntil !== null) {
+        rt.background = { since: job.waitingSince, until: job.waitingUntil, ids: [] }
+      }
       if (job.phase === 'limited') rt.limit = { at: this.limits().blockedUntil ?? null, since: now, stage: 0 }
       this.runtimes.set(job.id, rt)
     }
@@ -1034,10 +1066,12 @@ export class Runner {
     // rt.plan alone: Claude entered plan mode by itself in a non-plan job.
     if ((job.plan && !job.planApproved) || rt.plan) await this.handlePlan(job, rt)
 
-    if (rt.background && now - rt.background.since > config.timeouts.backgroundSec * 1000 * (rt.background.bounded ? 1 : UNBOUNDED_WAIT)) {
-      const since = rt.background.since
+    // Only while it waits: once Claude is at work again, its next answer decides.
+    const waiting = rt.background
+    if (waiting && this.d.store.getJob(job.id)?.waitingSince && (await this.waitedEnough(job, waiting))) {
+      // Claude may have taken another turn while the commands were looked at.
+      if (rt.background !== waiting || !this.d.store.getJob(job.id)?.waitingSince) return
       rt.background = undefined
-      this.d.log(`#${job.id}: background commands still running after ${duration(now - since)}; calling the job done`)
       this.beginFinish(job, rt)
       return
     }
@@ -1481,6 +1515,36 @@ export class Runner {
     this.d.reopenInVsCode?.(job.sessionId, findSessions(job.sessionId)[0]?.cwd ?? job.workDir ?? job.projectDir)
   }
 
+  /** Whether a task that has answered has waited long enough for the background commands it started. */
+  private async waitedEnough(job: Job, bg: Background): Promise<boolean> {
+    const now = this.d.now()
+    if (bg.outputs && now - (bg.lookedAt ?? 0) >= COMMANDS_LOOK_MS) {
+      bg.lookedAt = now
+      const state = await (this.d.commands ?? lookAtCommands)(bg.outputs)
+      if (!state) bg.last = undefined
+      else {
+        const servers = state.every(c => c.listening)
+        if (!bg.last || worked(bg.last.state, state) || servers !== bg.last.state.every(c => c.listening)) bg.last = { at: now, state }
+        if (servers && now - bg.last.at >= COMMANDS_QUIET_MS) {
+          this.d.log(`#${job.id}: only servers still running (${(job.waitingFor ?? []).join(', ')}), and they're idle; the job is done`)
+          return true
+        }
+      }
+    }
+    if (now <= bg.until) return false
+    // A build that's still at work isn't stopped halfway; a server would be waited on for nothing.
+    const busy = bg.last && !bg.last.state.every(c => c.listening) && bg.last.at > bg.since && now - bg.last.at < COMMANDS_QUIET_MS
+    if (busy && !bg.extended) {
+      bg.extended = true
+      bg.until = bg.since + this.d.config().timeouts.backgroundSec * 1000 * UNBOUNDED_WAIT
+      this.d.store.updateJob(job.id, { waitingUntil: bg.until })
+      this.d.log(`#${job.id}: background commands still at work after ${duration(now - bg.since)}; waiting longer`)
+      return false
+    }
+    this.d.log(`#${job.id}: background commands still running after ${duration(now - bg.since)}; calling the job done`)
+    return true
+  }
+
   /** Claude is at work again (or done waiting): the task isn't waiting on background commands now. */
   private notWaiting(job: Job): void {
     if ((this.d.store.getJob(job.id) ?? job).waitingSince !== null) this.d.store.updateJob(job.id, { waitingSince: null, waitingFor: null, waitingUntil: null })
@@ -1737,6 +1801,18 @@ export class Runner {
     }
     rt.retry = undefined
 
+    // Out of usage partway: it ends like a finished turn, but the task goes on after the reset.
+    const toldAt = job.transcriptPath ? wrappedUpAt(job.transcriptPath, taskStart(job)) : null
+    if (toldAt !== null && !(rt.wrapUp?.toldAt === toldAt && this.d.now() >= rt.wrapUp.until)) {
+      const pick = pickWrapUpReset(this.d.store.kvGet<LimitState>('limits') ?? {}, toldAt, this.d.now())
+      rt.wrapUp = { toldAt, until: pick.at ?? this.d.now() + UNKNOWN_RESET_MS }
+      rt.background = undefined
+      this.notWaiting(job)
+      this.d.log(`#${job.id}: Claude stopped partway because the usage limit was reached; the task isn't done`)
+      this.waitForReset(job, rt, pick)
+      return {}
+    }
+
     if (job.plan && !job.planApproved && payload.permission_mode === 'plan') {
       if (rt.plan) return {}
       const said = payload.last_assistant_message?.trim() ?? ''
@@ -1759,13 +1835,20 @@ export class Runner {
     const tasks = this.ownBackground(job, payload.background_tasks ?? [])
     if (tasks.length > 0) {
       // Claude is told when they finish and takes another turn; the next Stop decides.
+      const ids = tasks.flatMap(t => (t.id ? [t.id] : []))
+      // Only commands, which may run forever; subagents and workflows end.
+      const bounded = !tasks.some(t => FINITE_TASKS.has(String(t.type)))
+      const before = rt.background
+      // One it started since gets the whole wait, too.
+      const since = before && !ids.some(id => !before.ids.includes(id)) ? before.since : this.d.now()
       rt.background = {
-        since: rt.background?.since ?? this.d.now(),
-        bounded: !tasks.some(t => FINITE_TASKS.has(String(t.type))),
+        since,
+        until: since + this.d.config().timeouts.backgroundSec * 1000 * (bounded ? 1 : UNBOUNDED_WAIT),
+        ids,
+        outputs: bounded && ids.length === tasks.length && job.transcriptPath ? (outputFiles(job.transcriptPath, ids) ?? undefined) : undefined,
       }
       // Said on the phone, so a task that looks done but stays open says why (and can be finished).
-      const limit = this.d.config().timeouts.backgroundSec * 1000 * (rt.background.bounded ? 1 : UNBOUNDED_WAIT)
-      this.d.store.updateJob(job.id, { waitingSince: this.d.now(), waitingFor: tasks.map(backgroundLabel), waitingUntil: rt.background.since + limit })
+      this.d.store.updateJob(job.id, { waitingSince: this.d.now(), waitingFor: tasks.map(backgroundLabel), waitingUntil: rt.background.until })
       return {}
     }
     rt.background = undefined
@@ -1789,6 +1872,23 @@ export class Runner {
     return tasks.filter(t => !older.includes(t))
   }
 
+  /** Stopped by a usage limit: the task waits for the reset, and nothing new starts before it. */
+  private waitForReset(job: Job, rt: Runtime, pick: ResetPick): void {
+    const now = this.d.now()
+    rt.limit = { at: pick.at, window: pick.window, since: now, stage: 0 }
+    const due = (pick.at ?? now + UNKNOWN_RESET_MS) + this.d.config().timeouts.limitGraceSec * 1000
+    this.d.log(
+      `#${job.id}: usage limit (${pick.window ?? 'window unknown'}), resets ${pick.at ? new Date(pick.at).toISOString() : 'at an unknown time'} ` +
+        `(from the ${pick.source}); ${BRAND.name} types continue at ${new Date(due).toISOString()} unless Claude Code continues first`,
+    )
+    this.d.store.updateJob(job.id, { phase: 'limited' })
+    this.saveLimits({ ...this.limits(), blockedUntil: pick.at ?? now + UNKNOWN_RESET_MS, blockedAt: now })
+    if (!this.limitNotified.has(job.id)) {
+      this.limitNotified.add(job.id)
+      this.d.notify({ type: 'limit', job, at: pick.at, window: pick.window })
+    }
+  }
+
   private onStopFailure(job: Job, rt: Runtime, payload: HookPayload): HookResponse {
     const now = this.d.now()
     const error = String(payload.error ?? 'unknown')
@@ -1809,18 +1909,7 @@ export class Runner {
         }
         // Every model is at its limit: it waits for the reset like any usage limit.
       }
-      rt.limit = { at: pick.at, window: pick.window, since: now, stage: 0 }
-      const due = (pick.at ?? now + 15 * 60_000) + this.d.config().timeouts.limitGraceSec * 1000
-      this.d.log(
-        `#${job.id}: usage limit (${pick.window ?? 'window unknown'}), resets ${pick.at ? new Date(pick.at).toISOString() : 'at an unknown time'} ` +
-          `(from the ${pick.source}); ${BRAND.name} types continue at ${new Date(due).toISOString()} unless Claude Code continues first`,
-      )
-      this.d.store.updateJob(job.id, { phase: 'limited' })
-      this.saveLimits({ ...this.limits(), blockedUntil: pick.at ?? now + 15 * 60_000, blockedAt: now })
-      if (!this.limitNotified.has(job.id)) {
-        this.limitNotified.add(job.id)
-        this.d.notify({ type: 'limit', job, at: pick.at, window: pick.window })
-      }
+      this.waitForReset(job, rt, pick)
       return {}
     }
     if (['overloaded', 'server_error', 'unknown', 'max_output_tokens'].includes(error)) {
