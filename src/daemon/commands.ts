@@ -14,6 +14,7 @@ import { duration, excerpt, jobLine, oneLine, projectLabel, taskTitle } from './
 import { formatClock, heldText, RESET_URL } from './limits'
 import { offeredModels } from './models'
 import type { PowerControl } from './power'
+import { namingCommand } from './naming'
 import type { Runner } from './runner'
 import { findSessions, isTrusted } from './sessions'
 import type { Store } from './store'
@@ -261,7 +262,8 @@ say <text> · keys <keys> (e.g. keys 1, keys Enter) · fork · take
 sleep (this computer, now) · sleep done (once the queue is) · sleep cancel
 awake 2h (stays awake that long, tasks or not; 30m to 24h) · awake stop · awake always on|off (awake whenever it's plugged in, tasks or not)
 y <code> · n <code> [note] · a <code> <answer>
-projects · alias <name> <path> · trust <name|path> · default <options> · notify all|important|off`
+projects · alias <name> <path> · trust <name|path> · default <options> · notify all|important|off
+label <text>|on|off (in front of new tasks' chats, commits and branches; off: nothing says ${BRAND.name}) · branches <form>|off (how branches are named, like feature/{words})`
 
 /** When a queued task starts, in a few words: "starting now", "after #12, in the same project". */
 export function startsWhen(job: Job, runner: Runner, store: Store, now: number): string {
@@ -719,6 +721,13 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
       return defaults(rest, ctx)
     case 'notify':
       return notifyLevel(rest, ctx)
+    case 'label':
+    case 'branches': {
+      const config = ctx.config()
+      const r = namingCommand(word, rest, config.naming)
+      if (r.naming) ctx.saveConfig({ ...config, naming: r.naming })
+      return r.text
+    }
     case 'sleep':
       return sleep(rest, ctx)
     case 'awake':

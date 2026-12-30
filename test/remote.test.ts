@@ -68,6 +68,7 @@ const chats: ChatSource = {
   get: id => conversations.find(c => c.sessionId === id) ?? null,
   nameOf: job => conversations.find(c => c.sessionId === job.sessionId)?.title ?? job.name,
   dropOldName: () => {},
+  dropOldNames: () => 0,
   rename: (id, title) => {
     const c = conversations.find(x => x.sessionId === id)
     if (c) c.title = title
@@ -470,6 +471,21 @@ describe('remote access', () => {
     expect(m.config().digest.at).toBe('22:30')
     expect(await owner.conn.request({ type: 'settings.digest', at: null })).toMatchObject({ ok: true })
     expect(m.config().digest.at).toBeNull()
+
+    // What its work is called: the owner's to say, and shown before it's saved.
+    expect(owner.snapshots[0]!.features).toContain('naming')
+    expect(owner.snapshots[0]!.naming).toEqual({ label: null, branches: null, example: { chat: 'Add a dark mode toggle', branch: 'add-a-dark-mode-toggle', commit: 'Add a dark mode toggle' } })
+    expect(await operator.conn.request({ type: 'settings.naming', label: 'AH' })).toMatchObject({ ok: false, code: 'forbidden' })
+    expect(await operator.conn.request({ type: 'command', text: 'label AH' })).toMatchObject({ ok: false, code: 'forbidden' })
+    expect(await operator.conn.request({ type: 'command', text: 'Branches x/{words}' })).toMatchObject({ ok: false, code: 'forbidden' })
+    expect(m.config().naming).toEqual({ label: null, branches: null })
+    expect(await owner.conn.request({ type: 'settings.naming', branches: 'feature/{words}', dry: true })).toMatchObject({ ok: true, data: { example: { branch: 'feature/add-a-dark-mode-toggle' } } })
+    expect(m.config().naming).toEqual({ label: null, branches: null })
+    expect(await owner.conn.request({ type: 'settings.naming', branches: 'my feature' })).toMatchObject({ ok: false, code: 'invalid', error: expect.stringContaining('{words}') })
+    expect(await owner.conn.request({ type: 'settings.naming', label: ' AH ' })).toMatchObject({ ok: true, data: { label: 'AH', example: { commit: 'AH #14: Add a dark mode toggle' } } })
+    expect(await owner.conn.request({ type: 'settings.naming', branches: 'feature/{words}' })).toMatchObject({ ok: true, data: { label: 'AH', branches: 'feature/{words}' } })
+    expect(await owner.conn.request({ type: 'settings.naming', label: '' })).toMatchObject({ ok: true, text: expect.stringContaining('No label') })
+    expect(m.config().naming).toEqual({ label: null, branches: 'feature/{words}' })
     // Audited, the viewer's refused try included.
     const audit = (await owner.conn.request({ type: 'audit', limit: 20 })).data as { entries: { action: string; detail: string | null; ok: boolean }[] }
     expect(audit.entries.filter(e => e.action === 'pr.merge').map(e => `${e.detail}${e.ok ? '' : ' (refused)'}`).sort()).toEqual(['me/shop/pull/7', 'me/shop/pull/7 (refused)'])
@@ -1209,7 +1225,7 @@ describe('steering', () => {
     const branchTask = async (id: number) => {
       const wt = (await git.worktree(m.project, id, 'Add dark mode'))!
       require('node:fs').writeFileSync(join(wt.dir, `dark-${id}.css`), 'body { background: #000 }\n')
-      await git.commitAll(wt.dir, `Afterhours #${id}`)
+      await git.commitAll(wt.dir, 'Add dark mode')
       const job = m.store.addJob({ ...base, projectDir: m.project, prompt: 'Add dark mode' }, Date.now())
       return m.store.updateJob(job.id, { status: 'done', branch: wt.branch, workDir: wt.dir, finishedAt: Date.now() })
     }
@@ -1222,7 +1238,7 @@ describe('steering', () => {
     sh(m.project, 'checkout', '--', 'app.js')
     const merged = await operator.conn.request({ type: 'branch', job: one.id, action: 'merge' })
     expect(merged).toMatchObject({ ok: true, text: `Merged ${one.branch} into main.` })
-    expect(sh(m.project, 'log', '-1', '--format=%s')).toBe(`Merge Afterhours #${one.id}: Add dark mode`)
+    expect(sh(m.project, 'log', '-1', '--format=%s')).toBe("Merge branch 'add-dark-mode'")
     expect(require('node:fs').existsSync(join(m.project, 'dark-101.css'))).toBe(true)
     expect(sh(m.project, 'branch', '--list', one.branch!)).toBe('')
     expect(m.store.getJob(one.id)!.branchNote).toBe(`Merged ${one.branch} into main.`)
@@ -1280,7 +1296,7 @@ describe('steering', () => {
       for (const name of ['Dark mode', 'Search']) {
         const job = m.store.addJob({ ...base, projectDir: m.project, prompt: `${name}\n\nBuild it in ${m.project}`, group: 'chain-1', source: 'chain', stackedOn: jobs.at(-1)?.id }, Date.now())
         require('node:fs').writeFileSync(join(wt.dir, `${name}-${id}.txt`), 'x\n')
-        await git.commitAll(wt.dir, `Afterhours #${job.id}: ${name}`)
+        await git.commitAll(wt.dir, name)
         jobs.push(m.store.updateJob(job.id, { status: 'done', branch: wt.branch, workDir: wt.dir, finishedAt: Date.now() }))
       }
       return { wt, jobs }

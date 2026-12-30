@@ -393,6 +393,15 @@ export class Store {
       .filter(j => samePath(j.projectDir, job.projectDir))
   }
 
+  /** The branches of this folder's tasks that nothing became of yet. One you deleted by hand is still among them: a new task by that name would pass for its next. */
+  branchesOpen(projectDir: string): string[] {
+    return this.db
+      .query<{ project_dir: string; branch: string }, []>('SELECT DISTINCT project_dir, branch FROM jobs WHERE branch IS NOT NULL AND branch_note IS NULL')
+      .all()
+      .filter(r => samePath(r.project_dir, projectDir))
+      .map(r => r.branch)
+  }
+
   /** The tasks that build on task `id`'s branch. */
   stackedOnto(id: number): Job[] {
     return this.db.query<Row, [number]>('SELECT * FROM jobs WHERE stacked_on = ?').all(id).map(toJob)
@@ -533,6 +542,11 @@ export class Store {
       )
       .get(sessionId)
     return row ? { workDir: row.work_dir, branch: row.branch } : null
+  }
+
+  /** Every conversation a task was in. */
+  sessions(): string[] {
+    return this.db.query<{ id: string }, []>('SELECT DISTINCT session_id AS id FROM jobs WHERE session_id IS NOT NULL').all().map(r => r.id)
   }
 
   /** Worktrees this folder's jobs ran in: their conversations are kept under the worktree's path. */

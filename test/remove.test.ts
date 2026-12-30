@@ -190,6 +190,16 @@ describe('cq uninstall --all', () => {
     expect(r.shown).toContain('Your projects stay as they are')
   })
 
+  test('a branch named after its task is known by its mark; one of yours with a name like it isn’t', async () => {
+    const m = computer()
+    const shop = project(m.home, 'shop', ['add-dark-mode', 'Feature/Cart', 'done', 'my-own'], ['done'])
+    const git = (...args: string[]) => Bun.spawnSync(['git', '-C', shop, ...args])
+    for (const branch of ['add-dark-mode', 'Feature/Cart', 'done']) git('config', `branch.${branch}.afterhours`, 'true')
+    m.queue([{ projectDir: shop, branch: 'add-dark-mode' }]).close()
+    const r = await uninstall(m, 'n')
+    expect(r.shown).toContain("  ! 2 branches have work that isn't merged. It stays in your projects; to merge it:\n      git -C ~/shop merge Feature/Cart\n      git -C ~/shop merge add-dark-mode\n")
+  })
+
   test('nothing to warn about: no warnings', async () => {
     const m = computer()
     m.queue([{ status: 'done' }, { status: 'failed' }]).close()

@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { labelled, labelStart, USUAL_LABEL } from '@afterhours/protocol'
 import { inChain, type Effort, type ExecMode, type Job, type JobSpec } from '../shared/types'
 import { allConversations, conversationName, conversationsIn, findConversation, listConversations, listRecentConversations, renameConversation, whereLabel, type Conversation, type LiveSession } from './sessions'
 import type { Store } from './store'
@@ -8,11 +9,11 @@ export const CONTINUE_PROMPT = 'Continue from where you left off.'
 
 /**
  * What Afterhours posts into an open chat's inbox at the reset. Claude shows it as a message from
- * another session working on your behalf, so it says who sent it and why.
+ * another session working on your behalf, so it says who sent it and why (not by name: it stays in the chat).
  */
 export const CONTINUE_INBOX =
   'Your usage limit has reset. Please continue the task from where you left off. ' +
-  '(Sent by Afterhours, which your user set up to continue their chats after usage limits.)'
+  '(Sent by a tool your user set up to continue their chats after usage limits.)'
 
 /** A conversation plus where it's open right now. */
 export interface Chat extends Conversation {
@@ -37,8 +38,10 @@ export interface ChatSource {
   nameOf(job: Pick<Job, 'sessionId' | 'workDir' | 'projectDir' | 'name' | 'source'>): string | null
   /** Names it (Claude Code's custom title), open or not; false if it's gone. */
   rename(sessionId: string, title: string): boolean
-  /** Before a task goes on with it: a name from before 0.11.0, "Afterhours: …", loses that in Claude Code too. */
+  /** Before a task goes on with it: a name from before 0.11.0, "Afterhours: …", loses that in Claude Code too (unless chats have a label now). */
   dropOldName(sessionId: string): void
+  /** The same for every chat a task was in, once and for all; how many had one. */
+  dropOldNames(): number
   /**
    * The chat a task queued now in a folder goes on with, unless it's told otherwise. `job`: a task
    * still waiting there starts a new one first, so it's that one's. Both null: it starts a new one.
@@ -50,6 +53,8 @@ export interface ChatSource {
 
 /** Names given to chats while they were open: Claude Code writes the one it knows again as it goes. */
 const NAMES = 'chat.names'
+/** The old names are gone from every chat (dropOldNames). */
+const CLEANED = 'chat.names.cleaned'
 
 /** A window can say "busy" long after Claude finished (a stuck VS Code): a turn that ended, and quiet since, isn't work. */
 const SETTLED_MS = 30_000
@@ -58,25 +63,36 @@ function settled(c: Conversation, now = Date.now()): boolean {
   return Boolean(c.turnEnded) && now - c.updatedAt > SETTLED_MS
 }
 
-export function chatSource(o: { store: Store; liveSessions: () => LiveSession[]; claudeDir?: string }): ChatSource {
+export function chatSource(o: { store: Store; liveSessions: () => LiveSession[]; claudeDir?: string; /** What new chats are labelled with (Config.naming). */ label?: () => string | null }): ChatSource {
+  const label = () => o.label?.() ?? null
   /** The conversations the queue is running right now (one for each task running). */
   const sessionsRunning = () => new Set(o.store.running().flatMap(j => (j.sessionId ? [j.sessionId] : [])))
   const names = () => o.store.kvGet<Record<string, string>>(NAMES) ?? {}
+  // Read as from an older version, the usual label isn't in the title; while it's the label, it belongs there.
+  const nameIn = (c: Conversation) => (c.oldName && label() === USUAL_LABEL ? labelled(USUAL_LABEL, c.title) : c.title)
   const get = (sessionId: string): Chat | null => {
     const c = findConversation(sessionId, o.claudeDir)
     return c ? withState(c, o.liveSessions(), sessionsRunning()) : null
   }
   const withState = (c: Conversation, live: LiveSession[], running: Set<string>): Chat => {
     const holder = running.has(c.sessionId) ? undefined : live.find(s => s.sessionId === c.sessionId)
-    return { ...c, title: names()[c.sessionId] ?? c.title, where: holder ? whereLabel(holder) : null, busy: holder?.status === 'busy' && !settled(c), running: running.has(c.sessionId) }
+    return { ...c, title: names()[c.sessionId] ?? nameIn(c), where: holder ? whereLabel(holder) : null, busy: holder?.status === 'busy' && !settled(c), running: running.has(c.sessionId) }
   }
   const dirsOf = (folder: string) => [folder, ...o.store.worktreeDirs(folder).filter(d => existsSync(d))]
-  const rename = (sessionId: string, title: string): boolean => {
+  const rename = (sessionId: string, name: string): boolean => {
+    // A chat with the label keeps it, whatever it's called.
+    const start = label() && labelStart(label()!)
+    const title = start && get(sessionId)?.title.startsWith(start) && !name.startsWith(start) ? start + name : name
     if (!renameConversation(sessionId, title, o.claudeDir)) return false
     const { [sessionId]: _, ...others } = names()
     const open = sessionsRunning().has(sessionId) || o.liveSessions().some(s => s.sessionId === sessionId)
     o.store.kvSet(NAMES, open ? { ...others, [sessionId]: title } : others)
     return true
+  }
+  const dropOldName = (sessionId: string): boolean => {
+    if (label()) return false
+    const c = findConversation(sessionId, o.claudeDir)
+    return Boolean(c?.oldName) && !names()[sessionId] && rename(sessionId, c!.title)
   }
   return {
     list(folder, limit) {
@@ -100,12 +116,15 @@ export function chatSource(o: { store: Store; liveSessions: () => LiveSession[];
     nameOf(job) {
       if (inChain(job)) return null
       if (!job.sessionId) return job.name
-      return names()[job.sessionId] ?? conversationName(job.sessionId, job.workDir ?? job.projectDir, o.claudeDir) ?? job.name
+      return names()[job.sessionId] ?? conversationName(job.sessionId, job.workDir ?? job.projectDir, o.claudeDir, nameIn) ?? job.name
     },
     rename,
-    dropOldName(sessionId) {
-      const c = findConversation(sessionId, o.claudeDir)
-      if (c?.oldName && !names()[sessionId]) rename(sessionId, c.title)
+    dropOldName,
+    dropOldNames() {
+      if (label() || o.store.kvGet<boolean>(CLEANED)) return 0
+      const n = o.store.sessions().filter(dropOldName).length
+      o.store.kvSet(CLEANED, true)
+      return n
     },
     next(folder) {
       const thread = o.store.getThread(folder)
@@ -127,7 +146,8 @@ export function chatSource(o: { store: Store; liveSessions: () => LiveSession[];
       const closed = ids.filter(id => !open.has(id))
       for (const id of closed) {
         const c = findConversation(id, o.claudeDir)
-        if (c && c.title !== kept[id]) renameConversation(id, kept[id]!, o.claudeDir)
+        // Its title leaves an old name out, so that alone wouldn't say Claude Code wrote it again.
+        if (c && (c.oldName || c.title !== kept[id])) renameConversation(id, kept[id]!, o.claudeDir)
       }
       if (closed.length > 0) o.store.kvSet(NAMES, Object.fromEntries(Object.entries(kept).filter(([id]) => open.has(id))))
     },

@@ -1,8 +1,9 @@
 // A finished task's own branch: merged into your checkout, or thrown away. The same for apps (the
 // router, which checks a device's rules first) and the Telegram bot.
 
-import { BRAND } from '../shared/brand'
+import { mergeSubject, PLAIN, type Naming } from '@afterhours/protocol'
 import { inChain, type Job } from '../shared/types'
+import { signed, type Attribution } from './attribution'
 import { oneLine, taskTitle } from './format'
 import type { Store } from './store'
 import type { git as gitModule } from './system'
@@ -24,8 +25,11 @@ export async function settleBranch(
   git: BranchGit,
   id: number,
   action: 'merge' | 'discard' | 'pr',
-  /** `all`: said knowing that the features of a chain reaction go together. */
-  o: { chains?: ChainBranches; all?: boolean } = {},
+  /**
+   * `all`: said knowing that the features of a chain reaction go together. `naming`: what the machine
+   * has its work called. `attribution`: what Claude Code signs with in a folder.
+   */
+  o: { chains?: ChainBranches; all?: boolean; naming?: Naming; attribution?: (dir: string) => Attribution } = {},
 ): Promise<{ ok: true; text: string } | { ok: false; code: 'not-found' | 'invalid' | 'gone' | 'failed'; text: string }> {
   const asked = store.getJob(id)
   if (!asked) return { ok: false, code: 'not-found', text: `No task #${id}.` }
@@ -44,8 +48,9 @@ export async function settleBranch(
   const inUse = (j: Job): boolean => Boolean(o.chains?.builds(j) || working(j))
   const features = tasks.filter(inChain)
   const title = features.length > 1 ? oneLine(features.map(taskTitle).join(', '), 72) : oneLine(taskTitle(job), 72)
+  const naming = o.naming ?? PLAIN
   if (action === 'merge') {
-    const done = await git.mergeBranch(job.projectDir, job.branch!, job.workDir, `Merge ${BRAND.name} ${range}: ${title}`, { keep: inUse(job) })
+    const done = await git.mergeBranch(job.projectDir, job.branch!, job.workDir, mergeSubject(naming, job.branch!, range, title), { keep: inUse(job), rest: title })
     if (!done.ok) return { ok: false, code: 'failed', text: done.text }
     store.updateJob(job.id, { branchNote: done.text })
     const gone = new Set([job.branch])
@@ -60,12 +65,14 @@ export async function settleBranch(
   if (action === 'pr') {
     const line = (t: Job) => {
       const why = o.chains?.why(t.id)
-      return `- #${t.id}: ${oneLine(taskTitle(t), 100)}${why ? `. ${why}` : ''}`
+      // Its number means nothing to who reads it there, and GitHub would link it to an issue of theirs.
+      return `- ${naming.label ? `#${t.id}: ` : ''}${oneLine(taskTitle(t), 100)}${why ? `. ${why}` : ''}`
     }
-    const listed = tasks.length > 1 ? `${features.length > 1 ? 'Features built one after another' : 'This builds on earlier tasks'}, one commit each:\n${tasks.map(line).join('\n')}\n\n` : ''
+    const listed = tasks.length > 1 ? `${features.length > 1 ? 'Features built one after another' : naming.label ? 'This builds on earlier tasks' : 'This has several changes'}, one commit each:\n${tasks.map(line).join('\n')}\n\n` : ''
     // What a chain reaction tells Claude is for Claude (it names folders on this computer): only the feature itself goes in.
     const intro = !inChain(job) ? `${job.prompt}\n\n` : tasks.length > 1 ? '' : `${taskTitle(job)}${o.chains?.why(job.id) ? `. ${o.chains.why(job.id)}` : ''}\n\n`
-    const body = `${intro}${listed}${job.summary ? `${job.summary}\n\n` : ''}From ${BRAND.name} task${tasks.length > 1 ? 's' : ''} ${range}.`
+    const from = naming.label ? `From ${naming.label} task${tasks.length > 1 ? 's' : ''} ${range}.` : (o.attribution?.(job.workDir ?? job.projectDir).pr ?? '')
+    const body = signed(`${intro}${listed}${job.summary ?? ''}`.trimEnd(), from)
     const pr = await git.pullRequest(job.workDir ?? job.projectDir, job.branch!, title, body)
     if (!pr.ok) return { ok: false, code: 'failed', text: pr.text }
     store.updateJob(job.id, { branchNote: pr.url ?? pr.text })

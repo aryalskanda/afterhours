@@ -426,7 +426,7 @@ export function listRecentConversations(skip: number, limit: number, claudeDir =
 const places = new Map<string, { path: string | null; at: number }>()
 
 /** The name a conversation has, looked up often: null when it has none yet (or is gone). `dir`: where it most likely ran. */
-export function conversationName(sessionId: string, dir: string, claudeDir = CLAUDE_DIR): string | null {
+export function conversationName(sessionId: string, dir: string, claudeDir = CLAUDE_DIR, name: (c: Conversation) => string = c => c.title): string | null {
   const likely = join(projectStoreDir(dir, claudeDir), `${sessionId}.jsonl`)
   let path: string | null = existsSync(likely) ? likely : null
   if (!path) {
@@ -440,7 +440,7 @@ export function conversationName(sessionId: string, dir: string, claudeDir = CLA
     }
   }
   const c = path ? conversationAt(path) : null
-  return c?.named ? c.title : null
+  return c?.named || (c?.oldName && name(c) !== c.title) ? name(c!) : null
 }
 
 /** A conversation by its full session id, wherever it ran. */

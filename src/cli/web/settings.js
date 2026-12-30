@@ -2,7 +2,7 @@
 // computer stays awake, when chain reactions end by themselves, the Claude account, what Telegram and
 // the apps tell you, and new versions.
 
-const settings = { roots: null, power: null, account: null, update: null, /** What new tasks start with, from your change until it's saved. */ setup: null }
+const settings = { roots: null, power: null, account: null, update: null, /** The form of a branch's name while it's typed, and what it gives. */ names: null, /** What new tasks start with, from your change until it's saved. */ setup: null }
 const SWITCHING = ['waiting', 'starting', 'link', 'checking']
 const UPDATING = ['installing', 'restarting']
 
@@ -56,6 +56,7 @@ function settingsView() {
     setupPart(),
     chainsPart(),
     rootsPart(),
+    namesPart(),
     powerPart(now),
     accountPart(),
     tellsPart(),
@@ -108,6 +109,45 @@ function rootsPart() {
       r.roots.length > 1 && button('Remove', `root-${f.path}`, set('remove', f.path, { undo: () => set('add', f.path) }), { name: `Remove ${f.name}` })))),
     r.suggestions.slice(0, 3).map(f => h('div.line', { 'data-key': f.path }, h('div.side', h('div', h('p.soft', f.name), h('p.soft', `${f.path} · ${f.repos} projects`)), button('Add', `root-${f.path}`, set('add', f.path), { name: `Add ${f.name}` })))),
     leads('Add another', '', () => rootSheet(() => loadSettings()))))
+}
+
+/** What the chats, branches and commits of new tasks are called: a label or none, and the form of a branch's name. */
+function namesPart() {
+  const n = state.snapshot.naming
+  if (!n) return null
+  const set = async (what, o = {}) => {
+    const result = await ask('settings.naming', what)
+    if (result.ok) state.snapshot.naming = result.data
+    if (!result.ok || o.said) toast(result.ok ? o.said : result.error, { bad: !result.ok })
+    // Not over what has been typed since.
+    if (result.ok) for (const key of Object.keys(what)) delete typed[`naming-${key}`]
+    settings.names = null
+    render()
+    refresh()
+  }
+  // What the form would give, while it's typed: the machine says, as it knows what git takes.
+  const preview = async text => {
+    const mine = (settings.names = { text, note: null })
+    await pause(300)
+    if (settings.names !== mine) return
+    const result = await ask('settings.naming', { branches: text, dry: true })
+    if (settings.names !== mine) return
+    mine.bad = !result.ok
+    mine.note = result.ok ? `For example ${result.data.example.branch}` : result.error
+    render()
+  }
+  typed['naming-label'] ??= n.label ?? ''
+  typed['naming-branches'] ??= n.branches ?? ''
+  const label = () => set({ label: typed['naming-label'] }, { said: 'Saved. It goes for new tasks.' })
+  const branches = () => set({ branches: typed['naming-branches'] }, { said: 'Saved. It goes for new tasks.' })
+  const now = settings.names
+  return part('names', 'Names', null, h('div.group.rows',
+    toggle('Label new tasks', Boolean(n.label), on => set({ label: on ? 'Afterhours' : null }), { hint: n.label ? `Chats and commits start with it, so you can tell them from your own: ${n.example.commit}. It shows on pull requests too.` : 'Off: chats, branches, commits and pull requests say nothing of Afterhours.' }),
+    n.label && h('div.line', { 'data-key': 'label' }, h('div.side', field('naming-label', 'Label', { send: label }), button('Save', 'naming-label', label))),
+    h('div.line', { 'data-key': 'branches' }, h('p', 'Branch names'),
+      h('div.side', field('naming-branches', 'Form of a branch’s name', { placeholder: 'feature/{words}', plain: true, send: branches, input: preview }), button('Save', 'naming-branches', branches)),
+      h('p', { class: `soft${now?.bad ? ' fail' : ''}`, role: 'status', 'data-key': 'example' }, now?.note ?? `For example ${n.example.branch}`),
+      h('p.soft', { 'data-key': 'how' }, '{words} is the task, {user} your git name, {ticket} an ID like ABC-123 from the prompt. Empty: just the task.'))))
 }
 
 function powerPart(now) {

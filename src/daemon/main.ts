@@ -5,6 +5,7 @@ import statusScript from '../../bin/cq-statusline.sh' with { type: 'text' }
 import { basename, join } from 'node:path'
 import { checks } from '../cli/doctor'
 import { updateByHand } from '../cli/install'
+import { attributionIn } from './attribution'
 import { localHost, pageInfo, Web } from '../cli/web'
 import { BRAND } from '../shared/brand'
 import {
@@ -168,6 +169,7 @@ export async function runDaemon(): Promise<void> {
     uploadsDir: paths.uploads,
     procs: systemProcs,
     models: () => offeredModels(getConfig()),
+    attribution: dir => attributionIn(dir).commit,
     conversationExists: sessionId => findConversation(sessionId) !== null,
     resuming: sessionId => {
       try {
@@ -208,7 +210,7 @@ export async function runDaemon(): Promise<void> {
   // Asks Claude Code for its models again (set below, once it's watching).
   let refreshModels = () => {}
 
-  const chats = chatSource({ store, liveSessions: () => liveSessions() })
+  const chats = chatSource({ store, liveSessions: () => liveSessions(), label: () => config.naming.label })
   const watcher = new SessionWatcher({
     liveSessions: () => liveSessions(),
     conversation: s => liveConversation(s),
@@ -687,6 +689,14 @@ export async function runDaemon(): Promise<void> {
   const startedAs = selfCommand().length === 1 ? binaryStamp() : null
   let ticks = 0
   let watchTicks = 0
+  // The names older versions gave chats go from the ones there are, too: once, and not while a label is wanted.
+  try {
+    const n = chats.dropOldNames()
+    if (n > 0) log(`took “${BRAND.name}:” off the names of ${n} chat${n === 1 ? '' : 's'} an older version started`)
+  } catch (err) {
+    log(`couldn't rename the chats an older version started: ${err instanceof Error ? err.message : err}`)
+  }
+
   const timer = setInterval(async () => {
     if (startedAs && ++ticks % 30 === 0 && binaryStamp() !== startedAs) {
       log('a new version was installed; restarting into it')

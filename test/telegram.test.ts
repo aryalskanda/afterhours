@@ -149,6 +149,7 @@ function setup(o: { mac?: FakePower; git?: BranchGit; wifi?: boolean; account?: 
     each: folder => chatList.filter(c => !folder || c.cwd === folder),
     nameOf: job => job.name,
     dropOldName: () => {},
+    dropOldNames: () => 0,
     get: sessionId => chatList.find(c => c.sessionId === sessionId) ?? null,
     rename: (id, title) => {
       const c = chatList.find(x => x.sessionId === id)
@@ -467,7 +468,7 @@ describe('updates', () => {
     const h = await paired({ updates: computer({ byHand: brew }).updates })
     await h.say('/settings')
     expect(h.api.last().html).toContain('<b>0.8.0</b> is out. It came with Homebrew. On the computer, run:\n<code>brew upgrade afterhours</code>')
-    expect(labels(h, h.api.last().id).at(-1)).toBe('Chain reactions')
+    expect(labels(h, h.api.last().id).slice(-2)).toEqual(['Chain reactions', 'Names'])
     const upToDate = await paired({ updates: computer({ byHand: brew, latest: null }).updates })
     await upToDate.say('/settings')
     expect(upToDate.api.last().html).toContain('Version: <b>0.7.0</b>.\n')

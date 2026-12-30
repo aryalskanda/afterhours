@@ -575,8 +575,10 @@ async function readUntil(proc: { stdout: ReadableStream<Uint8Array> }, what: Reg
   return out
 }
 
-test('cq help and the installers’ last words name it', () => {
-  expect(Bun.spawnSync([...cq, 'help'], { env: scratch(join(root, 'help'), 1) }).stdout.toString()).toMatch(/^ {2}cq web +/m)
+test('cq help and the installers’ last words name it', async () => {
+  // Not spawnSync: on Windows, Bun's sometimes throws "Out of memory" as it reads what this prints.
+  const help = Bun.spawn([...cq, 'help'], { env: scratch(join(root, 'help'), 1), stdout: 'pipe' })
+  expect(await new Response(help.stdout).text()).toMatch(/^ {2}cq web +/m)
   expect(readFileSync(join(repo, 'install.ps1'), 'utf8')).toContain('web)"')
 })
 

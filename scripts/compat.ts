@@ -215,10 +215,25 @@ try {
     if (!row.branch || !row.work_dir) throw new Error("the job didn't get its own branch")
     if (existsSync(join(repo, 'branch.txt'))) throw new Error('the work landed in the main checkout')
     const subject = git('log', '-1', '--format=%s', row.branch)
-    if (!subject.startsWith(`${BRAND.name} #${id}`)) throw new Error(`the branch has no task commit (last: ${subject})`)
+    if (!subject.startsWith('Create a file named branch.txt')) throw new Error(`the branch has no task commit (last: ${subject})`)
     if (!git('show', '--name-only', '--format=', row.branch).split('\n').includes('branch.txt')) throw new Error('branch.txt is not on the branch')
     console.log(`   ${row.branch}: ${subject}`)
     if (titleOf(row) !== 'Checkout speed') throw new Error(`the chat is called “${titleOf(row)}”, not the name it was given`)
+    // Nothing that can be pushed, nor Claude Code's list of chats, says who queued it.
+    const shared = [git('log', '--all', '--format=%an %ae %cn %ce %B %D'), git('for-each-ref', '--format=%(refname)'), git('ls-tree', '-r', '--name-only', row.branch)].join('\n')
+    if (new RegExp(BRAND.name, 'i').test(shared)) throw new Error(`${BRAND.name} is named in the repo:\n${shared}`)
+  })
+
+  await check('names: a label and a form for branches', async () => {
+    console.log(`   ${await cq('label on')}\n   ${await cq('branches feature/{words}')}`)
+    const id = await queue('q branch new edits: Create a file named label.txt in the current directory containing just the word ok.', 'Label check')
+    const { row } = await settle(id)
+    const subject = git('log', '-1', '--format=%s', row.branch!)
+    console.log(`   ${row.branch}: ${subject}`)
+    if (!row.branch!.startsWith('feature/label-check')) throw new Error(`the branch is called ${row.branch}`)
+    if (!subject.startsWith(`${BRAND.name} #${id}: `)) throw new Error(`the commit has no label (${subject})`)
+    const names = readFileSync(row.transcript_path!, 'utf8').split('\n').filter(line => line.includes('"custom-title"'))
+    if (!names.at(-1)?.includes(`${BRAND.name}: Label check`)) throw new Error(`the chat has no label: ${names.at(-1) ?? 'no name'}`)
   })
 
   const limits = openDb().query<{ value: string }, []>(`SELECT value FROM kv WHERE key = 'limits'`).get()

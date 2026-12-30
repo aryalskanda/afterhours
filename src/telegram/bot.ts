@@ -15,9 +15,11 @@ import { formatClock } from '../daemon/limits'
 import { parseClockTime } from '../daemon/digest'
 import { taskLogLines } from '../daemon/tasklog'
 import { parseSteps, type Playbook, type Playbooks } from '../daemon/playbooks'
-import type { ChainFocus, ChainInfo, ChainSettings, Digest, DigestPr, UpdateInfo } from '@afterhours/protocol'
+import { USUAL_LABEL, type ChainFocus, type ChainInfo, type ChainSettings, type Digest, type DigestPr, type Naming, type UpdateInfo } from '@afterhours/protocol'
 import type { Chains } from '../daemon/chains'
+import { attributionIn } from '../daemon/attribution'
 import { settleBranch, stackBelow, type BranchGit } from '../daemon/branches'
+import { changeNaming } from '../daemon/naming'
 import { SIGNED_OUT, type AuthStatus, type SwitchState } from '../daemon/account'
 import type { PowerControl } from '../daemon/power'
 import type { Updates } from '../daemon/updates'
@@ -106,6 +108,8 @@ type Pending =
   | { kind: 'logincode' }
   /** Settings → Today digest → Other time: the time you type. */
   | { kind: 'digesttime' }
+  /** Settings → Names: the label, or the form of a branch's name, that you type. */
+  | { kind: 'naming'; what: 'label' | 'branches' }
   /** A chain reaction: what to look for in your own words (for the one under way, or the card), or a folder's name. */
   | { kind: 'chainwords'; chain?: number }
   | { kind: 'chainfolder' }
@@ -1079,6 +1083,16 @@ export class TelegramBridge {
         await this.send(chat, ui.digestSettingsView(at))
         return
       }
+      case 'naming': {
+        const problem = this.setNaming({ [p.what]: text })
+        if (problem) {
+          this.setPending(p)
+          await this.sendText(chat, `${problem} Try again, or tap Settings to leave it.`)
+          return
+        }
+        await this.send(chat, ui.namingView(this.o.config().naming))
+        return
+      }
       case 'chainwords': {
         const c = p.chain === undefined ? null : (this.o.chains?.get(p.chain) ?? null)
         if (c && c.stage !== 'ended') {
@@ -1659,6 +1673,15 @@ export class TelegramBridge {
     config.folders.roots = roots.filter((_, i) => i !== n)
     this.o.saveConfig(config)
     return `Stopped using ${this.folderName(gone)}.`
+  }
+
+  /** What work is called here; why not, when that can't be. */
+  private setNaming(change: Partial<Naming>): string | null {
+    const config = this.o.config()
+    const r = changeNaming(config.naming, change)
+    if (!r.ok) return r.error
+    this.o.saveConfig({ ...config, naming: r.naming })
+    return null
   }
 
   private settingsView(): ui.View {
@@ -2490,7 +2513,7 @@ export class TelegramBridge {
           return together > 1 ? `Tap again to throw away all ${together} features on this chain reaction’s branch.` : `Tap again to throw away #${id}'s branch.`
         }
         if (op === 'pr' && !(await this.secondTap(chat, message, 'Yes, push it'))) return `Tap again to push #${id}'s branch and open a pull request.`
-        const r = await settleBranch(this.o.store, git, id, op, { chains: this.o.chains, all: true })
+        const r = await settleBranch(this.o.store, git, id, op, { chains: this.o.chains, all: true, naming: this.o.config().naming, attribution: attributionIn })
         await this.sendText(chat, r.text)
         return r.ok ? (op === 'merge' ? 'Merged.' : op === 'pr' ? 'Pull request opened.' : 'Thrown away.') : "It didn't work."
       }
@@ -2709,6 +2732,22 @@ export class TelegramBridge {
         if (at) await this.edit(chat, at, view)
         else await this.send(chat, view)
         return choice ? (this.o.config().digest.at ? `Every day at ${this.o.config().digest.at}.` : 'Digest off.') : undefined
+      }
+      case 'nm': {
+        // Settings → Names: l the label on or off, lt another one, bt the form of a branch's name, b back to the usual.
+        const what = parts[1]
+        if (what === 'lt' || what === 'bt') {
+          this.setPending({ kind: 'naming', what: what === 'lt' ? 'label' : 'branches' })
+          if (what === 'lt') await this.ask(chat, 'What should be in front? A word or two, or an emoji.', USUAL_LABEL)
+          else await this.ask(chat, 'How are branches named? {words} is where the task’s words go; {user} is your git name and {ticket} an ID like ABC-123 from the prompt.', 'feature/{words}')
+          return 'Waiting for it.'
+        }
+        if (what === 'l') this.setNaming({ label: this.o.config().naming.label ? null : USUAL_LABEL })
+        if (what === 'b') this.setNaming({ branches: null })
+        const view = ui.namingView(this.o.config().naming)
+        if (at) await this.edit(chat, at, view)
+        else await this.send(chat, view)
+        return what ? 'Saved. It goes for new tasks.' : undefined
       }
       case 'ch': {
         // Settings → Chain reactions: t opens a tab, everything else sets something (a model's name may have a ":").

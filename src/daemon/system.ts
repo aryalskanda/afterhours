@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
-import type { DiffFile } from '@afterhours/protocol'
+import { branchNames, PLAIN, type DiffFile, type Naming } from '@afterhours/protocol'
 import { BRAND } from '../shared/brand'
 import { cleanEnv } from '../shared/config'
 
@@ -12,20 +12,6 @@ export interface Worktree {
   branch: string
   /** The commit it started from. */
   base: string
-}
-
-/** "Add a dark mode toggle!" → "add-a-dark-mode-toggle". */
-export function branchSlug(text: string): string {
-  const slug = text
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .split('-')
-    .slice(0, 5)
-    .join('-')
-    .slice(0, 40)
-    .replace(/-+$/, '')
-  return slug || 'task'
 }
 
 /**
@@ -70,7 +56,35 @@ async function topLevel(dir: string): Promise<string | null> {
   return r.code === 0 ? r.out.trim() : null
 }
 
-/** The top of a worktree this program made for a task (`.claude/worktrees/afterhours-…`); null for any other folder. */
+/**
+ * What says a worktree or a branch is a task's, now that its name doesn't: a file in the worktree's own
+ * git folder, and `branch.<name>.afterhours` in the repo's config. Both stay on this computer (nothing of
+ * them is ever pushed), and git removes them with the worktree or the branch.
+ */
+const MARK = BRAND.slug
+export const branchMark = (branch: string) => `branch.${branch}.${MARK}`
+
+/** Every branch there is, here and on the remotes (as last fetched), without the remote's name. */
+async function branchesOf(root: string): Promise<string[]> {
+  const r = await gitText(['-C', root, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])
+  return r.out.split('\n').filter(Boolean).map(ref => ref.replace(/^refs\/(heads|remotes\/[^/]+)\//, ''))
+}
+
+/** Whether a new branch can't have this name: one has it, or is in its way (`a` and `a/b` can't both be). */
+function isTaken(name: string, branches: string[]): boolean {
+  const n = name.toLowerCase()
+  // A Mac's and Windows' disks don't tell Fix from fix.
+  return branches.some(b => {
+    const other = b.toLowerCase()
+    return other === n || other.startsWith(`${n}/`) || n.startsWith(`${other}/`)
+  })
+}
+
+/**
+ * The top of a worktree this program made for a task; null for any other folder, Claude Code's own
+ * worktrees beside ours too. What's uncommitted there may be thrown away, so its name is no proof
+ * (only the names from before 0.13.0, `afterhours-14`, which had no mark).
+ */
 async function ourWorktree(dir: string): Promise<string | null> {
   const top = existsSync(dir) ? await topLevel(dir) : null
   if (!top) return null
@@ -78,8 +92,21 @@ async function ourWorktree(dir: string): Promise<string | null> {
   const [mine, shared] = await Promise.all([gitText(['-C', top, 'rev-parse', '--git-dir']), gitText(['-C', top, 'rev-parse', '--git-common-dir'])])
   const linked = mine.code === 0 && shared.code === 0 && resolve(top, mine.out.trim()) !== resolve(top, shared.out.trim())
   const parent = dirname(top)
-  return linked && basename(top).startsWith(`${BRAND.slug}-`) && basename(parent) === 'worktrees' && basename(dirname(parent)) === '.claude' ? top : null
+  if (!linked || basename(parent) !== 'worktrees' || basename(dirname(parent)) !== '.claude') return null
+  return existsSync(join(resolve(top, mine.out.trim()), MARK)) || /^afterhours-\d+$/.test(basename(top)) ? top : null
 }
+
+/** A folder in `parent` that isn't there yet: `name`, else name-2, name-3… */
+function freeFolder(parent: string, name: string): string {
+  const dir = join(parent, name)
+  for (let n = 1; ; n++) {
+    const next = n === 1 ? dir : `${dir}-${n}`
+    if (!existsSync(next)) return next
+  }
+}
+
+/** With no git identity (a fresh server, a container), commits are signed the way Claude Code signs its own there. */
+const NOBODY = ['-c', 'user.name=Claude', '-c', 'user.email=noreply@anthropic.com']
 
 /** Most files a diff lists; a task that touched more says so. */
 const MAX_DIFF_FILES = 500
@@ -149,9 +176,11 @@ export const git = {
   /**
    * A new branch in its own worktree under <repo>/.claude/worktrees (where Claude Code keeps its
    * own), starting from your last commit, or from `base` (an earlier task's branch, to build on
-   * it). Null when the folder isn't a git repo with a commit, or `base` is gone.
+   * it). Null when the folder isn't a git repo with a commit, or `base` is gone. The branch gets the
+   * first name for `text` that's free here and on the remotes, and isn't in `taken` (`naming`: how the machine wants them).
    */
-  async worktree(projectDir: string, jobId: number, prompt: string, base?: string): Promise<Worktree | null> {
+  async worktree(projectDir: string, jobId: number, text: string, base?: string, o: { naming?: Naming; taken?: string[] } = {}): Promise<Worktree | null> {
+    const naming = o.naming ?? PLAIN
     const top = await run(['git', '-C', projectDir, 'rev-parse', '--show-toplevel'])
     if (top.code !== 0) return null
     const root = top.out.trim()
@@ -162,10 +191,16 @@ export const git = {
     // Keeps the worktrees out of your repo's `git status`.
     const ignore = join(parent, '.gitignore')
     if (!existsSync(ignore)) writeFileSync(ignore, '*\n')
-    const dir = join(parent, `${BRAND.slug}-${jobId}`)
-    const branch = `${BRAND.slug}/${jobId}-${branchSlug(prompt)}`
+    const user = naming.branches?.includes('{user}') ? (await gitText(['-C', root, 'config', 'user.name'])).out.trim() : null
+    const taken = [...(await branchesOf(root)), ...(o.taken ?? [])]
+    const branch = branchNames(naming, { id: jobId, text, user }).find(name => !isTaken(name, taken))
+    if (!branch) return null
+    const dir = freeFolder(parent, branch.replaceAll('/', '-'))
     const add = await run(['git', '-C', root, 'worktree', 'add', '-b', branch, dir, head.out.trim()])
     if (add.code !== 0) return null
+    const own = await gitText(['-C', dir, 'rev-parse', '--git-dir'])
+    if (own.code === 0) writeFileSync(join(resolve(dir, own.out.trim()), MARK), `${jobId}\n`)
+    await gitText(['-C', root, 'config', branchMark(branch), 'true'])
     const rel = relative(root, realpathSync(projectDir))
     return { dir: rel && !rel.startsWith('..') ? join(dir, rel) : dir, branch, base: head.out.trim() }
   },
@@ -239,12 +274,13 @@ export const git = {
    * Merges a task's branch into whatever your checkout has checked out, as a merge commit, then
    * removes its worktree and branch. Only into a checkout with nothing uncommitted, and only if it
    * merges cleanly (otherwise nothing changes). `keep`: something is still at work in the
-   * worktree, so only what's committed is merged, and the worktree and branch stay.
+   * worktree, so only what's committed is merged, and the worktree and branch stay. `rest`: the
+   * message for what isn't committed there yet.
    */
-  async mergeBranch(projectDir: string, branch: string, worktree: string | null, message: string, o: { keep?: boolean } = {}): Promise<{ ok: boolean; text: string }> {
+  async mergeBranch(projectDir: string, branch: string, worktree: string | null, message: string, o: { keep?: boolean; rest?: string } = {}): Promise<{ ok: boolean; text: string }> {
     const top = await topLevel(projectDir)
     if (!top) return { ok: false, text: `${projectDir} isn't a git repo any more.` }
-    if (!o.keep && worktree && existsSync(worktree)) await git.commitAll(worktree, message)
+    if (!o.keep && worktree && existsSync(worktree)) await git.commitAll(worktree, o.rest ?? message)
     const dirty = await gitText(['-C', top, 'status', '--porcelain', '--untracked-files=no'])
     if (dirty.code !== 0) return { ok: false, text: 'Git couldn’t read your checkout.' }
     if (dirty.out.trim()) return { ok: false, text: 'Your checkout has uncommitted changes. Commit or stash them, then merge.' }
@@ -252,7 +288,7 @@ export const git = {
     if (!current) return { ok: false, text: 'Your checkout isn’t on a branch, so there’s nothing to merge into.' }
     if (current === branch) return { ok: false, text: `Your checkout is on ${branch} already.` }
     const named = (await gitText(['-C', top, 'config', 'user.email'])).out.trim() !== ''
-    const identity = named ? [] : ['-c', `user.name=${BRAND.name}`, '-c', `user.email=${BRAND.slug}@localhost`]
+    const identity = named ? [] : NOBODY
     const merge = await gitText(['-C', top, ...identity, 'merge', '--no-ff', '--no-edit', '-m', message, branch], { timeoutMs: 120_000 })
     if (merge.code !== 0) {
       await gitText(['-C', top, 'merge', '--abort'])
@@ -294,10 +330,13 @@ export const git = {
     return (await gitText(['-C', top, 'merge', '--ff-only', '--quiet', yours])).code === 0
   },
 
-  /** Goes on on a new branch in a worktree, from where it is, uncommitted changes and all. */
+  /** Goes on on a new branch in a worktree, from where it is, uncommitted changes and all. False when the name is taken. */
   async branchOff(dir: string, name: string): Promise<boolean> {
     const top = await ourWorktree(dir)
-    return top !== null && (await gitText(['-C', top, 'switch', '--quiet', '-c', name])).code === 0
+    if (!top || isTaken(name, await branchesOf(top))) return false
+    if ((await gitText(['-C', top, 'switch', '--quiet', '-c', name])).code !== 0) return false
+    await gitText(['-C', top, 'config', branchMark(name), 'true'])
+    return true
   },
 
   /** Removes a branch and its worktree when it holds nothing of its own: no commit that no other branch has. */
@@ -344,9 +383,8 @@ export const git = {
     await run(['git', '-C', dir, 'add', '-A'])
     const unchanged = await run(['git', '-C', dir, 'diff', '--cached', '--quiet'])
     if (unchanged.code === 0) return false
-    // A fresh server or container often has no git identity; then the commit is signed as Afterhours.
     const named = (await run(['git', '-C', dir, 'config', 'user.email'])).out.trim() !== ''
-    const identity = named ? [] : ['-c', `user.name=${BRAND.name}`, '-c', `user.email=${BRAND.slug}@localhost`]
+    const identity = named ? [] : NOBODY
     return (await run(['git', '-C', dir, ...identity, 'commit', '--no-verify', '-m', message])).code === 0
   },
 }

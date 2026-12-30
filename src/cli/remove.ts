@@ -11,6 +11,7 @@ import { folderLabel } from '../daemon/folder-suggest'
 import { oneLine, taskTitle } from '../daemon/format'
 import { endProcesses, systemProcs } from '../daemon/procs'
 import { Store } from '../daemon/store'
+import { branchMark } from '../daemon/system'
 import { tmuxInUse } from '../daemon/tmux'
 import { findHost } from '../daemon/winterm'
 import { desktopLid, RULE_FILES } from '../platform/linux-lid'
@@ -220,10 +221,17 @@ async function daemonPid(c: Computer): Promise<number | null> {
 
 /** The branches Afterhours made in a project whose work is in no other branch there, the newest first. */
 async function unmerged(dir: string): Promise<string[]> {
-  const ours = `${BRAND.slug}/*`
+  // Marked in the repo's config as they're made (daemon/system.ts); before 0.13.0 their name said it.
+  const [there, marked] = await Promise.all([
+    runAsync(['git', '-C', dir, 'for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads']),
+    runAsync(['git', '-C', dir, 'config', '--name-only', '--get-regexp', `^branch\\..*\\.${BRAND.slug}$`]),
+  ])
+  const marks = new Set(marked.ok ? marked.out.split('\n').map(line => line.trim()) : [])
+  const ours = there.ok ? there.out.split('\n').map(line => line.trim()).filter(b => b.startsWith(`${BRAND.slug}/`) || marks.has(branchMark(b))) : []
+  if (ours.length === 0) return []
   // All commits that only those branches have; where a branch ends, its name comes along (%D).
-  const only = [`--branches=${ours}`, '--not', `--exclude=${ours}`, '--branches', `--exclude=*/${ours}`, '--remotes']
-  const r = await runAsync(['git', '-C', dir, 'log', '--format=%D', `--decorate-refs=refs/heads/${ours}`, ...only])
+  const only = [...ours.map(b => `refs/heads/${b}`), '--not', ...ours.map(b => `--exclude=${b}`), '--branches', ...ours.map(b => `--exclude=*/${b}`), '--remotes']
+  const r = await runAsync(['git', '-C', dir, 'log', '--format=%D', ...ours.map(b => `--decorate-refs=refs/heads/${b}`), ...only])
   return r.ok ? r.out.split(/[\n,]/).map(name => name.trim()).filter(Boolean) : []
 }
 
