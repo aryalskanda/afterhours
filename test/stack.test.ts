@@ -43,7 +43,8 @@ test('a pull request for the newest lists every task in it', async () => {
   const t = three()
   const [a, b, c] = t.ids as [number, number, number]
   await settleBranch(t.store, t.git, c, 'pr')
-  expect(t.calls[0]).toContain(`- #${a}: Make it blue\n- #${b}: Make it bold\n- #${c}: Add a footer`)
+  void b
+  expect(t.calls[0]).toBe(`pr afterhours/${c}\nAdd a footer\n\nThis has several changes, one commit each:\n- Make it blue\n- Make it bold\n- Add a footer`)
   expect(t.store.getJob(a)!.branchNote).toBe(`In #${c}'s pull request`)
 })
 
@@ -53,4 +54,22 @@ test('throwing away a task others build on is refused; the newest can go', async
   expect(await settleBranch(t.store, t.git, b, 'discard')).toMatchObject({ ok: false, code: 'invalid', text: `#${c} builds on #${b}: discard #${c} first, or merge it (that merges both).` })
   expect(await settleBranch(t.store, t.git, c, 'discard')).toMatchObject({ ok: true })
   expect(await settleBranch(t.store, t.git, b, 'discard')).toMatchObject({ ok: true })
+})
+
+test('a pull request and a merge say who made them only with a label; without one, what Claude Code would', async () => {
+  const attribution = () => ({ commit: '', pr: '🤖 Generated with Claude Code' })
+  const messages: string[] = []
+  const git = (t: ReturnType<typeof three>): BranchGit => ({ ...t.git, mergeBranch: async (_d, _b, _w, message, o) => (messages.push(message, o!.rest!), { ok: true, text: 'Merged' }) })
+  const plain = three()
+  await settleBranch(plain.store, git(plain), plain.ids[0]!, 'pr', { attribution })
+  expect(plain.calls[0]).toBe(`pr afterhours/${plain.ids[0]}\nMake it blue\n\n🤖 Generated with Claude Code`)
+  await settleBranch(plain.store, git(plain), plain.ids[2]!, 'merge')
+  const on = three()
+  const naming = { label: 'Afterhours', branches: null }
+  await settleBranch(on.store, git(on), on.ids[2]!, 'pr', { attribution, naming })
+  const [a, b, c] = on.ids
+  expect(on.calls[0]).toContain(`This builds on earlier tasks, one commit each:\n- #${a}: Make it blue\n- #${b}: Make it bold\n- #${c}: Add a footer\n\nFrom Afterhours tasks #${a}–#${c}.`)
+  const more = three()
+  await settleBranch(more.store, git(more), more.ids[0]!, 'merge', { naming })
+  expect(messages).toEqual([`Merge branch 'afterhours/${plain.ids[2]}'`, 'Add a footer', `Merge Afterhours #${more.ids[0]}: Make it blue`, 'Make it blue'])
 })

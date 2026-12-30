@@ -2,7 +2,6 @@
 // ends with a numbered list, and each idea that's built becomes a task of its own.
 
 import type { ChainFocus, ChainIdea } from '@afterhours/protocol'
-import { BRAND } from '../shared/brand'
 
 /** One idea as the list has it. */
 export interface FoundIdea {
@@ -120,7 +119,7 @@ export function featurePrompt(o: { idea: Pick<ChainIdea, 'title' | 'why' | 'what
         : []),
       '- Run it and try the feature the way a user would, on a free port, and fix what is wrong. Then run the project’s own checks and tests, and add tests where the project has them.',
       '- Stop every server and background command you started before you finish.',
-      ...(o.own ? [`- Don't commit, push or switch branches: ${BRAND.name} commits your work when you're done.`] : []),
+      ...(o.own ? [`- Don't commit, push or switch branches: your work is committed for you when you're done.`] : []),
       '- End with two or three sentences: what changed, and how you checked it.',
     ].join('\n'),
   ].join('\n\n')

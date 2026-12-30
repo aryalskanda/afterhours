@@ -2,6 +2,7 @@
 // push events. Both sides validate everything they receive.
 
 import { z } from 'zod'
+import { MAX_LABEL, MAX_PATTERN } from './naming'
 
 export const PROTOCOL = 1
 
@@ -455,6 +456,15 @@ export type ChainInfo = z.infer<typeof ChainInfo>
 /** Null: the machine's defaults for tasks. */
 const ChainModel = z.object({ model: z.string().max(80).nullable(), effort: Effort.nullable() })
 
+/** What a machine has its tasks' chats, branches, commits and pull requests called (naming.ts), and what that looks like. */
+export const NamingInfo = z.object({
+  label: z.string().nullable(),
+  branches: z.string().nullable(),
+  /** One task's chat, branch and commit with these. */
+  example: z.object({ chat: z.string(), branch: z.string(), commit: z.string() }),
+})
+export type NamingInfo = z.infer<typeof NamingInfo>
+
 /** One set of settings for every chain reaction on the machine. */
 export const ChainSettings = z.object({
   /** Minutes it waits for an answer before it goes ahead; 0: it doesn't ask. */
@@ -728,6 +738,17 @@ export const Request = z.discriminatedUnion('type', [
   withId({ type: z.literal('folders.roots'), browse: z.string().max(4096).optional() }),
   /** When the daily digest comes ("21:00", local time on the machine); null turns it off. */
   withId({ type: z.literal('settings.digest'), at: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable() }),
+  /**
+   * Owners: what the machine has its work called (feature `naming`; what's left out stays, null turns it
+   * off). `label`: in front of chats, commits and branches; `branches`: the form of a branch's name, like
+   * "feature/{words}". `dry`: nothing is saved. The answer's data: NamingInfo, as it would be.
+   */
+  withId({
+    type: z.literal('settings.naming'),
+    label: z.string().trim().max(MAX_LABEL).nullable().optional(),
+    branches: z.string().trim().max(MAX_PATTERN).nullable().optional(),
+    dry: z.boolean().optional(),
+  }),
   /** A task's log: the engine's lines about it, and (with screens allowed) its terminal's last lines (data: TaskLog). */
   withId({ type: z.literal('log'), job: z.number().int() }),
   /** The machine's playbooks (data: { playbooks: Playbook[] }). */
@@ -1037,6 +1058,8 @@ export const Snapshot = z.object({
   modelNames: z.record(z.string(), z.string()).optional(),
   /** When the daily digest comes ("21:00"), or null when it's off. Missing: the machine has none. */
   digestAt: z.string().nullable().optional(),
+  /** What the machine has its work called (`settings.naming`). Missing from older machines. */
+  naming: NamingInfo.optional(),
   /** What the Telegram bot tells you about: everything, only what needs you and how tasks end, or nothing. Missing without a bot. */
   notify: z.enum(['all', 'important', 'off']).optional(),
   /** The chain reactions under way, and what every one goes by. Missing: the machine has none to offer. */

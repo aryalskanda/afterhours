@@ -7,12 +7,12 @@ import { projectStoreDir, type LiveSession } from '../src/daemon/sessions'
 import { Store } from '../src/daemon/store'
 import type { JobSpec } from '../src/shared/types'
 
-function setup() {
+function setup(naming: { label: string | null } = { label: null }) {
   const claudeDir = mkdtempSync(join(tmpdir(), 'cq-chats-'))
   const project = mkdtempSync(join(tmpdir(), 'cq-shop-'))
   const store = new Store(':memory:')
   let live: LiveSession[] = []
-  const chats = chatSource({ store, liveSessions: () => live, claudeDir })
+  const chats = chatSource({ store, liveSessions: () => live, claudeDir, label: () => naming.label })
   const path = (id: string) => join(projectStoreDir(project, claudeDir), `${id}.jsonl`)
   const write = (id: string, title: string) => {
     mkdirSync(projectStoreDir(project, claudeDir), { recursive: true })
@@ -161,5 +161,46 @@ describe('a chat named “Afterhours: …” by an older version', () => {
     h.chats.dropOldName('a')
     h.chats.dropOldName('gone')
     expect(readFileSync(h.path('a'), 'utf8')).toBe(before)
+  })
+
+  test('every one a task was in loses it when a new version starts, once; an open one again when it closes, and yours stay', () => {
+    const h = setup()
+    h.write('a', 'Checkout speed')
+    add(h, 'Afterhours: Make the checkout faster')
+    // Named so by you, in a chat no task was ever in.
+    h.write('mine', 'Mine')
+    writeFileSync(h.path('mine'), `${readFileSync(h.path('mine'), 'utf8')}${JSON.stringify({ type: 'custom-title', customTitle: 'Afterhours: ideas' })}\n`)
+    const mine = readFileSync(h.path('mine'), 'utf8')
+    h.store.updateJob(h.queue().id, { sessionId: 'a' })
+    h.open('a')
+    expect(h.chats.dropOldNames()).toBe(1)
+    expect(names(h).at(-1)).toBe('Checkout speed')
+    // Claude Code writes the name it knows again, for as long as it has the chat open.
+    add(h, 'Afterhours: Make the checkout faster')
+    h.open(null)
+    h.chats.settleNames()
+    expect(names(h).at(-1)).toBe('Checkout speed')
+    expect(h.chats.dropOldNames()).toBe(0)
+    expect(readFileSync(h.path('mine'), 'utf8')).toBe(mine)
+  })
+
+  test('with a label on, it stays, shows, and outlives a rename', () => {
+    const naming = { label: 'Afterhours' as string | null }
+    const h = setup(naming)
+    writeFileSync(join((h.write('a', 'x'), h.path('a'))), JSON.stringify({ type: 'user', cwd: h.project, message: { role: 'user', content: 'Hello' } }) + '\n')
+    add(h, 'Afterhours: Dark mode')
+    const j = h.store.updateJob(h.queue().id, { sessionId: 'a' })
+    expect(h.chats.dropOldNames()).toBe(0)
+    h.chats.dropOldName('a')
+    expect(names(h)).toEqual(['Afterhours: Dark mode'])
+    expect([h.chats.get('a')!.title, h.chats.nameOf(j)]).toEqual(['Afterhours: Dark mode', 'Afterhours: Dark mode'])
+    h.chats.rename('a', 'Night colours')
+    expect(names(h).at(-1)).toBe('Afterhours: Night colours')
+    h.chats.rename('a', 'Afterhours: Dusk')
+    expect(names(h).at(-1)).toBe('Afterhours: Dusk')
+    // Off again: the clean-up that had to wait.
+    naming.label = null
+    expect(h.chats.dropOldNames()).toBe(1)
+    expect(h.chats.get('a')!.title).toBe('Dusk')
   })
 })

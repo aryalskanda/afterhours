@@ -145,7 +145,7 @@ async function until<T>(find: () => T | null | undefined | false, what: string, 
 }
 
 const subjects = (dir: string, ref: string) => sh(dir, 'log', '--reverse', '--format=%s', ref).split('\n')
-const branches = (dir: string) => sh(dir, 'branch', '--list', 'afterhours/*').split('\n').filter(Boolean).length
+const branches = (dir: string) => sh(dir, 'branch', '--list', 'new-features*').split('\n').filter(Boolean).length
 
 /** A controlled one that nobody answers: everything on its list is built, on one branch. */
 async function controlled(): Promise<void> {
@@ -162,7 +162,7 @@ async function controlled(): Promise<void> {
   check(built.length === listed, 'every feature was built', c.ideas.map(i => `${i.title}: ${i.state}${i.note ? ` (${i.note})` : ''}`).join('; '))
   check(branches(tally) === 1, 'on one branch', c.branch ?? 'none')
   const commits = subjects(tally, c.branch!)
-  check(commits.length === built.length + 1 && built.every((i, n) => commits[n + 1] === `Afterhours #${i.job}: ${i.title}`), 'one commit a feature', commits.slice(1).join(' | '))
+  check(commits.length === built.length + 1 && built.every((i, n) => commits[n + 1] === i.title), 'one commit a feature', commits.slice(1).join(' | '))
   check(sh(tally, 'status', '--porcelain') === '' && subjects(tally, 'main').length === 1, 'the checkout is as it was')
   const tests = Bun.spawnSync(['node', '--test'], { cwd: c.workDir!, stdout: 'pipe', stderr: 'pipe' })
   check(tests.exitCode === 0, "the project's tests pass with both")

@@ -25,7 +25,7 @@ bot  Queued #14 · Starting now.
 bot  #14 started … Plan approved (Yes, and use auto mode)
 bot  #14 hit the 5-hour limit · resets 3:30 PM · it continues on its own
 bot  #14 done in 48m · 6 files changed, 212 insertions(+)
-     On branch afterhours/14-add-a-dark-mode-toggle
+     On branch add-a-dark-mode-toggle
      [Follow up] [New task here] [Merge] [Pull request]
 ```
 
@@ -239,7 +239,7 @@ At the computer, type `cq web`. A page opens in your browser that does what your
 
 - **Tasks**: what needs you comes first (permissions, questions, plans, menus in Claude's terminal), and the tab's title counts it. Under it you send a new task: the prompt, screenshots and files (paste them, drop them, or **Attach files**), the folder, and everything a task card in the bot has: a name for a new conversation, or one to go on with (the last one says so; **Another one…** searches every conversation you have, in any folder), which you can rename there too. Then what runs, with **Stop**, **Continue** and **Kill** (open one to see its screen, type into it, press keys and **Rename** its conversation); what waits, to reorder, hold, change or remove; and your usage limits, with a [limit reset](#limit-resets) you haven't used.
 - **Finished**: every task that's over, with search. Open one for Claude's answer, what it changed file by file, **Merge**, **Open a pull request**, **Discard** and a follow-up.
-- **Settings**: what new tasks start with, project folders, when an uncontrolled chain reaction ends, staying awake and sleep, your Claude account, and updating Afterhours.
+- **Settings**: what new tasks start with, project folders, what chats and branches are called, when an uncontrolled chain reaction ends, staying awake and sleep, your Claude account, and updating Afterhours.
 - **Commands**: whether everything works, the command that fixes what doesn't, and every handy command to copy, for setting up and removing it too.
 
 When Afterhours isn't running, `cq web` still opens the last part, so it can help you get it going again.
@@ -408,7 +408,7 @@ Nothing extra to install: Afterhours uses what each system already has.
 
 ## What happens to a task
 
-1. **Start.** For a new conversation on its own branch, Afterhours makes a git worktree under `<repo>/.claude/worktrees/` on a new branch `afterhours/<id>-<words-from-the-prompt>`. Outside a git repo, the task runs in the folder itself. Claude Code then starts with the task's model, effort and mode.
+1. **Start.** For a new conversation on its own branch, Afterhours makes a git worktree under `<repo>/.claude/worktrees/` on a new branch named after the task ([names](#names)). Outside a git repo, the task runs in the folder itself. Claude Code then starts with the task's model, effort and mode.
 2. **Plan.** For `plan` tasks, Afterhours approves the plan when Claude presents it and sends you a copy.
 3. **Permissions and questions** reach you as 🔐 and ❓. No answer means "denied, find another way" or "use your best judgment and list your assumptions".
 4. **Usage limits.** Claude Code's own auto-continue resumes at the reset. If it doesn't, Afterhours types `continue` a few minutes later. If that doesn't take either, it restarts the session. When the limit is back early, Afterhours sees that within minutes and does the same.
@@ -420,7 +420,27 @@ Nothing extra to install: Afterhours uses what each system already has.
 
 **Several tasks in one project don't conflict.** A new task on its own branch starts from the branch of the last finished task in that project that you haven't merged, sent as a pull request or thrown away, so each one builds on the one before. Their branches form one line: **Merge** or **Pull request** on the newest task (the button says **Merge #13–#15**) brings in all of them, one commit per task, with no conflicts, whether or not they depend on each other. Merging an earlier one alone works too. A task others build on can't be thrown away until they're settled. While one task works on its own branch in a project, the next one for that project waits for it (other projects go ahead). `cq stack off` starts every task from your checkout instead, and then tasks on branches of their own run side by side in one project too.
 
-Follow-ups continue in the same worktree and branch. Review a branch with `git log -p main..afterhours/14-…`. Merge it with `git merge`. When you're done with it, remove it with `git worktree remove .claude/worktrees/afterhours-14 && git branch -D afterhours/14-…`.
+Follow-ups continue in the same worktree and branch. Review a branch with `git log -p main..add-a-dark-mode-toggle`. Merge it with `git merge`. When you're done with it, remove it with `git worktree remove .claude/worktrees/add-a-dark-mode-toggle && git branch -D add-a-dark-mode-toggle`.
+
+### Names
+
+Chats, branches, commits, merges and pull requests look as if you had worked with Claude Code yourself: nothing in them says Afterhours. Commits and pull requests end with Claude Code's own attribution line, or without it, as the [`attribution`](https://code.claude.com/docs/en/settings) in your Claude settings says.
+
+Each computer has two settings for it, under **Settings → Names** in the bot, in `cq web`, on the computer's page in the app, and as commands. They go for new tasks; branches and commits that exist keep their names.
+
+- **A label**, off at first, to tell Afterhours' work from your own. `cq label on` puts "Afterhours" in front, `cq label AH` your own word or emoji, and `cq label off` nothing.
+- **How branches are named**, for a convention your company has: `cq branches 'feature/{words}'`. `{words}` is the task, `{user}` your git name, and `{ticket}` an ID like `ABC-123` from the prompt (left out when there is none). `cq branches off` goes back to the usual.
+
+| | Usual | With the label "Afterhours" |
+| --- | --- | --- |
+| Chat | Claude Code's own title | `Afterhours: Add a dark mode toggle` |
+| Branch | `add-a-dark-mode-toggle` | `afterhours/14-add-a-dark-mode-toggle` |
+| Commit | `Add a dark mode toggle` | `Afterhours #14: Add a dark mode toggle` |
+| Merge | `Merge branch 'add-a-dark-mode-toggle'` | `Merge Afterhours #14: Add a dark mode toggle` |
+
+A form for branches goes before the label. When a name is taken, here or on a remote, the branch gets more of the task's words, then a number.
+
+This keeps the name out of what you share. It doesn't hide the program on the computer itself: `~/.afterhours`, its service and its connection to the relay are there to see, and so are the marks in a repo's own `.git` folder by which it knows its branches. Those are never pushed.
 
 ### Watching and taking over
 
@@ -495,6 +515,7 @@ The words before the first colon count as options only if every one of them is a
 | `say <text>` · `keys <keys>` | Type into the running session · press keys in it (`keys 1`, `keys esc`, `keys down enter`) |
 | `y [code]` · `n [code] [note]` · `a [code] <answer>` | Answer a permission, plan review or folder-trust request · answer a question, or pick an option of a menu in Claude's terminal (`a <code> 2`) |
 | `take` · `fork` | For a task that's waiting on a conversation open elsewhere: close it there and continue it · continue in a copy |
+| `label <text>\|on\|off` · `branches <form>\|off` | What new tasks' chats, commits and branches are called ([names](#names)) |
 | `projects` · `alias <name> <path>` · `unalias <name>` · `trust <name\|path>` | Projects |
 | `default <options>` · `notify all\|important\|off` | Defaults · how much the bot messages you |
 
@@ -507,6 +528,8 @@ The words before the first colon count as options only if every one of them is a
 | `folders.roots` | the best folder `cq setup` finds | The project folders the folder browser and search cover. Change them with `cq folders add\|remove <path>`. The map stays current: a watch updates it within seconds of a folder being made, renamed or removed, and the whole tree is checked every 15 minutes. It goes as deep as your folders do, and two levels inside a project (a git repo, a package…) |
 | `defaults` | plan → auto, `sonnet`, `high` | Used for your first task; after that, new cards start with your last choices |
 | `isolate` | `true` | New conversations run on their own branch |
+| `naming.label` | `null` | A label in front of new tasks' chats, branches and commits ([names](#names)) |
+| `naming.branches` | `null` | The form of a branch's name, like `feature/{words}` |
 | `models` | none | Extra model buttons. The models Claude Code offers your account, older versions included, are found on their own (asked every hour, after a Claude Code update and after a sign-in, and kept while Claude is signed out) and come first; add a pinned version here (`claude-opus-4-8`) |
 | `notify` | `all` | `important` skips started, approved and resumed messages |
 | `timeouts.approvalSec` / `questionSec` | 900 | How long 🔐 and ❓ wait for you |

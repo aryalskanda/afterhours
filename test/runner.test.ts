@@ -576,9 +576,24 @@ describe('own branch (worktree) isolation', () => {
     expect(h.tmux.windows.get(windowName(j.id))!.cwd).toBe(worktree)
     await finishTurn(h, j)
     // The folder is snapshotted when the task starts and after its work is committed, for its diff.
-    expect(h.gitCalls).toEqual([`worktree #${j.id}`, `snapshot ${worktree}`, `commit ${worktree} Afterhours #${j.id}: Add dark mode`, `snapshot ${worktree}`])
+    expect(h.gitCalls).toEqual([`worktree #${j.id}`, `snapshot ${worktree}`, `commit ${worktree} Add dark mode`, `snapshot ${worktree}`])
     expect(h.store.getJob(j.id)).toMatchObject({ startTree: 'tree-1', endTree: 'tree-2' })
     expect(lastNotice(h, 'done').job.branch).toBe(`afterhours/${j.id}-task`)
+  })
+
+  test('with a label, its commits and its chat have it; without one, commits are signed as Claude Code signs', async () => {
+    const h = setup({}, { gitRepo: true })
+    const own = await startJob(h, { plan: false, isolate: true, prompt: 'Add dark mode', sessionPolicy: 'new' })
+    expect(h.runner.launchSpec(own.id)!.argv).not.toContain('--name')
+    await finishTurn(h, own)
+    expect(h.gitCalls).toContain(`commit ${h.store.getJob(own.id)!.workDir} Add dark mode`)
+    h.setConfig({ naming: { label: 'Night', branches: null } })
+    const a = await startJob(h, { plan: false, isolate: true, prompt: 'Add a footer', sessionPolicy: 'new' })
+    expect(h.runner.launchSpec(a.id)!.argv.join(' ')).toContain('--name Night: Add a footer --')
+    await finishTurn(h, a)
+    expect(h.gitCalls).toContain(`commit ${h.store.getJob(a.id)!.workDir} Night #${a.id}: Add a footer`)
+    const b = await startJob(h, { plan: false, isolate: true, prompt: 'Add a header', sessionPolicy: 'new', name: 'Header' })
+    expect(h.runner.launchSpec(b.id)!.argv.join(' ')).toContain('--name Night: Header --')
   })
 
   test('the next task in the project builds on the last one’s branch; a merged one isn’t built on', async () => {
@@ -629,7 +644,7 @@ describe('own branch (worktree) isolation', () => {
     expect(spec.cwd).toBe(worktree)
     expect(h.gitCalls.filter(c => c.startsWith('worktree'))).toEqual([`worktree #${first.id}`])
     await finishTurn(h, second)
-    expect(h.gitCalls.filter(c => c.startsWith('commit')).at(-1)).toBe(`commit ${worktree} Afterhours #${second.id}: And add tests`)
+    expect(h.gitCalls.filter(c => c.startsWith('commit')).at(-1)).toBe(`commit ${worktree} And add tests`)
     expect(lastNotice(h, 'done').job.branch).toBe(`afterhours/${first.id}-task`)
   })
 
@@ -645,7 +660,7 @@ describe('own branch (worktree) isolation', () => {
     expect(h.runner.launchSpec(followUp.id)!.cwd).toBe(worktree)
     expect(h.store.getJob(followUp.id)).toMatchObject({ workDir: worktree, branch: `afterhours/${first.id}-task` })
     await finishTurn(h, followUp)
-    expect(h.gitCalls.filter(c => c.startsWith('commit')).at(-1)).toBe(`commit ${worktree} Afterhours #${followUp.id}: Create hello.txt`)
+    expect(h.gitCalls.filter(c => c.startsWith('commit')).at(-1)).toBe(`commit ${worktree} Create hello.txt`)
   })
 
   test('if you removed the worktree, the next task starts a fresh conversation', async () => {

@@ -10,7 +10,7 @@ import { duration, taskTitle } from '../daemon/format'
 import { formatClock, heldLabel, modelFamilies, modelFamily, modelLabel, RESET_URL, windowLabel } from '../daemon/limits'
 import { labelFromId } from '../daemon/models'
 import { clockLabel, countsLine, limitsLine } from '../daemon/digest'
-import type { ChainFocus, ChainIdea, ChainInfo, ChainKind, ChainSettings, Digest, UpdateInfo } from '@afterhours/protocol'
+import { exampleNames, type ChainFocus, type ChainIdea, type ChainInfo, type ChainKind, type ChainSettings, type Digest, type Naming, type UpdateInfo } from '@afterhours/protocol'
 import type { Playbook } from '../daemon/playbooks'
 import type { PowerStatus } from '../daemon/power'
 import { waitsForSignIn } from '../daemon/runner'
@@ -1429,6 +1429,28 @@ export function digestSettingsView(at: string | null): View {
   }
 }
 
+/** Settings → Names: what the chats, branches and commits of tasks are called. */
+export function namingView(n: Naming): View {
+  const example = exampleNames(n)
+  return {
+    html: [
+      '<b>Names</b>',
+      n.label
+        ? `New tasks have the label <b>${esc(n.label)}</b>, so you can tell them from your own. It shows on pull requests too.`
+        : `No label: the chats, branches, commits and pull requests of new tasks say nothing of ${BRAND.name}.`,
+      '',
+      `Chat: ${n.label ? esc(example.chat) : '<i>Claude names it</i>'}`,
+      `Branch: <code>${esc(example.branch)}</code>${n.branches ? ` <i>(${esc(n.branches)})</i>` : ''}`,
+      `Commit: ${esc(example.commit)}`,
+    ].join('\n'),
+    keyboard: [
+      [btn(`Label: ${onOff(Boolean(n.label))}`, 'g:nm:l'), ...(n.label ? [btn('Change it', 'g:nm:lt')] : [])],
+      [btn('Branch names…', 'g:nm:bt'), ...(n.branches ? [btn('As usual', 'g:nm:b')] : [])],
+      [btn('Back', 'g:set')],
+    ],
+  }
+}
+
 // --- limit resets --------------------------------------------------------------------------------
 
 const newsHtml = ([news, more]: [string, string]): string => `<b>${esc(news)}</b>${esc(more)}`
@@ -1670,7 +1692,7 @@ export function settingsView(o: {
       [btn(`Watch chats: ${onOff(o.watch)}`, 'g:watch'), btn(`Auto-continue: ${onOff(o.watch && o.autoContinue)}`, 'g:auto')],
       [btn('Project folders', 'g:pf'), btn('Rescan folders', 'g:rescan')],
       [btn('Claude account', 'g:acct'), btn('Today digest', 'g:dg')],
-      [btn('Chain reactions', 'g:ch')],
+      [btn('Chain reactions', 'g:ch'), btn('Names', 'g:nm')],
       ...(o.update && !o.update.byHand ? [[btn('Update now', 'g:up:s'), btn(`Auto-update: ${onOff(o.update.auto)}`, 'g:up:a')]] : []),
     ],
   }

@@ -3,6 +3,7 @@ import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { HELP } from '../daemon/commands'
 import { runDaemon } from '../daemon/main'
+import { namingCommand } from '../daemon/naming'
 import { updateNotice } from '../daemon/updates'
 import { findHost, runTermHost } from '../daemon/winterm'
 import { BRAND } from '../shared/brand'
@@ -36,6 +37,8 @@ Setup and service:
   cq telegram off      stop using Telegram
   cq folders           the project folders the bot searches; cq folders add|remove <path>
   cq stack on|off      whether queued tasks in one project build on each other's branches (on: no merge conflicts)
+  cq label <text>|off  put a label in front of new tasks' chats, commits and branches (off: nothing in them says ${BRAND.name})
+  cq branches <form>   how branches are named, like 'feature/{words}', with {user} and {ticket} too; off: after the task
   cq awake             whether this computer stays awake while tasks run (cq awake on|off); cq awake lid on: with the lid closed too
   cq awake always on   stay awake whenever it's plugged in, tasks or not, so your phone can always reach it
   cq network           whether the Wi-Fi is reconnected when it drops (cq network reconnect on|off; cq network prefer "<network>")
@@ -290,6 +293,15 @@ async function main(): Promise<void> {
     case 'network':
       if (!(await networkCommand(rest))) process.exitCode = 1
       return
+    case 'label':
+    case 'branches': {
+      const config = loadConfig()
+      const r = namingCommand(cmd, rest.join(' '), config.naming)
+      if (r.naming) saveConfig({ ...config, naming: r.naming })
+      if (!r.ok) process.exitCode = 1
+      console.log(r.text)
+      return
+    }
     case 'stack': {
       const config = loadConfig()
       if (rest[0] === 'on' || rest[0] === 'off') saveConfig({ ...config, stack: rest[0] === 'on' })

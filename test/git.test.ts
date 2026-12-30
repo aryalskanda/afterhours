@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { searchFiles } from '../src/daemon/files'
-import { branchSlug, git, parseDiffLists } from '../src/daemon/system'
+import { git, parseDiffLists } from '../src/daemon/system'
 
 function sh(cwd: string, ...args: string[]): string {
   const r = Bun.spawnSync(['git', '-C', cwd, ...args], { stdout: 'pipe', stderr: 'pipe' })
@@ -24,11 +24,6 @@ function repo(): string {
   sh(root, 'commit', '-q', '-m', 'init')
   return root
 }
-
-test('branchSlug', () => {
-  expect(branchSlug('Add a dark mode toggle to the settings page!')).toBe('add-a-dark-mode-toggle')
-  expect(branchSlug('🚀🚀')).toBe('task')
-})
 
 test('a computer without git: every folder is one that isn’t in git, and nothing throws', async () => {
   const root = repo()
@@ -60,16 +55,16 @@ test('a task gets its own branch and worktree, and its work is committed there',
   const base = sh(root, 'rev-parse', 'HEAD')
   const wt = await git.worktree(join(root, 'web'), 7, 'Add dark mode')
   expect(wt).not.toBeNull()
-  const worktree = join(sh(root, 'rev-parse', '--show-toplevel'), '.claude', 'worktrees', 'afterhours-7')
-  expect(wt).toEqual({ dir: join(worktree, 'web'), branch: 'afterhours/7-add-dark-mode', base })
+  const worktree = join(sh(root, 'rev-parse', '--show-toplevel'), '.claude', 'worktrees', 'add-dark-mode')
+  expect(wt).toEqual({ dir: join(worktree, 'web'), branch: 'add-dark-mode', base })
   expect(existsSync(join(wt!.dir, 'app.js'))).toBe(true)
   // Your checkout is untouched and its status stays clean.
   expect(sh(root, 'status', '--porcelain')).toBe('')
   expect(sh(root, 'branch', '--show-current')).toBe('main')
 
   writeFileSync(join(wt!.dir, 'dark.css'), 'body { background: #000 }\n')
-  expect(await git.commitAll(wt!.dir, 'Afterhours #7: Add dark mode')).toBe(true)
-  expect(sh(root, 'log', '-1', '--format=%s', 'afterhours/7-add-dark-mode')).toBe('Afterhours #7: Add dark mode')
+  expect(await git.commitAll(wt!.dir, 'Add dark mode')).toBe(true)
+  expect(sh(root, 'log', '-1', '--format=%s', 'add-dark-mode')).toBe('Add dark mode')
   expect(await git.commitAll(wt!.dir, 'nothing new')).toBe(false)
   expect(await git.diffStat(wt!.dir, base)).toBe('1 file changed, 1 insertion(+)')
 })
@@ -79,11 +74,11 @@ describe('stacked tasks: the next one builds on the last one’s branch', () => 
   async function two(root: string) {
     const a = (await git.worktree(join(root, 'web'), 1, 'Make it blue'))!
     writeFileSync(join(a.dir, 'app.js'), 'console.log("blue")\n')
-    await git.commitAll(a.dir, 'Afterhours #1: Make it blue')
+    await git.commitAll(a.dir, 'Make it blue')
     const b = (await git.worktree(join(root, 'web'), 2, 'Make it bold', a.branch))!
     expect(readFileSync(join(b.dir, 'app.js'), 'utf8')).toBe('console.log("blue")\n') // B starts with A's work
     writeFileSync(join(b.dir, 'app.js'), 'console.log("bold blue")\n')
-    await git.commitAll(b.dir, 'Afterhours #2: Make it bold')
+    await git.commitAll(b.dir, 'Make it bold')
     return { a, b }
   }
 
@@ -92,7 +87,7 @@ describe('stacked tasks: the next one builds on the last one’s branch', () => 
     const { a, b } = await two(root)
     expect(await git.mergeBranch(root, b.branch, b.dir, 'Merge #1–#2')).toMatchObject({ ok: true })
     expect(readFileSync(join(root, 'web', 'app.js'), 'utf8')).toBe('console.log("bold blue")\n')
-    expect(sh(root, 'log', '--format=%s')).toContain('Afterhours #1: Make it blue')
+    expect(sh(root, 'log', '--format=%s')).toContain('Make it blue')
     void a
   })
 
@@ -107,6 +102,73 @@ describe('stacked tasks: the next one builds on the last one’s branch', () => 
   test('a base branch that is gone gives no worktree, so the task starts from the checkout instead', async () => {
     const root = repo()
     expect(await git.worktree(join(root, 'web'), 3, 'x', 'afterhours/99-gone')).toBeNull()
+  })
+})
+
+describe('the name of a task’s branch', () => {
+  const plain = (branches: string | null, label: string | null = null) => ({ naming: { label, branches } })
+
+  test('one that’s taken, here or on a remote, gives way to more of the task’s words, then a number', async () => {
+    const root = repo()
+    const prompt = 'Add dark mode to the settings page'
+    sh(root, 'branch', 'add-dark-mode-to-the')
+    expect((await git.worktree(root, 1, prompt))!.branch).toBe('add-dark-mode-to-the-settings')
+    // As if someone had pushed it: only the remote has it.
+    sh(root, 'update-ref', 'refs/remotes/origin/add-dark-mode-to-the-settings-page', 'HEAD')
+    expect((await git.worktree(root, 2, prompt))!.branch).toBe('add-dark-mode-to-the-2')
+    // An unsettled task of the queue has the name, though its branch was deleted by hand.
+    expect((await git.worktree(root, 3, prompt, undefined, { taken: ['add-dark-mode-to-the-3'] }))!.branch).toBe('add-dark-mode-to-the-4')
+  })
+
+  test('a branch in the way of a folder of branches: the usual name instead', async () => {
+    const root = repo()
+    sh(root, 'branch', 'feature')
+    expect((await git.worktree(root, 1, 'Add dark mode', undefined, plain('feature/{words}')))!.branch).toBe('add-dark-mode')
+  })
+
+  test('the machine’s form, with your git name, and the label', async () => {
+    const root = repo()
+    expect((await git.worktree(root, 1, 'Add dark mode', undefined, plain('{user}/{words}')))!.branch).toBe('test/add-dark-mode')
+    expect((await git.worktree(root, 2, 'Add dark mode', undefined, plain('{user}/{words}')))!.branch).toBe('test/add-dark-mode-2')
+    const wt = (await git.worktree(root, 14, 'Add dark mode', undefined, plain(null, 'Afterhours')))!
+    expect(wt.branch).toBe('afterhours/14-add-dark-mode')
+    expect(wt.dir).toEndWith(join('worktrees', 'afterhours-14-add-dark-mode'))
+  })
+
+  test('a folder that’s there already, Claude Code’s own say, is left alone', async () => {
+    const root = repo()
+    mkdirSync(join(root, '.claude', 'worktrees', 'add-dark-mode'), { recursive: true })
+    const wt = (await git.worktree(root, 1, 'Add dark mode'))!
+    expect(wt.branch).toBe('add-dark-mode')
+    expect(wt.dir).toEndWith('add-dark-mode-2')
+  })
+
+  test('only a worktree made here is ever cleared, whatever it’s called', async () => {
+    const root = repo()
+    const at = (name: string) => join(root, '.claude', 'worktrees', name)
+    const ours = (await git.worktree(root, 1, 'Add dark mode'))!
+    // Claude Code's own (claude --worktree), one that only looks like ours, and ours from before 0.13.0.
+    sh(root, 'worktree', 'add', '-q', '-b', 'worktree-fix', at('fix'))
+    sh(root, 'worktree', 'add', '-q', '-b', 'mine', at('afterhours-notes'))
+    sh(root, 'worktree', 'add', '-q', '-b', 'afterhours/9-old', at('afterhours-9'))
+    for (const dir of [ours.dir, at('fix'), at('afterhours-notes'), at('afterhours-9'), root]) writeFileSync(join(dir, 'unsaved.txt'), 'work\n')
+    const kept = async (dir: string) => !(await git.dropChanges(dir)) && existsSync(join(dir, 'unsaved.txt'))
+    expect(await kept(ours.dir)).toBe(false)
+    expect(await kept(at('afterhours-9'))).toBe(false)
+    expect(await kept(at('fix'))).toBe(true)
+    expect(await kept(at('afterhours-notes'))).toBe(true)
+    expect(await kept(root)).toBe(true)
+  })
+
+  test('nothing that can be pushed names Afterhours, and the marks go with the branch', async () => {
+    const root = repo()
+    const wt = (await git.worktree(root, 1, 'Add dark mode'))!
+    writeFileSync(join(wt.dir, 'dark.css'), 'x\n')
+    await git.commitAll(wt.dir, 'Add dark mode')
+    expect(sh(root, 'config', 'branch.add-dark-mode.afterhours')).toBe('true')
+    expect(await git.mergeBranch(root, wt.branch, wt.dir, "Merge branch 'add-dark-mode'")).toMatchObject({ ok: true })
+    expect(sh(root, 'log', '--all', '--format=%an %ae %cn %ce %s %b %D') + sh(root, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toMatch(/afterhours/i)
+    expect(readFileSync(join(root, '.git', 'config'), 'utf8')).not.toContain('afterhours')
   })
 })
 

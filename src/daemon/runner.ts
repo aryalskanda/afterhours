@@ -2,7 +2,9 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { repoOf, samePath, within } from '../shared/paths'
+import { commitSubject, labelled, type Naming } from '@afterhours/protocol'
 import { BRAND } from '../shared/brand'
+import { signed } from './attribution'
 import type { Config } from '../shared/config'
 import { inChain, SCOUT, type Approval, type ExecMode, type Job, type JobSpec, type LaunchSpec, type LimitState, type LimitWindow } from '../shared/types'
 import { TOKEN } from './account'
@@ -54,7 +56,7 @@ export interface RunnerDeps {
   git: {
     head(dir: string): Promise<string | null>
     diffStat(dir: string, since: string | null): Promise<string | null>
-    worktree(projectDir: string, jobId: number, prompt: string, base?: string): Promise<Worktree | null>
+    worktree(projectDir: string, jobId: number, text: string, base?: string, o?: { naming?: Naming; taken?: string[] }): Promise<Worktree | null>
     /** The top of the repo `dir` is in; null outside git. */
     top?(dir: string): Promise<string | null>
     commitAll(dir: string, message: string): Promise<boolean>
@@ -83,6 +85,8 @@ export interface RunnerDeps {
   conversationExists?: (sessionId: string) => boolean
   /** A task is about to go on with this conversation: its name loses what older versions put in it. */
   resuming?: (sessionId: string) => void
+  /** What Claude Code signs a commit with in this folder; unset or empty: nothing. */
+  attribution?: (dir: string) => string
   /** Whether Claude is signed in here. Unset: a task that's turned down simply pauses. */
   signIn?: {
     readonly out: boolean
@@ -773,13 +777,14 @@ export class Runner {
         // Build on the last unmerged task's branch in this repo, so their work stacks instead of conflicting.
         const below = config.stack ? await this.stackBase(job) : null
         // A chain reaction builds all its features on this one branch, so it isn't named after the first.
-        const name = inChain(job) ? 'chain reaction' : job.prompt
-        let wt = below ? await this.d.git.worktree(job.projectDir, job.id, name, below.branch!) : null
+        const about = !inChain(job) ? (job.name ?? job.prompt) : config.naming.label ? 'chain reaction' : 'new features'
+        const how = { naming: config.naming, taken: this.d.store.branchesOpen(job.projectDir) }
+        let wt = below ? await this.d.git.worktree(job.projectDir, job.id, about, below.branch!, how) : null
         if (below && wt) {
           this.d.store.updateJob(job.id, { stackedOn: below.id })
           this.d.log(`#${job.id}: builds on #${below.id}'s branch (${below.branch})`)
         }
-        wt ??= await this.d.git.worktree(job.projectDir, job.id, name)
+        wt ??= await this.d.git.worktree(job.projectDir, job.id, about, undefined, how)
         if (wt) {
           workDir = wt.dir
           // Looking for ideas leaves nothing to commit: the chain keeps the branch for what it builds.
@@ -810,7 +815,8 @@ export class Runner {
       sessionArgs,
       // Attachments are named in the first prompt only; a restart says "continue".
       prompt: promptOverride ?? (job.launches === 0 ? withAttachments(job.prompt, job.attachments) : job.prompt),
-      name: isNew ? (job.name ?? undefined) : undefined,
+      // With a label, a chat needs a name for it to be on: Claude Code gives it no other then.
+      name: isNew ? ((config.naming.label ? labelled(config.naming.label, job.name ?? oneLine(taskTitle(job), 60)) : job.name) ?? undefined) : undefined,
       remoteControl: config.remoteControl,
     })
     const startHead = job.launches === 0 ? await this.d.git.head(cwd) : job.startHead
@@ -1523,7 +1529,11 @@ export class Runner {
   private async finish(job: Job): Promise<void> {
     const now = this.d.now()
     // On its own branch, the work is committed there so the branch can be reviewed and merged.
-    if (job.branch && job.workDir) await this.d.git.commitAll(job.workDir, `${BRAND.name} #${job.id}: ${oneLine(taskTitle(job), 72)}`)
+    if (job.branch && job.workDir) {
+      const { naming } = this.d.config()
+      const subject = commitSubject(naming, job.id, oneLine(taskTitle(job), 72))
+      await this.d.git.commitAll(job.workDir, naming.label ? subject : signed(subject, this.d.attribution?.(job.workDir) ?? ''))
+    }
     const diff = await this.d.git.diffStat(job.workDir ?? job.projectDir, job.startHead)
     await this.d.tmux.killWindow(windowName(job.id))
     const ending = await this.endState(job)

@@ -54,7 +54,9 @@ import { isUpload, saveUpload } from '../uploads'
 import { permissionDetail } from '../notify'
 import { browse, canChoose, THIS_PC } from '../browse'
 import { listChildren, relativeToRoots, suggestRoots, within as withinFolders, type FolderMap } from '../folders'
+import { attributionIn } from '../attribution'
 import { settleBranch } from '../branches'
+import { branchesText, changeNaming, labelText, namingInfo } from '../naming'
 import type { PowerControl } from '../power'
 import { taskStart, type Runner, type Wait } from '../runner'
 import { findSessions } from '../sessions'
@@ -121,6 +123,8 @@ export const FEATURES = [
   'chat.name',
   // Any chat can be found and gone on with: `chats` has pages and a search for a folder as for all, and tasks say what their chat is called.
   'chat.any',
+  // The owner says what chats, branches and commits are called: a label or none, and a form for branches.
+  'naming',
 ]
 
 type Outcome = Omit<Result, 'type' | 'id'>
@@ -141,6 +145,7 @@ const NEEDS: Record<RequestType, Role> = {
   'folders.roots.set': 'owner',
   'settings.remote': 'owner',
   'settings.digest': 'owner',
+  'settings.naming': 'owner',
   digest: 'viewer',
   log: 'operator',
   playbooks: 'viewer',
@@ -208,6 +213,7 @@ const CHANGES = new Set<RequestType>([
   'folders.roots.set',
   'settings.remote',
   'settings.digest',
+  'settings.naming',
   'pr.merge',
   'playbook.save',
   'playbook.remove',
@@ -378,6 +384,8 @@ function auditDetail(r: Request): string | null {
       return `${r.action} ${r.path}`
     case 'settings.digest':
       return r.at ?? 'off'
+    case 'settings.naming':
+      return [r.label !== undefined && `label ${r.label || 'off'}`, r.branches !== undefined && `branches ${r.branches || 'off'}`].filter(Boolean).join(', ')
     case 'playbook.save':
       return `${r.name} (${r.steps.length} step${r.steps.length === 1 ? '' : 's'})`
     case 'playbook.remove':
@@ -524,6 +532,7 @@ export class Router {
       },
       ...modelsForApps(config),
       digestAt: config.digest.at,
+      naming: namingInfo(config.naming),
       ...(config.telegram.enabled ? { notify: config.notify } : {}),
       ...(this.d.chains ? { chains: this.d.chains.running().map(chainInfo), chainSettings: config.chain } : {}),
       ...(this.d.signIn ? { signIn: this.d.signIn() } : {}),
@@ -728,6 +737,16 @@ export class Router {
         this.d.log(`${name} set the digest ${r.at ? `for ${r.at} every day` : 'off'}`)
         return { ok: true, text: r.at ? `The digest comes every day at ${r.at}.` : 'No daily digest.', data: { at: r.at } }
       }
+      case 'settings.naming': {
+        const changed = changeNaming(config.naming, { ...(r.label !== undefined ? { label: r.label } : {}), ...(r.branches !== undefined ? { branches: r.branches } : {}) })
+        if (!changed.ok) return { ok: false, code: 'invalid', error: changed.error }
+        const { naming } = changed
+        if (!r.dry) {
+          this.d.saveConfig({ ...config, naming })
+          this.d.log(`${name} set names: label ${naming.label ?? 'off'}, branches ${naming.branches ?? 'as usual'}`)
+        }
+        return { ok: true, text: r.branches !== undefined ? branchesText(naming) : labelText(naming), data: namingInfo(naming) }
+      }
       case 'playbooks':
         return { ok: true, data: { playbooks: this.d.playbooks?.list() ?? [] } }
       case 'playbook.save': {
@@ -860,6 +879,8 @@ export class Router {
         if ((word === 'default' || word === 'defaults') && /\b(yolo|bypass)\b/i.test(r.text) && !policy.allowBypass) {
           return { ok: false, code: 'policy', error: "This machine doesn't let apps make skipping permission prompts the default (cq remote bypass on)." }
         }
+        // The same rule as `settings.naming`, in words; how it is now, anyone may ask.
+        if (/^(label|branches)\s+\S/i.test(r.text.trim()) && session.role !== 'owner') return { ok: false, code: 'forbidden', error: 'What chats and branches are called is for an owner of this machine to change.' }
         const text = await this.d.command(r.text, spec => this.guard(spec, session.role), folder => isAllowed(folder, roots))
         return text === null ? { ok: false, code: 'invalid', error: `Unknown command "${word}". Try help.` } : { ok: true, text }
       }
@@ -1072,7 +1093,7 @@ export class Router {
     if (job.status === 'queued' || job.status === 'running' || job.status === 'held') return { ok: false, code: 'gone', error: `#${job.id} hasn't finished.` }
     if (!isAllowed(job.projectDir, roots)) return { ok: false, code: 'policy', error: 'That task ran outside the folders this machine shares with apps.' }
     if (r.action === 'pr' && role !== 'owner') return { ok: false, code: 'forbidden', error: 'A pull request pushes the code out of this machine: that needs an owner.' }
-    const done = await settleBranch(this.d.store, this.d.git, job.id, r.action, { chains: this.d.chains, all: r.all })
+    const done = await settleBranch(this.d.store, this.d.git, job.id, r.action, { chains: this.d.chains, all: r.all, naming: this.d.config().naming, attribution: attributionIn })
     return done.ok ? { ok: true, text: done.text } : { ok: false, code: done.code, error: done.text }
   }
 

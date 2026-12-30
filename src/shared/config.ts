@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
-import type { ChainSettings } from '@afterhours/protocol'
+import type { ChainSettings, Naming } from '@afterhours/protocol'
 import { BRAND } from './brand'
 import type { Effort, ExecMode } from './types'
 
@@ -132,6 +132,11 @@ export interface Config {
    * work stacks into one line instead of conflicting (`cq stack off`: each starts from your checkout).
    */
   stack: boolean
+  /**
+   * What the chats, branches, commits and pull requests of tasks are called here: a label to tell them
+   * from your own (none: nothing says Afterhours), and the form of a branch's name (`cq label`, `cq branches`).
+   */
+  naming: Naming
   /** Put a new version in by itself, when nothing runs or waits. Off: it only says when one is out. */
   autoUpdate: boolean
   /** Remote access from the Afterhours apps, through a relay. Set up with `cq pair`. */
@@ -216,6 +221,7 @@ export const DEFAULT_CONFIG: Config = {
   alwaysReachable: false,
   network: { reconnect: true, prefer: [] },
   stack: true,
+  naming: { label: null, branches: null },
   autoUpdate: false,
   remote: { enabled: false, relay: null, name: null, allowedRoots: [], allowBypass: false, allowScreens: true, allowTyping: true, allowMac: true, serve: null, publicUrl: null },
 }
@@ -248,6 +254,7 @@ export function loadConfig(): Config {
     remote: { ...DEFAULT_CONFIG.remote, ...raw.remote, allowedRoots: [...(raw.remote?.allowedRoots ?? [])] },
     network: { ...DEFAULT_CONFIG.network, ...raw.network, prefer: [...(raw.network?.prefer ?? [])] },
     digest: { ...DEFAULT_CONFIG.digest, ...raw.digest },
+    naming: { ...DEFAULT_CONFIG.naming, ...raw.naming },
     chain: {
       ...DEFAULT_CONFIG.chain,
       ...raw.chain,
