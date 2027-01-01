@@ -11,6 +11,8 @@ What Afterhours runs on (tmux, git, curl and Claude Code), the installer adds if
 
 ## Install
 
+Use Claude Code already? [It can install this for you](install-with-claude.md). Otherwise:
+
 ```sh
 curl -fsSL https://github.com/aryalskanda/afterhours/releases/latest/download/install.sh | sh
 ```

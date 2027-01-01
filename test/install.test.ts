@@ -459,6 +459,39 @@ try { Install-Afterhours } catch { [Console]::Out.Write($_.Exception.Message) }
     ])
   }, 60_000)
 
+  test('AFTERHOURS_NO_SETUP=1 starts it and asks nothing; without it, cq setup runs', async () => {
+    const last = join(root, 'last.ps1')
+    writeFileSync(
+      last,
+      `
+# Its own last step, with a stand-in for cq.exe that says how it was called.
+$text = [IO.File]::ReadAllText($env:T_SCRIPT)
+$from = $text.IndexOf('# --- 4. cq setup')
+$to = [regex]::Match($text, '(?m)^# Inside a function').Index
+function Say($text) { [Console]::Out.WriteLine($text) }
+function Step($text) {}
+function Fail($text) { throw $text }
+function cq-stand-in { [Console]::Out.WriteLine("cq $args"); $global:LASTEXITCODE = [int]$env:T_EXIT }
+$cq = 'cq-stand-in'
+. ([scriptblock]::Create('function Last-Step {' + $text.Substring($from, $to - $from)))
+try { Last-Step } catch { [Console]::Out.WriteLine("failed: $($_.Exception.Message)") }
+`,
+    )
+    const run = async (noSetup: string | undefined, exit = '0') => {
+      const env: Record<string, string | undefined> = { ...process.env, T_SCRIPT: join(repo, 'install.ps1'), T_EXIT: exit, AFTERHOURS_NO_SETUP: noSetup }
+      delete env.PSModulePath
+      const proc = Bun.spawn([powershell!, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', last], { env, stdin: 'ignore', stdout: 'pipe', stderr: 'inherit' })
+      return (await new Response(proc.stdout).text()).split(/\r?\n/).filter(Boolean)
+    }
+    const [quiet, asked, broken] = await Promise.all([run('1'), run(undefined), run('1', '1')])
+    expect(quiet[0]).toBe('cq install')
+    expect(quiet[1]).toStartWith('Installed.')
+    expect(quiet).not.toContain('cq setup')
+    expect(asked[0]).toBe('cq setup')
+    expect(broken).toHaveLength(2)
+    expect(broken[1]).toStartWith('failed: Afterhours is installed, but did not start.')
+  }, 60_000)
+
   test.skipIf(posix)('with Windows’ own check: neither what Microsoft signed nor what nobody did', async () => {
     const unsigned = join(root, 'unsigned.exe')
     writeFileSync(unsigned, 'MZ')
