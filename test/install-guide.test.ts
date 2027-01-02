@@ -7,7 +7,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const repo = join(import.meta.dir, '..')
-const read = (...path: string[]) => readFileSync(join(repo, ...path), 'utf8')
+/** With plain line ends: git on Windows checks files out with its own. */
+const read = (...path: string[]) => readFileSync(join(repo, ...path), 'utf8').replaceAll('\r\n', '\n')
 const guide = read('docs', 'install-with-claude.md')
 const readme = read('README.md')
 
