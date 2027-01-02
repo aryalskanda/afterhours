@@ -77,7 +77,17 @@ You need three things before you start:
 2. **Telegram** on your phone. You make a bot in it during setup (it takes a minute, and the setup tells you how).
 3. **A computer that stays on**: a Mac, a Windows PC, a Linux machine or a cloud server. The tasks run there.
 
-Then paste **one** line into a terminal. It installs what's missing, shows you what it's doing, and stops only for what needs you: signing in to Claude, making your bot and tapping **Start** (on a Mac, one switch too).
+### Let Claude install it
+
+Already have Claude Code on that computer, in a terminal or in the Claude desktop app (Code tab, **Local**)? Paste this, and Claude does the rest. It stops only for what needs you, and tells you exactly what to click:
+
+```text
+Install Afterhours on this computer for me. Download https://raw.githubusercontent.com/aryalskanda/afterhours/main/docs/install-with-claude.md with curl (curl.exe on Windows), read all of it, and follow it.
+```
+
+### Or install it yourself
+
+Paste **one** line into a terminal. It installs what's missing, shows you what it's doing, and stops only for what needs you: signing in to Claude, making your bot and tapping **Start** (on a Mac, one switch too).
 
 ### macOS
 

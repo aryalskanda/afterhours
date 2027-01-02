@@ -12,6 +12,8 @@ Git for Windows (Claude Code on Windows runs its commands with Git Bash) and Cla
 
 ## Install
 
+Use Claude Code already? [It can install this for you](install-with-claude.md). Otherwise:
+
 Open **PowerShell** or **Windows Terminal**. A normal window is fine; you don't need "Run as administrator". Paste:
 
 ```powershell
@@ -34,7 +36,7 @@ It stops only for what needs you: signing in to Claude, making your bot and tapp
 
 When it's done, open a **new** terminal window (so it picks up the new Path) and run `cq doctor`. Every line should have a ✔ or a •.
 
-To install a particular version, set `$env:AFTERHOURS_VERSION = 'v0.6.0'` before the line.
+To install a particular version, set `$env:AFTERHOURS_VERSION = 'v0.6.0'` before the line. With `$env:AFTERHOURS_NO_SETUP = '1'` it stops after installing, and you run `cq setup` yourself later.
 
 ### Install by hand
 

@@ -20,6 +20,7 @@
 #   AFTERHOURS_VERSION=v0.6.0       install that release instead of the latest
 #   AFTERHOURS_YES=1                remove the scheduled task of an old install in WSL without asking
 #   AFTERHOURS_BINARY=C:\...\cq.exe install this file instead of downloading one (for testing a build)
+#   AFTERHOURS_NO_SETUP=1           install and start it, without asking anything; run `cq setup` yourself later
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest is many times slower with its progress bar
 
@@ -172,10 +173,21 @@ if ($old -and $old.Actions.Execute -match 'wsl') {
   Say ''
   Say 'An earlier Afterhours ran inside WSL (Ubuntu), with a scheduled task that keeps Ubuntu running.'
   Say 'Afterhours now runs on Windows itself. Stop the one in Ubuntu (run "cq uninstall" there) so only one uses your Telegram bot.'
-  if (Ask 'Remove the scheduled task that keeps Ubuntu running?') { Unregister-ScheduledTask -TaskName 'Afterhours' -Confirm:$false }
+  if ($env:AFTERHOURS_NO_SETUP -eq '1' -and $env:AFTERHOURS_YES -ne '1') {
+    Say 'To remove the scheduled task that keeps Ubuntu running: Unregister-ScheduledTask -TaskName Afterhours'
+  } elseif (Ask 'Remove the scheduled task that keeps Ubuntu running?') { Unregister-ScheduledTask -TaskName 'Afterhours' -Confirm:$false }
 }
 
 # --- 4. cq setup -------------------------------------------------------------------------------------
+if ($env:AFTERHOURS_NO_SETUP -eq '1') {
+  # Nobody to answer (an assistant runs this, say): started in the background, and that's all.
+  & $cq install
+  if ($LASTEXITCODE -ne 0) { Fail "Afterhours is installed, but did not start. See: & `"$cq`" doctor" }
+  Say ''
+  Say 'Installed. Finish setting up (sign Claude in, connect your Telegram bot) with:'
+  Say "  & `"$cq`" setup"
+  return
+}
 Step '4. Setting it up (cq setup)'
 # It ends with the page that has every handy command: cq web.
 & $cq setup
